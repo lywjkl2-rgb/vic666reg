@@ -95,6 +95,6 @@
 - [시뮬레이터 ↔ 학습기 단일 계약서 v0.2.1 — 고대+고전 정복전 (docs/CONTRACT_v0.2.md)](docs/CONTRACT_v0.2.md)
 - [시뮬레이터 ↔ 학습기 단일 계약서 v0.3.2 — 시대 릴레이 & 중세 (docs/CONTRACT_v0.3.md)](docs/CONTRACT_v0.3.md)
 - [진행 상황 및 인수인계 (docs/HANDOFF.md)](docs/HANDOFF.md)
-- [9단계 AI별 병렬 착수 프롬프트 (docs/PROMPTS_PHASE9.md)](docs/PROMPTS_PHASE9.md)
-- [로컬 노트북(RTX 3050 4GB) Windows CMD 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)](docs/LOCAL_RTX3050_GUIDE.md)
+- [10단계 선택 병렬 프롬프트 (docs/PROMPTS_PHASE10.md)](docs/PROMPTS_PHASE10.md)
+- [로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)](docs/LOCAL_RTX3050_GUIDE.md)
 - [제출물 관리 규칙 (docs/submissions/README.md)](docs/submissions/README.md)
