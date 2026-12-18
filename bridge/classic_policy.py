@@ -355,3 +355,152 @@ class VICClassicPolicy:
                 best_action = act
 
         return best_action
+
+
+class VICClassicConquestPolicy(VICClassicPolicy):
+    """Human-conventional Classical Rome conquest benchmark (Legion + Battering Ram).
+
+    Strictly an evaluation benchmark (never injected into VIC-Zero rewards or masks).
+    Preserves `VICClassicPolicy` unchanged while offering a non-passive human conquest
+    comparison line that techs Bronze -> Iron Working, builds Legions + Battering Ram,
+    declares war (`93`), and marches toward observed major AI capitals.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            ClassicConfig(
+                # Scout -> Warrior -> Settler -> Builder -> Warrior/Legion -> Battering Ram -> Legion/Archer
+                early_unit_opening=(0, 1, 3, 4, 1, 9, 1, 6, 1, 1, 9, 6),
+                # Mining(1) -> Bronze Working(6) -> Iron Working(12) -> Archery(7) -> Wheel(8) -> Masonry(9) -> Engineering(14)
+                tech_priority=(1, 6, 12, 7, 8, 9, 14, 2, 0, 11, 13, 15, 5, 10, 3, 4),
+                # Code of Laws(0) -> Craftsmanship(1) -> Early Empire(5) -> State Workforce(4) -> Political Philosophy(8)
+                civic_priority=(0, 1, 2, 5, 4, 8, 3, 6, 7, 9),
+                # Agoge(4) + Discipline(0) + Urban Planning(3) + Colonization(7)
+                policy_priority=(4, 0, 3, 2, 5, 7, 1, 6),
+            )
+        )
+
+    @staticmethod
+    def _count_own_attack_force(obs: Mapping[str, np.ndarray]) -> tuple[int, int]:
+        """Return (combat_units_count, battering_rams_count) from public obs['units']."""
+        units = np.asarray(obs["units"], dtype=np.float32)
+        u_mask = np.asarray(obs["units_mask"], dtype=bool)
+        combat = 0
+        rams = 0
+        for idx in range(units.shape[0]):
+            if not u_mask[idx] or units[idx, 1] < 0.5:
+                continue
+            # classes: 2=settler, 3=builder, 4=scout, 5=melee, 6=ranged, 7=cavalry, 8=support(ram)
+            if units[idx, 8] > 0.5:
+                rams += 1
+            elif units[idx, 5] > 0.5 or units[idx, 6] > 0.5 or units[idx, 7] > 0.5:
+                combat += 1
+        return combat, rams
+
+    @staticmethod
+    def _nearest_major_enemy_city_rel(obs: Mapping[str, np.ndarray]) -> tuple[float, float] | None:
+        """Return (rel_dr, rel_dc) to the nearest observed major AI city (preferring capitals)."""
+        cities = np.asarray(obs["cities"], dtype=np.float32)
+        c_mask = np.asarray(obs["cities_mask"], dtype=bool)
+        best: tuple[int, float, tuple[float, float]] | None = None
+        for idx in range(cities.shape[0]):
+            if not c_mask[idx]:
+                continue
+            # Own city: cities[idx, 1] > 0.5; City-state: cities[idx, 2] > 0.5
+            if cities[idx, 1] > 0.5 or cities[idx, 2] > 0.5:
+                continue
+            dr = float(cities[idx, 4]) * 16.0
+            dc = float(cities[idx, 5]) * 16.0
+            dist = abs(dr) + abs(dc)
+            # Prioritize original capitals (priority 0) over secondary AI cities (priority 1)
+            prio = 0 if cities[idx, 3] > 0.5 else 1
+            cand = (prio, dist, (dr, dc))
+            if best is None or cand < best:
+                best = cand
+        return best[2] if best is not None else None
+
+    def _choose_city_action(
+        self, obs: Mapping[str, np.ndarray], mask: np.ndarray
+    ) -> int | None:
+        if mask[ACT_CITY_STRIKE]:
+            return ACT_CITY_STRIKE
+
+        # Declare war actively once a classical assault force is ready & an AI city is known
+        g = np.asarray(obs["global"], dtype=np.float32)
+        at_war = float(g[24]) > 0.0
+        combat_cnt, ram_cnt = self._count_own_attack_force(obs)
+        if (
+            not at_war
+            and mask[ACT_DECLARE_WAR]
+            and combat_cnt >= 3
+            and (ram_cnt >= 1 or combat_cnt >= 4)
+            and self._nearest_major_enemy_city_rel(obs) is not None
+        ):
+            return ACT_DECLARE_WAR
+
+        # When queue is empty and Iron Working is done (or rams missing), prioritize Ram then Legion/Warrior
+        has_active_prod = bool(mask[ACT_PASS])
+        if not has_active_prod:
+            if ram_cnt == 0 and combat_cnt >= 2 and mask[ACT_CITY_PROD_START + 9]:
+                self._prod_picks += 1
+                return ACT_CITY_PROD_START + 9
+            if combat_cnt < 5 and mask[ACT_CITY_PROD_START + 1] and self._prod_picks >= 4:
+                self._prod_picks += 1
+                return ACT_CITY_PROD_START + 1
+
+        return super()._choose_city_action(obs, mask)
+
+    def _choose_unit_action(
+        self, obs: Mapping[str, np.ndarray], mask: np.ndarray
+    ) -> int | None:
+        if mask[ACT_SETTLE]:
+            return ACT_SETTLE
+        if mask[ACT_PROMOTE]:
+            return ACT_PROMOTE
+        if mask[ACT_UNIT_UPGRADE]:
+            return ACT_UNIT_UPGRADE
+
+        active_unit = self._get_active_unit(obs)
+        unit_hp = float(active_unit[11]) if active_unit is not None else 1.0
+        is_settler = bool(active_unit is not None and active_unit[2] > 0.5)
+        is_builder = bool(active_unit is not None and active_unit[3] > 0.5)
+        is_scout = bool(active_unit is not None and active_unit[4] > 0.5)
+        is_support = bool(active_unit is not None and active_unit[8] > 0.5)
+        is_assault = not (is_settler or is_builder or is_scout)
+
+        if is_builder:
+            if mask[ACT_IMPROVE]:
+                return ACT_IMPROVE
+            if mask[ACT_CHOP]:
+                return ACT_CHOP
+
+        for idx in range(ACT_RANGED_START, ACT_RANGED_START + 18):
+            if mask[idx]:
+                return idx
+
+        if not is_support and unit_hp < self.config.heal_hp_threshold and mask[ACT_FORTIFY]:
+            return ACT_FORTIFY
+
+        g = np.asarray(obs["global"], dtype=np.float32)
+        at_war = float(g[24]) > 0.0
+        enemy_city_rel = self._nearest_major_enemy_city_rel(obs) if (at_war and is_assault) else None
+
+        if enemy_city_rel is not None:
+            # March assault units (melee/ranged/cavalry/battering ram) directly onto observed AI capital
+            best_act: int | None = None
+            best_val = -1e9
+            cur_dist = abs(enemy_city_rel[0]) + abs(enemy_city_rel[1])
+            for d, (dr, dc) in enumerate(HEX_DIR_OFFSETS):
+                act = ACT_MOVE_START + d
+                if not mask[act]:
+                    continue
+                new_dist = abs(enemy_city_rel[0] - dr) + abs(enemy_city_rel[1] - dc)
+                val = (cur_dist - new_dist) * 6.0
+                if val > best_val:
+                    best_val = val
+                    best_act = act
+            if best_act is not None:
+                return best_act
+
+        return super()._choose_unit_action(obs, mask)
+

@@ -172,7 +172,7 @@ def validate_info(
             errors.append("Episode ended but info['episode_metrics'] is missing")
         else:
             req_keys = set(REQUIRED_EPISODE_METRIC_KEYS)
-            if contract_version.startswith("0.2"):
+            if contract_version.startswith(("0.2", "0.3")):
                 req_keys |= V02_EXTRA_EPISODE_METRIC_KEYS
             missing_m = sorted(req_keys - set(metrics))
             if missing_m:
