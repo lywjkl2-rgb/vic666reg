@@ -111,9 +111,10 @@ def test_every_step_schema_info_and_terminal_payload(env: Civ6EraEnv) -> None:
         else:
             assert info["episode_metrics"] is None and info["behavior_descriptor"] is None
 
-    random_rollout(env, seed=3, on_step=on_step)
+    _, info, _ = random_rollout(env, seed=3, on_step=on_step)
     assert checked["done"]
-    assert seen_turn_end >= 29  # T1..T30 each emit a summary (some steps may span several turns)
+    # every played turn emits a summary (a single step may span several turns)
+    assert seen_turn_end >= info["episode_metrics"]["ended_turn"] - 1
 
 
 def test_turn_summaries_cover_every_turn(env: Civ6EraEnv) -> None:
@@ -122,13 +123,23 @@ def test_turn_summaries_cover_every_turn(env: Civ6EraEnv) -> None:
     def on_step(obs, r, term, trunc, info):  # type: ignore[no-untyped-def]
         turns.extend(s["turn"] for s in info["l2_turn_summaries"])
 
-    random_rollout(env, seed=11, on_step=on_step)
-    assert turns == list(range(1, 31))
+    _, info, _ = random_rollout(env, seed=11, on_step=on_step)
+    ended = info["episode_metrics"]["ended_turn"]
+    assert turns == list(range(1, ended + 1))
+    if info["episode_metrics"]["survived"]:
+        assert ended == 30
 
 
 def test_reward_modes_and_terminal_hook() -> None:
     env = Civ6EraEnv({"reward_mode": "stage1_neutral_end", "terminal_reward_fn": lambda m: 0.25 + 0 * m["cities_count"]})
-    rewards: list[float] = []
-    random_rollout(env, seed=5, on_step=lambda o, r, t, tr, i: rewards.append(r))
-    assert all(r == 0.0 for r in rewards[:-1])
-    assert rewards[-1] == 0.25  # survived -> hook value
+    outcomes = set()
+    for seed in range(12):
+        rewards: list[float] = []
+        _, info, _ = random_rollout(env, seed=seed, on_step=lambda o, r, t, tr, i: rewards.append(r))
+        assert all(r == 0.0 for r in rewards[:-1])
+        survived = info["episode_metrics"]["survived"]
+        assert rewards[-1] == (0.25 if survived else -1.0)  # survived -> hook value, defeat -> -1
+        outcomes.add(survived)
+        if True in outcomes:
+            break
+    assert True in outcomes

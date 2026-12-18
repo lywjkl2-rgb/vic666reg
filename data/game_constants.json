@@ -17,9 +17,13 @@
       "https://civilization.fandom.com/wiki/Population_(Civ6)",
       "https://civilization.fandom.com/wiki/Map_(Civ6)",
       "https://civilization.fandom.com/wiki/Resource_(Civ6)",
-      "https://civilization.fandom.com/wiki/Builder_(Civ6)"
+      "https://civilization.fandom.com/wiki/Builder_(Civ6)",
+      "https://civilization.fandom.com/wiki/Builder_(Civ6)#Harvesting",
+      "https://civilization.fandom.com/wiki/City_combat_(Civ6)",
+      "https://civilization.fandom.com/wiki/Historic_Moment_(Civ6)"
     ],
-    "notes": "No original game XML/SQLite/DLL content is copied. Values are public encyclopedia/wiki numbers or explicit MVP simplifications. Every key listed in calibration_targets is a ⚠️ 확인 필요 value to be fixed by Gemini H02 L2 calibration against vic666idle summaries."
+    "notes": "No original game XML/SQLite/DLL content is copied. Values are public encyclopedia/wiki numbers or explicit MVP simplifications. Every key listed in calibration_targets is a ⚠️ 확인 필요 value to be fixed by Gemini H02 L2 calibration against vic666idle summaries.",
+    "s02_calibration": "S02 applied H02 P0/P1 fixes: chop formula, boost 0.40, city combat formula, Deity early-war pressure, GS historic moments."
   },
   "calibration_targets": [
     "pantheon_faith_threshold_online",
@@ -30,14 +34,14 @@
     "tribal_village.rewards",
     "yields.citizen_science",
     "yields.citizen_culture",
-    "city.defense_base",
-    "city.defense_per_pop",
-    "chop.yield_standard",
     "border.cost_base_standard",
     "purchase.tile_cost_standard",
     "heal",
     "ai_behaviour",
-    "yields.tile_score_weights"
+    "yields.tile_score_weights",
+    "chop.base_yields",
+    "city.defense",
+    "ai_behaviour.war_declare_chance_superior"
   ],
   "game_speed": {
     "ONLINE": {
@@ -56,8 +60,12 @@
     "dark_threshold": 12,
     "moments": {
       "meet_civilization": 1,
-      "pantheon_founded": 1,
-      "barbarian_camp_cleared": 1,
+      "meet_city_state": 1,
+      "pantheon_founded": 2,
+      "tribal_village": 1,
+      "barbarian_camp_cleared_near": 3,
+      "barbarian_camp_cleared_far": 2,
+      "barbarian_camp_near_radius": 6,
       "first_district": 1,
       "enemy_city_captured": 3
     }
@@ -265,17 +273,24 @@
     "max_purchases_per_city_per_turn": 1
   },
   "chop": {
-    "yield_standard": {
-      "WOODS": 50.0,
-      "RAINFOREST": 50.0,
-      "MARSH": 0.0,
-      "BONUS_RESOURCE": 50.0
-    },
-    "yield_kind": {
-      "WOODS": "production",
-      "RAINFOREST": "production",
-      "MARSH": "food",
-      "BONUS_RESOURCE": "auto"
+    "_formula": "yield = base * (1 + progress_scale * progress) * speed_multiplier; progress = max(techs_completed / total_techs, civics_completed / total_civics)",
+    "progress_scale": 9.0,
+    "total_techs": 77,
+    "total_civics": 61,
+    "base_yields": {
+      "WOODS": {
+        "production": 20.0
+      },
+      "RAINFOREST": {
+        "production": 10.0,
+        "food": 10.0
+      },
+      "MARSH": {
+        "food": 20.0
+      },
+      "BONUS_RESOURCE": {
+        "auto": 25.0
+      }
     },
     "required_tech": {
       "WOODS": "MINING",
@@ -284,21 +299,28 @@
     }
   },
   "boost": {
-    "eureka_fraction": 0.5,
-    "inspiration_fraction": 0.5
+    "eureka_fraction": 0.4,
+    "inspiration_fraction": 0.4,
+    "_note": "Gathering Storm: Eureka/Inspiration = 40% of cost"
   },
   "city": {
     "settle_min_distance": 4,
     "hp": 200,
     "walls_hp": 100,
     "heal_per_turn": 20,
-    "defense_base": 15,
-    "defense_per_pop": 2,
-    "walls_defense": 6,
     "strike_range": 2,
     "strike_needs_walls": true,
     "district_pop_step": 3,
-    "trade_route_range": 15
+    "trade_route_range": 15,
+    "defense": {
+      "_formula": "max(min_strength, best_melee_cs_ever - best_melee_offset, garrison_base_cs) + capital_palace + hills + per_district * districts + ancient_walls (+ Deity AI combat bonus for AI majors)",
+      "min_strength": 10,
+      "best_melee_offset": 10,
+      "capital_palace": 3,
+      "hills": 3,
+      "per_district": 2,
+      "ancient_walls": 3
+    }
   },
   "combat": {
     "_formula": "damage = base_damage * exp(exponent * (S_att - S_def)) * U(rand_low, rand_high)",
@@ -398,13 +420,16 @@
     "settle_search_min": 4,
     "settle_search_max": 8,
     "explore_radius": 10,
-    "war_min_turn": 12,
+    "war_min_turn": 8,
     "war_capital_distance": 18,
     "war_declare_chance": 0.02,
-    "war_raiders": 3,
+    "war_raiders": 5,
     "city_state_max_warriors": 3,
     "pantheon_pick_turn_min": 6,
-    "pantheon_pick_turn_max": 20
+    "pantheon_pick_turn_max": 20,
+    "war_declare_chance_superior": 0.1,
+    "war_superiority_ratio": 1.8,
+    "war_retreat_hp": 40
   },
   "gold": {
     "min_gold": 0.0,
