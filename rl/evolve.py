@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import random
 from pathlib import Path
 
@@ -12,10 +13,54 @@ from .ppo import PPO, entropy_schedule, rollout_steps, selection_tie
 from .relay import HORIZONS, pool_digest
 from .vec_env import SubprocVecEnv
 
+MUTATION_LAYERS = ("bias", "actor", "last", "all")
 
-def evolve(out, rounds=4, seed=73):
+
+def mutation_scales(values):
+    if isinstance(values, (float, int)):
+        values = [values]
+    scales = tuple(float(v) for v in values)
+    if not scales or any(not math.isfinite(v) or v <= 0 for v in scales):
+        raise ValueError("Mutation scales must be finite and positive")
+    return scales
+
+
+def perturb(model, std, layers="bias"):
+    """Keep the original logit shift. Scale additional noise by fan-in."""
     import torch
 
+    if layers not in MUTATION_LAYERS:
+        raise ValueError("Unknown mutation layers")
+    if not math.isfinite(std) or std <= 0:
+        raise ValueError("Expected a positive finite mutation scale")
+    with torch.no_grad():
+        model.actor.bias.add_(torch.randn_like(model.actor.bias) * std)
+        if layers == "bias":
+            return
+        # Extra draws must not advance the policy sampling stream.
+        device = model.actor.bias.device
+        devices = [device.index] if device.type == "cuda" else []
+        with torch.random.fork_rng(devices=devices):
+            modules = [model.actor]
+            if layers == "last":
+                modules.append(model.trunk[-2])
+            elif layers == "all":
+                modules = model.modules()
+            for module in modules:
+                for param in module.parameters(recurse=False):
+                    if param is model.actor.bias:
+                        continue
+                    weight = module.weight
+                    fan_in = weight[0].numel() if weight.ndim > 1 else weight.numel()
+                    param.add_(torch.randn_like(param), alpha=std / math.sqrt(fan_in))
+
+
+def evolve(out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias"):
+    import torch
+
+    scales = mutation_scales(mutation_std)
+    if rounds < 1:
+        raise ValueError("Expected at least one round")
     torch.set_num_threads(2)
     torch.manual_seed(seed)
     rng = random.Random(seed)
@@ -35,14 +80,14 @@ def evolve(out, rounds=4, seed=73):
 
     def mutate(parent):
         agent.restore(parent)
-        with torch.no_grad():
-            agent.model.actor.bias.add_(torch.randn_like(agent.model.actor.bias) * 0.15)
+        perturb(agent.model, std, mutation_layers)
         return agent
 
     rollout = {}
 
     def refine(child):
-        obs = env.reset(rng.randrange(2000000, 2**30))
+        rollout["env_seed"] = rng.randrange(2000000, 2**30)
+        obs = env.reset(rollout["env_seed"])
         _, batch, targets, scores = child.collect(
             env,
             obs,
@@ -62,6 +107,9 @@ def evolve(out, rounds=4, seed=73):
             target_kl=settings.get("target_kl", 0.01),
         )
         rollout.update(child.profile(batch, targets))
+        rollout["kl_batch_fraction"] = (
+            child.kl_batches_completed / child.kl_batches_total
+        )
         rollout["completed_episodes"] = len(scores)
         rollout["rollout_metrics"] = child.rollout_metrics
         child.save(path)
@@ -90,24 +138,45 @@ def evolve(out, rounds=4, seed=73):
             path = out / f"mutation-{seed}-{i}.pt"
             if path.exists():
                 raise FileExistsError("Choose a fresh mutation seed")
-            archive.evolve(rng, mutate, refine, evaluate)
+            std = scales[i % len(scales)]
+            (event,) = archive.evolve(rng, mutate, refine, evaluate)
             archive.save(out / "archive.json")
-            print(
-                json.dumps(
-                    {
-                        "child": str(path),
-                        **archive.stats(),
-                        **agent.eval_metrics,
-                        **rollout,
-                    }
-                ),
-                flush=True,
+            line = json.dumps(
+                {
+                    "child": str(path),
+                    "round": i + 1,
+                    "seed": seed,
+                    "mutation_std": std,
+                    "mutation_layers": mutation_layers,
+                    "occupied_cells": len(archive.cells),
+                    **event,
+                    **archive.stats(),
+                    **agent.eval_metrics,
+                    **rollout,
+                },
+                allow_nan=False,
             )
+            with (out / "evolve.jsonl").open("a") as log:
+                print(line, file=log)
+            print(line, flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--rounds", type=int, default=4)
+    parser.add_argument(
+        "--mutation-std",
+        type=float,
+        nargs="+",
+        default=[0.15],
+        help="One or more scales cycled in round order (e.g. 0.1 0.25 0.4)",
+    )
+    parser.add_argument(
+        "--mutation-layers",
+        choices=MUTATION_LAYERS,
+        default="bias",
+        help="Actor bias only, whole actor, actor plus last hidden layer, or all layers",
+    )
     parser.add_argument("--seed", type=int, default=73)
     evolve(**vars(parser.parse_args()))
