@@ -6,7 +6,7 @@ from contextlib import ExitStack
 
 import numpy as np
 
-from .relay import load_pool
+from .relay import SnapshotPool, load_pool, validate
 
 
 class RelayEnv:
@@ -15,6 +15,9 @@ class RelayEnv:
     def __init__(self, env, pool, ratio=1.0):
         if not 0 <= ratio <= 1:
             raise ValueError("relay_ratio must be in [0,1]")
+        if isinstance(pool, SnapshotPool):
+            pool.check_env(env)
+            validate(pool, env.config["stage"])
         self.ratio = ratio
         self.env = env
         self.pool = pool

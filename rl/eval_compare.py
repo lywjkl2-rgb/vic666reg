@@ -187,7 +187,10 @@ def compare(
     strategy_card_out=None,
     card_seeds=8,
     difficulty="deity",
+    ppo_checkpoint="latest.pt",
 ):
+    if ppo_checkpoint not in ("latest.pt", "best_ppo.pt"):
+        raise ValueError("Invalid PPO checkpoint")
     if strategy_card_out and factory is not Civ6EraEnv:
         raise ValueError("Strategy cards require --env sim")
     candidate = None
@@ -211,7 +214,7 @@ def compare(
     for run in runs:
         best = Archive.load(run / "archive.json").best()
         for label, path in [
-            ("VIC-Zero", run / "latest.pt"),
+            ("VIC-Zero", run / ppo_checkpoint),
             ("VIC-Diversity", best["checkpoint"]),
         ]:
             tasks.extend(
@@ -302,6 +305,7 @@ def compare(
     return {
         **extra,
         "metrics": details,
+        "ppo_checkpoint": ppo_checkpoint,
         "stage": stage,
         "difficulty": difficulty,
         "official": difficulty == "deity" and factory is Civ6EraEnv,
@@ -316,6 +320,12 @@ def compare(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--ppo-checkpoint",
+        choices=("latest.pt", "best_ppo.pt"),
+        default="latest.pt",
+        help="VIC-Zero weights selected before held-out evaluation",
+    )
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument(
@@ -349,6 +359,7 @@ if __name__ == "__main__":
                 strategy_card_out=args.strategy_card_out,
                 card_seeds=args.card_seeds,
                 difficulty=args.difficulty,
+                ppo_checkpoint=args.ppo_checkpoint,
             ),
             allow_nan=False,
             indent=2,

@@ -13,7 +13,7 @@ import psutil
 from .map_elites import Archive
 from .mock_env import MockEnv
 from .relay import DIFFICULTIES, HORIZONS, TRAIN_SEED_MIN, env_config, pool_digest
-from .rewards import terminal
+from .rewards import terminal, validate_draw_penalty
 from .vec_env import EvaluationPool, SubprocVecEnv, stack
 from .watch import progress_line
 
@@ -184,6 +184,7 @@ class PPO:
         bootstrap_on_truncation=False,
         gamma=0.99,
         gae_lambda=0.95,
+        draw_penalty=-0.25,
     ):
         import torch
         from torch.distributions import Categorical
@@ -203,7 +204,12 @@ class PPO:
             rewards = (
                 raw
                 if mode == "sparse"
-                else [terminal(i["episode_metrics"], mode, progress) for i in infos]
+                else [
+                    terminal(
+                        i["episode_metrics"], mode, progress, draw_penalty=draw_penalty
+                    )
+                    for i in infos
+                ]
             )
             final_v = torch.zeros(len(term))
             if bootstrap_on_truncation:
@@ -227,6 +233,9 @@ class PPO:
                     final_v,
                 )
             )
+        self.rollout_conquests = sum(
+            m.get("captured_ai_capitals", 0) >= 1 for m in finished
+        )
         self.rollout_metrics = (
             diagnostics(finished, progress)
             if finished
@@ -484,9 +493,11 @@ def train(
     eval_interval=1,
     difficulty="deity",
     compact_log=False,
+    draw_penalty=-0.25,
 ):
     import torch
 
+    validate_draw_penalty(draw_penalty)
     if not 0 <= relay_ratio <= 1:
         raise ValueError("relay_ratio must be in [0,1]")
     if min(eval_jobs, eval_interval) < 1:
@@ -572,12 +583,16 @@ def train(
             or previous.get("relay_sha256") != pool_hash
             or (relay_pool and previous.get("relay_ratio", 1.0) != relay_ratio)
             or (classical and previous.get("mode") != mode)
+            or (
+                mode == "conquest_draw_penalty"
+                and previous.get("draw_penalty", -0.25) != draw_penalty
+            )
             or previous.get("eval_policy", "greedy") != eval_policy
             or previous.get("temperature", 1.0) != temperature
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
-                "Resume with matching stage, difficulty, relay ratio, classical reward mode and evaluation settings"
+                "Resume with matching stage, difficulty, relay ratio, classical reward mode, draw_penalty and evaluation settings"
             )
         best_tie = previous.get("best_tie", 0.0)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
@@ -623,6 +638,7 @@ def train(
                 bootstrap_on_truncation,
                 gamma,
                 gae_lambda,
+                draw_penalty=draw_penalty,
             )
             entropy = entropy_schedule(progress)
             agent.opt.param_groups[0]["lr"] = lr
@@ -708,6 +724,8 @@ def train(
                 best_tie=best_tie,
                 best_updated=improved,
                 completed_episodes=len(scores),
+                rollout_conquests=agent.rollout_conquests,
+                draw_penalty=draw_penalty,
                 rollout_metrics=agent.rollout_metrics,
                 max_score_drop=max_score_drop,
                 amp=amp,
@@ -756,6 +774,12 @@ def train(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
+    parser.add_argument(
+        "--draw-penalty",
+        type=float,
+        default=-0.25,
+        help="Timeout reward in conquest_draw_penalty mode [-0.9, 0]",
+    )
     parser.add_argument("--compact-log", action="store_true")
     parser.add_argument("--profile", choices=["local_rtx3050"], default="local_rtx3050")
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
