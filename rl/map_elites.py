@@ -37,6 +37,12 @@ class Archive:
         }
         return True
 
+    def best(self):
+        """Select using archive validation scores only, before held-out evaluation."""
+        if not self.cells:
+            raise ValueError("Archive has no elites")
+        return max(self.cells.values(), key=lambda elite: elite["fitness"])
+
     def stats(self):
         return {
             "coverage": len(self.cells) / self.bins ** len(self.axes),

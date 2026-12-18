@@ -13,7 +13,7 @@ from .map_elites import Archive
 from .mock_env import MockEnv
 from .models import Policy
 from .rewards import terminal
-from .vec_env import SubprocVecEnv, SyncVecEnv
+from .vec_env import SubprocVecEnv, stack
 
 
 def tensors(obs, device):
@@ -32,8 +32,11 @@ def gae(rewards, values, done, last, gamma=0.99, lam=0.95):
 
 
 class PPO:
-    def __init__(self, device="cpu"):
+    def __init__(self, device="cpu", amp=False):
         self.device = torch.device(device)
+        self.amp = amp
+        if amp and (self.device.type != "cuda" or not torch.cuda.is_bf16_supported()):
+            raise ValueError("--amp requires CUDA with BF16 support")
         if self.device.type == "cuda":
             torch.cuda.set_per_process_memory_fraction(
                 min(
@@ -45,6 +48,13 @@ class PPO:
         self.model = Policy().to(self.device)
         self.opt = torch.optim.Adam(self.model.parameters(), lr=3e-4, eps=1e-5)
         self.iteration = 0
+
+    def forward(self, x):
+        # Policy casts logits and values back to FP32 before masking and losses.
+        if not self.amp:
+            return self.model(x)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            return self.model(x)
 
     def save(self, path):
         torch.save(
@@ -63,14 +73,14 @@ class PPO:
         self.iteration = data["iteration"]
 
     @torch.no_grad()
-    def collect(self, env, obs, steps, mode, progress):
+    def collect(self, env, obs, steps=256, mode="stage1_neutral_end", progress=0.0):
         buffer = {k: np.empty((steps, *v.shape), v.dtype) for k, v in obs.items()}
         rows = []
         scores = []
         for t in range(steps):
             for k, v in obs.items():
                 buffer[k][t] = v
-            logits, value = self.model(tensors(obs, self.device))
+            logits, value = self.forward(tensors(obs, self.device))
             dist = Categorical(logits=logits)
             action = dist.sample()
             obs, raw, term, trunc, infos = env.step(action.cpu().numpy())
@@ -90,7 +100,7 @@ class PPO:
                     torch.from_numpy(done),
                 )
             )
-        last = self.model(tensors(obs, self.device))[1][:, 0].cpu()
+        last = self.forward(tensors(obs, self.device))[1][:, 0].cpu()
         actions, old, values, r, dones = map(torch.stack, zip(*rows))
         adv, returns = gae(r, values, dones, last)
         adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
@@ -107,7 +117,7 @@ class PPO:
             for idx in torch.randperm(len(targets[0])).split(64):
                 x = {k: v[idx].to(self.device) for k, v in batch.items()}
                 action, old, base, adv, ret = [v[idx].to(self.device) for v in targets]
-                logits, v = self.model(x)
+                logits, v = self.forward(x)
                 dist = Categorical(logits=logits)
                 ratio = (dist.log_prob(action) - old).exp()
                 policy = -torch.minimum(adv * ratio, adv * ratio.clamp(0.8, 1.2)).mean()
@@ -127,23 +137,47 @@ class PPO:
         return loss.item()
 
     @torch.no_grad()
-    def evaluate(self, factory, config, seeds, random=False):
-        env = SyncVecEnv(factory, config, seeds)
-        obs = env.reset(100000)
+    def episodes(self, factory, config, seeds, random=False):
+        """Batch only unfinished games, retaining seed order and terminal metrics."""
+        envs = [factory(config) for _ in seeds]
+        active = {
+            i: env.reset(seed=seed)[0]
+            for i, (env, seed) in enumerate(zip(envs, seeds, strict=True))
+        }
         rng = np.random.default_rng(7)
-        results = {}
-        while len(results) < seeds:
+        results = [None] * len(envs)
+        while active:
+            indices = list(active)
+            obs = stack(list(active.values()))
             if random:
                 actions = [rng.choice(np.flatnonzero(m)) for m in obs["action_mask"]]
             else:
                 actions = (
-                    self.model(tensors(obs, self.device))[0].argmax(-1).cpu().numpy()
+                    self.forward(tensors(obs, self.device))[0].argmax(-1).cpu().numpy()
                 )
-            obs, r, term, trunc, infos = env.step(actions)
-            for i in np.flatnonzero(term | trunc):
-                results.setdefault(i, (float(r[i]), infos[i]["behavior_descriptor"]))
-        scores, bd = zip(*results.values())
-        return float(np.mean(scores)), np.mean(bd, axis=0)
+            for i, a in zip(indices, actions, strict=True):
+                state, _, term, trunc, info = envs[i].step(int(a))
+                if term or trunc:
+                    results[i] = info
+                    del active[i]
+                else:
+                    active[i] = state
+        return results
+
+    def evaluate(self, factory, config, seeds, random=False):
+        if not 1 <= seeds <= 100000:
+            raise ValueError("validation seeds must stay below the held-out range")
+        infos = []
+        for start in range(100000, 100000 + seeds, 128):
+            block = range(start, min(start + 128, 100000 + seeds))
+            infos.extend(self.episodes(factory, config, block, random))
+        # Contract 8.3: raw survival rewards may be zero without a callback.
+        scores = [
+            terminal(i["episode_metrics"], "stage1_neutral_end", 0.0) for i in infos
+        ]
+        return float(np.mean(scores)), np.mean(
+            [i["behavior_descriptor"] for i in infos], axis=0
+        )
 
     def profile(self, batch, targets):
         p = psutil.Process()
@@ -159,6 +193,9 @@ class PPO:
             "rss_bytes": rss,
             "buffer_bytes": buffer,
             "cuda_peak_reserved": reserved,
+            "cuda_peak_allocated": torch.cuda.max_memory_allocated(self.device)
+            if gpu
+            else None,
             "fp32_state_bytes": params * 16,
             # FP32 Adam state + estimated forward/backward activations for 64 samples.
             "estimated_tensor_bytes": params * 16
@@ -174,31 +211,44 @@ def train(
     workers=4,
     updates=10,
     mode="stage1_neutral_end",
-    out="runs/a01",
+    out="runs/a02",
+    steps=256,
+    eval_seeds=8,
     resume=False,
+    amp=False,
 ):
+    if min(steps, eval_seeds, workers, updates) < 1 or eval_seeds > 100000:
+        raise ValueError("invalid rollout or evaluation size")
     torch.set_num_threads(2)
     torch.manual_seed(42)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    agent = PPO("cuda" if torch.cuda.is_available() else "cpu")
+    agent = PPO("cuda" if torch.cuda.is_available() else "cpu", amp=amp)
     path = out / "archive.json"
     archive = Archive()
     if resume:
+        previous = json.loads((out / "train.jsonl").read_text().splitlines()[-1])
+        if (
+            previous.get("environment") != factory.__name__
+            or previous.get("eval_seeds") != eval_seeds
+        ):
+            raise ValueError(
+                "Resume with the same environment and validation seed count"
+            )
         agent.restore(out / "latest.pt")
         archive = Archive.load(path)
     elif path.exists():
         raise FileExistsError("Use --resume or another --out")
     config = {"reward_mode": "sparse"}
     with SubprocVecEnv(factory, config, workers) as env:
-        obs = env.reset(agent.iteration * 1000)
+        obs = env.reset(1000000 + agent.iteration * (steps + 1) * workers)
         for _ in range(updates):
             progress = min(1.0, agent.iteration / 100)
-            obs, batch, targets, scores = agent.collect(env, obs, 128, mode, progress)
+            obs, batch, targets, scores = agent.collect(env, obs, steps, mode, progress)
             loss = agent.update(batch, targets, 0.01 * (1 - progress))
             # Evaluate a frozen policy on whole episodes, independent of rollout boundaries.
             score, bd = agent.evaluate(
-                factory, {"reward_mode": "stage1_neutral_end"}, 8
+                factory, {"reward_mode": "stage1_neutral_end"}, eval_seeds
             )
             ckpt = out / f"elite-{agent.iteration}.pt"
             if archive.insert(bd, score, ckpt):
@@ -207,6 +257,14 @@ def train(
             agent.save(out / "latest.pt")
             row = dict(
                 iteration=agent.iteration,
+                amp=amp,
+                mode=mode,
+                steps=steps,
+                workers=workers,
+                eval_seeds=eval_seeds,
+                environment=factory.__name__,
+                progress=progress,
+                bd=bd.tolist(),
                 loss=loss,
                 fitness=score,
                 reward=float(np.mean(scores)) if scores else None,
@@ -229,8 +287,14 @@ if __name__ == "__main__":
         choices=["sparse", "stage1_neutral_end", "anneal"],
         default="stage1_neutral_end",
     )
-    parser.add_argument("--out", default="runs/a01")
+    parser.add_argument("--env", choices=["mock", "sim"], default="sim")
+    parser.add_argument("--steps", type=int, default=256)
+    parser.add_argument("--eval-seeds", type=int, default=8)
+    parser.add_argument("--out", default="runs/a02")
+    parser.add_argument("--amp", action="store_true", help="CUDA BF16 autocast")
     parser.add_argument("--resume", action="store_true")
     options = vars(parser.parse_args())
     options.pop("profile")
-    train(**options)
+    from sim.env import Civ6EraEnv
+
+    train(factory=Civ6EraEnv if options.pop("env") == "sim" else MockEnv, **options)
