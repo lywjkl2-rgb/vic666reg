@@ -18,15 +18,22 @@ Usage::
 
     python -m sim.replay_inspector --stage classical --policy classic --seed 0
     python -m sim.replay_inspector --stage medieval --policy conquest --seed 3 --json trace.json
+    python -m sim.replay_inspector --stage classical --policy conquest --seeds 0:10   # S09 multi-seed summary
+
+S09 adds ``summarize_traces`` / ``format_multi_seed_card``: the strategy tendency of one policy over N seeds
+(city timing, war timing, most common openings, siege/legion/chop counts, survival and conquest rates),
+computed from the traces alone.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import sys
 from collections import Counter
-from typing import Any, Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -52,6 +59,9 @@ from sim.env import (
 from sim.world import PLAYER, World
 
 TRACE_SCHEMA = "vic666reg.strategy_trace/1"
+SUMMARY_SCHEMA = "vic666reg.strategy_summary/1"
+# units whose per-episode counts the multi-seed summary reports (trained = produced + bought)
+SUMMARY_UNITS = ("LEGION", "TREBUCHET", "SIEGE_TOWER", "BATTERING_RAM", "CATAPULT", "KNIGHT", "MAN_AT_ARMS")
 POLICIES = ("random", "classic", "conquest")
 
 # Keys that must never appear in a trace (hidden / AI-private state); checked by the L1 tests.
@@ -288,6 +298,183 @@ def format_strategy_card(trace: Mapping[str, Any], *, order_limit: int = 12) -> 
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------- S09: multi-seed summary
+def _walk_keys(obj: Any) -> Iterator[str]:
+    """Every dict key in a nested JSON-like structure."""
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            yield str(k)
+            yield from _walk_keys(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _walk_keys(v)
+
+
+def forbidden_keys_in(obj: Any) -> list[str]:
+    """Sorted forbidden (hidden / AI-private) keys found anywhere in ``obj``; empty for a valid trace/summary."""
+    return sorted({k for k in _walk_keys(obj) if k in FORBIDDEN_KEYS})
+
+
+def _stats(values: Sequence[float], n_total: int) -> dict[str, Any]:
+    """count / rate / mean / median / min / max of the non-missing values (None when there are none)."""
+    vals = sorted(float(v) for v in values)
+    out: dict[str, Any] = {"n": len(vals), "rate": round(len(vals) / n_total, 4) if n_total else 0.0}
+    if vals:
+        out.update(mean=round(statistics.fmean(vals), 2), median=round(float(statistics.median(vals)), 2),
+                   min=round(vals[0], 2), max=round(vals[-1], 2))
+    else:
+        out.update(mean=None, median=None, min=None, max=None)
+    return out
+
+
+def _turn_histogram(turns: Sequence[int], width: int = 10) -> dict[str, int]:
+    """Counts per ``width``-turn bucket, labelled ``T1-10``, ``T11-20``, ... (only non-empty buckets)."""
+    hist: Counter[int] = Counter((int(t) - 1) // width for t in turns)
+    return {f"T{b * width + 1}-{(b + 1) * width}": hist[b] for b in sorted(hist)}
+
+
+def _top_openings(seqs: Sequence[Sequence[str]], k: int, top: int) -> list[dict[str, Any]]:
+    """Most common first-``k`` sequences (ties: lexicographic), with their counts and share."""
+    cnt: Counter[tuple[str, ...]] = Counter(tuple(sq[:k]) for sq in seqs if sq)
+    ranked = sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))[:top]
+    n = len(seqs)
+    return [{"opening": list(o), "count": c, "share": round(c / n, 4) if n else 0.0} for o, c in ranked]
+
+
+def _seed_label(seeds: Sequence[int]) -> str:
+    ss = sorted(seeds)
+    if ss and ss == list(range(ss[0], ss[-1] + 1)):
+        return f"{ss[0]}–{ss[-1]}" if len(ss) > 1 else str(ss[0])
+    return ", ".join(str(x) for x in ss)
+
+
+def summarize_traces(traces: Sequence[Mapping[str, Any]], *, opening_len: int = 4, tech_opening_len: int = 3,
+                     top: int = 5) -> dict[str, Any]:
+    """Aggregate N strategy traces (``record_episode_trace`` outputs) into one policy-level tendency summary.
+
+    Uses only fields of the traces themselves (the player's own actions and outcomes), so it inherits their
+    public-information guarantee; a trace carrying any ``FORBIDDEN_KEYS`` entry is rejected with ValueError.
+    """
+    if not traces:
+        raise ValueError("summarize_traces needs at least one trace")
+    for t in traces:
+        if t.get("schema") != TRACE_SCHEMA:
+            raise ValueError(f"not a strategy trace (schema {t.get('schema')!r})")
+        bad = forbidden_keys_in(t)
+        if bad:
+            raise ValueError(f"trace seed {t.get('seed')} carries forbidden keys {bad}")
+    n = len(traces)
+    outs = [t["outcome"] for t in traces]
+
+    def trained(t: Mapping[str, Any], key: str) -> int:
+        return int(t["units_produced"].get(key, 0)) + int(t["units_bought"].get(key, 0))
+
+    war_turns = [int(t["first_war_declared_turn"]) for t in traces if t["first_war_declared_turn"] is not None]
+    bd_len = max(len(o["behavior_descriptor"]) for o in outs)
+    bd_mean = [round(statistics.fmean(o["behavior_descriptor"][i] for o in outs), 4) for i in range(bd_len)]
+    summary: dict[str, Any] = {
+        "schema": SUMMARY_SCHEMA,
+        "episodes": n,
+        "stages": sorted({str(t["stage"]) for t in traces}),
+        "policies": sorted({str(t.get("policy") or "") for t in traces}),
+        "seeds": sorted(int(t["seed"]) for t in traces),
+        "complete_rate": round(sum(1 for t in traces if t["complete"]) / n, 4),
+        "second_city_turn": _stats([t["second_city_turn"] for t in traces if t["second_city_turn"] is not None], n),
+        "third_city_turn": _stats([t["third_city_turn"] for t in traces if t["third_city_turn"] is not None], n),
+        "first_war_declared_turn": {**_stats(war_turns, n), "histogram": _turn_histogram(war_turns)},
+        "war_declarations_mean": round(statistics.fmean(t["war_declarations"] for t in traces), 3),
+        "top_build_openings": _top_openings([[b["item"] for b in t["build_order"]] for t in traces],
+                                            opening_len, top),
+        "top_tech_openings": _top_openings([[x["tech"] for x in t["tech_order"]] for t in traces],
+                                           tech_opening_len, top),
+        "top_civic_openings": _top_openings([[x["civic"] for x in t["civic_order"]] for t in traces],
+                                            tech_opening_len, top),
+        "per_episode_mean": {
+            "chops": round(statistics.fmean(t["chops"] for t in traces), 3),
+            **{f"trained_{k.lower()}": round(statistics.fmean(trained(t, k) for t in traces), 3)
+               for k in SUMMARY_UNITS},
+            "upgrades": round(statistics.fmean(len(t["upgrades"]) for t in traces), 3),
+            "cities_count": round(statistics.fmean(o["cities_count"] for o in outs), 3),
+            "cities_captured": round(statistics.fmean(len(t["cities_captured"]) for t in traces), 3),
+            "captured_ai_capitals": round(statistics.fmean(o["captured_ai_capitals"] for o in outs), 3),
+            "ended_turn": round(statistics.fmean(o["ended_turn"] for o in outs), 2),
+            "techs_completed": round(statistics.fmean(o["techs_completed"] for o in outs), 3),
+            "military_strength": round(statistics.fmean(o["military_strength"] for o in outs), 2),
+        },
+        "rates": {
+            "survived": round(sum(1 for o in outs if o["survived"]) / n, 4),
+            "won": round(sum(1 for o in outs if o["won"]) / n, 4),
+            "conquest": round(sum(1 for t in traces if t["cities_captured"]) / n, 4),  # >= 1 city captured
+            "ai_capital_captured": round(sum(1 for o in outs if o["captured_ai_capitals"] > 0) / n, 4),
+            "declared_war": round(len(war_turns) / n, 4),
+            "pantheon": round(sum(1 for t in traces if t["pantheon"]) / n, 4),
+        },
+        "behavior_descriptor_mean": bd_mean,
+    }
+    summary["forbidden_keys"] = len(forbidden_keys_in(summary))
+    return summary
+
+
+def format_multi_seed_card(summary: Mapping[str, Any]) -> str:
+    """Short Markdown card of a ``summarize_traces`` result (fits ``eval/discovery_report.py --strategy-card``)."""
+    n = summary["episodes"]
+    r = summary["rates"]
+    m = summary["per_episode_mean"]
+
+    def pct(x: float) -> str:
+        return f"{100.0 * x:.0f}%"
+
+    def turn_stats(st: Mapping[str, Any]) -> str:
+        if not st["n"]:
+            return f"없음 (0/{n}판)"
+        return f"평균 T{st['mean']:.1f} · 중앙값 T{st['median']:g} · 범위 T{st['min']:g}–T{st['max']:g} ({st['n']}/{n}판)"
+
+    def openings(rows: Sequence[Mapping[str, Any]]) -> str:
+        if not rows:
+            return "—"
+        return " / ".join(f"{' → '.join(o['opening'])} ({o['count']}판)" for o in rows)
+
+    war = summary["first_war_declared_turn"]
+    hist = ", ".join(f"{k}: {v}" for k, v in war["histogram"].items()) or "—"
+    title = (f"{'/'.join(p or 'policy' for p in summary['policies'])} · {'/'.join(summary['stages'])}"
+             f" · seeds {_seed_label(summary['seeds'])} ({n}판)")
+    bd = ", ".join(f"{x:.2f}" for x in summary["behavior_descriptor_mean"])
+    lines = [
+        f"### 다중 시드 전략 요약 — {title}",
+        "",
+        "| 항목 | 값 |",
+        "|---|---|",
+        (f"| 결과 | 생존 {pct(r['survived'])} · 승리 {pct(r['won'])} · 도시 점령 {pct(r['conquest'])}"
+         f" · AI 수도 점령 {pct(r['ai_capital_captured'])} · 평균 종료 T{m['ended_turn']:.1f} |"),
+        f"| 도시 | 평균 {m['cities_count']:.2f}개 · 점령 {m['cities_captured']:.2f}개/판 |",
+        f"| 2번째 도시 | {turn_stats(summary['second_city_turn'])} |",
+        f"| 3번째 도시 | {turn_stats(summary['third_city_turn'])} |",
+        f"| 첫 선전포고 | {turn_stats(war)} · 분포 {hist} |",
+        (f"| 판당 평균 | 벌목 {m['chops']:.2f} · 군단병 {m['trained_legion']:.2f} · 트레뷰셋 {m['trained_trebuchet']:.2f}"
+         f" · 공성탑 {m['trained_siege_tower']:.2f} · 공성추 {m['trained_battering_ram']:.2f}"
+         f" · 업그레이드 {m['upgrades']:.2f} |"),
+        f"| BD 평균 (확장·군사·벌목·탐험) | [{bd}] |",
+        "",
+        f"- **빌드 오프닝 상위 {len(summary['top_build_openings'])}**: {openings(summary['top_build_openings'])}",
+        f"- **기술 오프닝 상위 {len(summary['top_tech_openings'])}**: {openings(summary['top_tech_openings'])}",
+        f"- 공개 행동 기록만 집계 (금지 키 {summary['forbidden_keys']}건)",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def parse_seeds(spec: str) -> list[int]:
+    """``"0:10"`` (start:stop, like ``range``) or ``"0,3,7"`` -> list of seeds."""
+    spec = spec.strip()
+    if ":" in spec:
+        a, b = spec.split(":", 1)
+        seeds = list(range(int(a), int(b)))
+    else:
+        seeds = [int(x) for x in spec.split(",") if x.strip()]
+    if not seeds:
+        raise ValueError(f"empty seed spec {spec!r}")
+    return seeds
+
+
 def builtin_policy(name: str, seed: int) -> PolicyFn:
     """``random`` (VIC-Random), ``classic`` (VIC-Classic) or ``conquest`` (VIC-Classic conquest line)."""
     if name == "random":
@@ -306,20 +493,28 @@ def builtin_policy(name: str, seed: int) -> PolicyFn:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Extract a read-only strategy card from one episode.")
+    ap = argparse.ArgumentParser(description="Extract a read-only strategy card from one episode (or N seeds).")
     ap.add_argument("--stage", default="classical", choices=("ancient", "classical", "medieval"))
     ap.add_argument("--policy", default="classic", choices=POLICIES)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--json", default=None, help="also write the full trace to this JSON file")
+    ap.add_argument("--seeds", default=None,
+                    help="S09: seed range 'start:stop' (e.g. 0:10) or list '0,3,7' -> multi-seed summary card")
+    ap.add_argument("--json", default=None, help="also write the full trace (or the summary) to this JSON file")
     ap.add_argument("--max-steps", type=int, default=None)
     args = ap.parse_args(argv)
     env = Civ6EraEnv({"stage": args.stage})
-    trace = record_episode_trace(env, builtin_policy(args.policy, args.seed), args.seed,
-                                 policy_name=args.policy, max_steps=args.max_steps)
-    sys.stdout.write(format_strategy_card(trace))
+    if args.seeds is not None:
+        traces = [record_episode_trace(env, builtin_policy(args.policy, sd), sd, policy_name=args.policy,
+                                       max_steps=args.max_steps) for sd in parse_seeds(args.seeds)]
+        out: dict[str, Any] = summarize_traces(traces)
+        sys.stdout.write(format_multi_seed_card(out))
+    else:
+        out = record_episode_trace(env, builtin_policy(args.policy, args.seed), args.seed,
+                                   policy_name=args.policy, max_steps=args.max_steps)
+        sys.stdout.write(format_strategy_card(out))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump(trace, fh, ensure_ascii=False, indent=1, sort_keys=True)
+            json.dump(out, fh, ensure_ascii=False, indent=1, sort_keys=True)
     return 0
 
 
