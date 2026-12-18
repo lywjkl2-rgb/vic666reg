@@ -1,4 +1,4 @@
-"""Mutate a uniformly sampled elite, refine with fresh simulator data and re-bin."""
+"""Mutate a frontier-weighted elite, refine with fresh simulator data and re-bin."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ import torch
 from sim.env import Civ6EraEnv
 
 from .map_elites import Archive
-from .ppo import PPO
+from .ppo import PPO, entropy_schedule
 from .vec_env import SubprocVecEnv
 
 
@@ -23,7 +23,12 @@ def evolve(out, rounds=4, seed=73):
     if settings["environment"] != "Civ6EraEnv":
         raise ValueError("Expected a simulator run")
     agent = PPO()
-    config = {"reward_mode": "sparse"}
+    stage = settings.get("stage", "ancient")
+    config = {
+        "reward_mode": "sparse",
+        "stage": stage,
+        "max_turns": 55 if stage == "classical" else 30,
+    }
 
     def mutate(parent):
         agent.restore(parent)
@@ -33,14 +38,35 @@ def evolve(out, rounds=4, seed=73):
 
     def refine(child):
         obs = env.reset(rng.randrange(2000000, 2**30))
-        _, batch, targets, _ = child.collect(env, obs)
-        child.update(batch, targets, entropy=rng.choice([0.005, 0.02, 0.05]), epochs=1)
+        _, batch, targets, _ = child.collect(
+            env,
+            obs,
+            mode=settings["mode"],
+            gamma=settings.get("gamma", 0.99),
+            gae_lambda=settings.get("gae_lambda", 0.95),
+            progress=settings["progress"],
+            bootstrap_on_truncation=settings.get("bootstrap_on_truncation", False),
+        )
+        child.update(
+            batch,
+            targets,
+            entropy=entropy_schedule(settings["progress"])
+            * rng.choice([1.0, 1.5, 2.0]),
+            epochs=1,
+            target_kl=settings.get("target_kl", 0.01),
+        )
         child.save(path)
         return path
 
     def evaluate(checkpoint):
         agent.restore(checkpoint)
-        score, bd = agent.evaluate(Civ6EraEnv, config, settings["eval_seeds"])
+        score, bd = agent.evaluate(
+            Civ6EraEnv,
+            config,
+            settings["eval_seeds"],
+            greedy=settings.get("eval_policy", "greedy") == "greedy",
+            temperature=settings.get("temperature", 1.0),
+        )
         return bd, score
 
     with SubprocVecEnv(Civ6EraEnv, config, 2) as env:
@@ -50,7 +76,12 @@ def evolve(out, rounds=4, seed=73):
                 raise FileExistsError("Choose a fresh mutation seed")
             archive.evolve(rng, mutate, refine, evaluate)
             archive.save(out / "archive.json")
-            print(json.dumps({"child": str(path), **archive.stats()}), flush=True)
+            print(
+                json.dumps(
+                    {"child": str(path), **archive.stats(), **agent.eval_metrics}
+                ),
+                flush=True,
+            )
 
 
 if __name__ == "__main__":

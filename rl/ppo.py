@@ -1,4 +1,4 @@
-"""VIC-Zero. Both defeat and the Stage 1 horizon are final outcomes."""
+"""VIC-Zero. Masked PPO for ancient and classical campaigns."""
 
 import argparse
 import json
@@ -20,23 +20,53 @@ def tensors(obs, device):
     return {k: torch.as_tensor(v, device=device) for k, v in obs.items()}
 
 
-def gae(rewards, values, done, last, gamma=0.99, lam=0.95):
+def gae(
+    rewards,
+    values,
+    terminated,
+    last,
+    gamma=0.99,
+    lam=0.95,
+    *,
+    truncated=None,
+    final_values=None,
+    bootstrap_on_truncation=False,
+):
+    """Time limits may bootstrap, but traces never cross an auto-reset."""
+    if truncated is None:
+        truncated = torch.zeros_like(terminated)
+    if bootstrap_on_truncation and final_values is None and truncated.any():
+        raise ValueError("Time limits require pre-reset values")
     adv = torch.empty_like(values)
     carry = 0.0
     for t in reversed(range(len(values))):
-        discount = gamma * (~done[t]).float()
-        carry = rewards[t] - values[t] + discount * (last + lam * carry)
+        boundary = terminated[t] | truncated[t]
+        next_v = last.masked_fill(boundary, 0)
+        if bootstrap_on_truncation and final_values is not None:
+            next_v = torch.where(truncated[t] & ~terminated[t], final_values[t], next_v)
+        delta = rewards[t] + gamma * next_v - values[t]
+        carry = delta + gamma * lam * (~boundary) * carry
         adv[t] = carry
         last = values[t]
     return adv, adv + values
+
+
+def entropy_schedule(progress):
+    return 0.005 + 0.015 * (1 - min(1.0, max(0.0, progress)))
 
 
 class PPO:
     def __init__(self, device="cpu", amp=False):
         self.device = torch.device(device)
         self.amp = amp
-        if amp and (self.device.type != "cuda" or not torch.cuda.is_bf16_supported()):
-            raise ValueError("--amp requires CUDA with BF16 support")
+        if amp and self.device.type != "cuda":
+            raise ValueError("--amp requires CUDA (BF16 or FP16)")
+        self.amp_dtype = (
+            torch.bfloat16 if amp and torch.cuda.is_bf16_supported() else torch.float16
+        )
+        self.scaler = torch.amp.GradScaler(
+            "cuda", enabled=amp and self.amp_dtype == torch.float16
+        )
         if self.device.type == "cuda":
             torch.cuda.set_per_process_memory_fraction(
                 min(
@@ -53,7 +83,7 @@ class PPO:
         # Policy casts logits and values back to FP32 before masking and losses.
         if not self.amp:
             return self.model(x)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast("cuda", dtype=self.amp_dtype):
             return self.model(x)
 
     def save(self, path):
@@ -61,19 +91,34 @@ class PPO:
             {
                 "model": self.model.state_dict(),
                 "optimizer": self.opt.state_dict(),
+                "scaler": self.scaler.state_dict(),
                 "iteration": self.iteration,
             },
             path,
         )
 
-    def restore(self, path):
+    def restore(self, path, *, weights_only=False):
         data = torch.load(path, map_location=self.device, weights_only=True)
         self.model.load_state_dict(data["model"])
+        if weights_only:
+            return
         self.opt.load_state_dict(data["optimizer"])
+        if self.scaler.is_enabled() and data.get("scaler"):
+            self.scaler.load_state_dict(data["scaler"])
         self.iteration = data["iteration"]
 
     @torch.no_grad()
-    def collect(self, env, obs, steps=256, mode="stage1_neutral_end", progress=0.0):
+    def collect(
+        self,
+        env,
+        obs,
+        steps=256,
+        mode="stage1_neutral_end",
+        progress=0.0,
+        bootstrap_on_truncation=False,
+        gamma=0.99,
+        gae_lambda=0.95,
+    ):
         buffer = {k: np.empty((steps, *v.shape), v.dtype) for k, v in obs.items()}
         rows = []
         scores = []
@@ -89,6 +134,14 @@ class PPO:
                 if mode == "sparse"
                 else [terminal(i["episode_metrics"], mode, progress) for i in infos]
             )
+            final_v = torch.zeros(len(term))
+            if bootstrap_on_truncation:
+                indices = np.flatnonzero(trunc & ~term)
+                if len(indices):
+                    final = stack([infos[i]["final_obs"] for i in indices])
+                    final_v[indices] = self.forward(tensors(final, self.device))[1][
+                        :, 0
+                    ].cpu()
             done = term | trunc
             scores.extend(float(r) for r, d in zip(rewards, done) if d)
             rows.append(
@@ -97,12 +150,24 @@ class PPO:
                     dist.log_prob(action).cpu(),
                     value[:, 0].cpu(),
                     torch.as_tensor(rewards, dtype=torch.float32),
-                    torch.from_numpy(done),
+                    torch.from_numpy(term),
+                    torch.from_numpy(trunc),
+                    final_v,
                 )
             )
         last = self.forward(tensors(obs, self.device))[1][:, 0].cpu()
-        actions, old, values, r, dones = map(torch.stack, zip(*rows))
-        adv, returns = gae(r, values, dones, last)
+        actions, old, values, r, terms, truncs, finals = map(torch.stack, zip(*rows))
+        adv, returns = gae(
+            r,
+            values,
+            terms,
+            last,
+            gamma=gamma,
+            lam=gae_lambda,
+            truncated=truncs,
+            final_values=finals,
+            bootstrap_on_truncation=bootstrap_on_truncation,
+        )
         adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
         batch = {k: torch.from_numpy(v).flatten(0, 1) for k, v in buffer.items()}
         return (
@@ -112,14 +177,17 @@ class PPO:
             scores,
         )
 
-    def update(self, batch, targets, entropy=0.01, epochs=3):
+    def update(self, batch, targets, entropy=0.01, epochs=3, target_kl=None):
+        self.kl_stopped = False
         for _ in range(epochs):
             for idx in torch.randperm(len(targets[0])).split(64):
                 x = {k: v[idx].to(self.device) for k, v in batch.items()}
                 action, old, base, adv, ret = [v[idx].to(self.device) for v in targets]
                 logits, v = self.forward(x)
                 dist = Categorical(logits=logits)
-                ratio = (dist.log_prob(action) - old).exp()
+                log_ratio = dist.log_prob(action) - old
+                ratio = log_ratio.exp()
+                self.approx_kl = float((ratio - 1 - log_ratio).detach().mean())
                 policy = -torch.minimum(adv * ratio, adv * ratio.clamp(0.8, 1.2)).mean()
                 v = v[:, 0]
                 clipped = base + (v - base).clamp(-0.2, 0.2)
@@ -127,18 +195,32 @@ class PPO:
                     (v - ret).square(), (clipped - ret).square()
                 ).mean()
                 loss = policy + 0.5 * critic - entropy * dist.entropy().mean()
+                if target_kl is not None and self.approx_kl > target_kl:
+                    self.kl_stopped = True
+                    break
                 self.opt.zero_grad(set_to_none=True)
-                loss.backward()
+                self.scaler.scale(loss).backward()
+                self.scaler.unscale_(self.opt)
                 torch.nn.utils.clip_grad_norm_(
-                    self.model.parameters(), 0.5, error_if_nonfinite=True
+                    self.model.parameters(),
+                    0.5,
+                    error_if_nonfinite=not self.scaler.is_enabled(),
                 )
-                self.opt.step()
+                self.scaler.step(self.opt)
+                self.scaler.update()
+            if self.kl_stopped:
+                break
         self.iteration += 1
         return loss.item()
 
     @torch.no_grad()
-    def episodes(self, factory, config, seeds, random=False):
+    def episodes(
+        self, factory, config, seeds, random=False, *, greedy=True, temperature=1.0
+    ):
         """Batch only unfinished games, retaining seed order and terminal metrics."""
+        if not np.isfinite(temperature) or temperature <= 0:
+            raise ValueError("temperature must be positive")
+        generator = torch.Generator().manual_seed(7)
         envs = [factory(config) for _ in seeds]
         active = {
             i: env.reset(seed=seed)[0]
@@ -152,9 +234,20 @@ class PPO:
             if random:
                 actions = [rng.choice(np.flatnonzero(m)) for m in obs["action_mask"]]
             else:
-                actions = (
-                    self.forward(tensors(obs, self.device))[0].argmax(-1).cpu().numpy()
-                )
+                logits = self.forward(tensors(obs, self.device))[0]
+                if greedy:
+                    actions = logits.argmax(-1).cpu().numpy()
+                else:
+                    scaled = (logits - logits.amax(-1, keepdim=True)) / temperature
+                    probs = scaled.masked_fill(
+                        ~torch.as_tensor(obs["action_mask"], device=self.device),
+                        -torch.inf,
+                    ).softmax(-1)
+                    actions = (
+                        torch.multinomial(probs.cpu(), 1, generator=generator)
+                        .flatten()
+                        .numpy()
+                    )
             for i, a in zip(indices, actions, strict=True):
                 state, _, term, trunc, info = envs[i].step(int(a))
                 if term or trunc:
@@ -164,16 +257,39 @@ class PPO:
                     active[i] = state
         return results
 
-    def evaluate(self, factory, config, seeds, random=False):
+    def evaluate(
+        self, factory, config, seeds, random=False, *, greedy=True, temperature=1.0
+    ):
         if not 1 <= seeds <= 100000:
             raise ValueError("validation seeds must stay below the held-out range")
         infos = []
         for start in range(100000, 100000 + seeds, 128):
             block = range(start, min(start + 128, 100000 + seeds))
-            infos.extend(self.episodes(factory, config, block, random))
-        # Contract 8.3: raw survival rewards may be zero without a callback.
+            infos.extend(
+                self.episodes(
+                    factory,
+                    config,
+                    block,
+                    random,
+                    greedy=greedy,
+                    temperature=temperature,
+                )
+            )
+        metrics = [i["episode_metrics"] for i in infos]
+        classical = config.get("stage") == "classical"
+        self.eval_metrics = {
+            "mean_cities": float(np.mean([m["cities_count"] for m in metrics])),
+            "zero_city_rate": float(np.mean([m["cities_count"] == 0 for m in metrics])),
+            "survival_rate": float(np.mean([m["survived"] for m in metrics])),
+            "conquest_rate": float(
+                np.mean([m["captured_ai_capitals"] >= 1 for m in metrics])
+            )
+            if classical
+            else 0.0,
+        }
         scores = [
-            terminal(i["episode_metrics"], "stage1_neutral_end", 0.0) for i in infos
+            terminal(m, "sparse" if classical else "stage1_neutral_end")
+            for m in metrics
         ]
         return float(np.mean(scores)), np.mean(
             [i["behavior_descriptor"] for i in infos], axis=0
@@ -210,8 +326,17 @@ def train(
     factory=MockEnv,
     workers=4,
     updates=10,
-    mode="stage1_neutral_end",
-    out="runs/a02",
+    mode=None,
+    out="runs/a03",
+    stage="ancient",
+    gamma=0.999,
+    gae_lambda=0.995,
+    init_weights=None,
+    target_kl=None,
+    max_score_drop=None,
+    bootstrap_on_truncation=None,
+    eval_policy="stochastic",
+    temperature=1.0,
     steps=256,
     eval_seeds=8,
     resume=False,
@@ -219,6 +344,24 @@ def train(
 ):
     if min(steps, eval_seeds, workers, updates) < 1 or eval_seeds > 100000:
         raise ValueError("invalid rollout or evaluation size")
+    if not (0 <= gamma <= 1 and 0 <= gae_lambda <= 1):
+        raise ValueError("gamma and gae_lambda must be in [0,1]")
+    if target_kl is not None and (target_kl <= 0 or not np.isfinite(target_kl)):
+        raise ValueError("target_kl must be positive")
+    classical = stage == "classical"
+    mode = mode or ("sparse" if classical else "stage1_neutral_end")
+    if mode not in (
+        ("sparse", "stage3_conquest_anneal")
+        if classical
+        else ("sparse", "stage1_neutral_end", "anneal")
+    ):
+        raise ValueError("Reward mode incompatible with stage")
+    if max_score_drop is not None and not 0 <= max_score_drop <= 2:
+        raise ValueError("max_score_drop must be between 0 and 2")
+    if resume and init_weights:
+        raise ValueError("Choose resume or init_weights")
+    if bootstrap_on_truncation is None:
+        bootstrap_on_truncation = classical
     torch.set_num_threads(2)
     torch.manual_seed(42)
     out = Path(out)
@@ -226,38 +369,90 @@ def train(
     agent = PPO("cuda" if torch.cuda.is_available() else "cpu", amp=amp)
     path = out / "archive.json"
     archive = Archive()
+    best_score = -float("inf")
     if resume:
         previous = json.loads((out / "train.jsonl").read_text().splitlines()[-1])
         if (
             previous.get("environment") != factory.__name__
+            or previous.get("stage", "ancient") != stage
+            or previous.get("eval_policy", "greedy") != eval_policy
+            or previous.get("temperature", 1.0) != temperature
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
                 "Resume with the same environment and validation seed count"
             )
+        best_score = previous.get("best_ppo_fitness", -float("inf"))
         agent.restore(out / "latest.pt")
         archive = Archive.load(path)
     elif path.exists():
         raise FileExistsError("Use --resume or another --out")
-    config = {"reward_mode": "sparse"}
+    if init_weights:
+        agent.restore(init_weights, weights_only=True)
+    config = {
+        "reward_mode": "sparse",
+        "stage": stage,
+        "max_turns": 55 if classical else 30,
+    }
     with SubprocVecEnv(factory, config, workers) as env:
         obs = env.reset(1000000 + agent.iteration * (steps + 1) * workers)
         for _ in range(updates):
             progress = min(1.0, agent.iteration / 100)
-            obs, batch, targets, scores = agent.collect(env, obs, steps, mode, progress)
-            loss = agent.update(batch, targets, 0.01 * (1 - progress))
+            obs, batch, targets, scores = agent.collect(
+                env,
+                obs,
+                steps,
+                mode,
+                progress,
+                bootstrap_on_truncation,
+                gamma,
+                gae_lambda,
+            )
+            entropy = entropy_schedule(progress)
+            loss = agent.update(batch, targets, entropy, target_kl=target_kl)
             # Evaluate a frozen policy on whole episodes, independent of rollout boundaries.
             score, bd = agent.evaluate(
-                factory, {"reward_mode": "stage1_neutral_end"}, eval_seeds
+                factory,
+                config,
+                eval_seeds,
+                greedy=eval_policy == "greedy",
+                temperature=temperature,
             )
             ckpt = out / f"elite-{agent.iteration}.pt"
             if archive.insert(bd, score, ckpt):
                 agent.save(ckpt)
             archive.save(path)
+            # Keep PPO selection independent of mutated MAP-Elites candidates.
+            # Rejected proposals remain visible in the log and the archive.
+            if score > best_score:
+                best_score = score
+                agent.save(out / "best_ppo.pt")
+            rollback = (
+                max_score_drop is not None and best_score - score > max_score_drop
+            )
+            if rollback:
+                iteration = agent.iteration
+                agent.restore(out / "best_ppo.pt")
+                agent.iteration = iteration
             agent.save(out / "latest.pt")
             row = dict(
                 iteration=agent.iteration,
+                rolled_back=rollback,
+                retained_fitness=best_score if rollback else score,
+                best_ppo_fitness=best_score,
+                max_score_drop=max_score_drop,
                 amp=amp,
+                stage=stage,
+                eval_policy=eval_policy,
+                temperature=temperature,
+                entropy_coef=entropy,
+                gamma=gamma,
+                gae_lambda=gae_lambda,
+                target_kl=target_kl,
+                kl_stopped=agent.kl_stopped,
+                approx_kl=agent.approx_kl,
+                bootstrap_on_truncation=bootstrap_on_truncation,
+                **agent.eval_metrics,
                 mode=mode,
                 steps=steps,
                 workers=workers,
@@ -284,14 +479,32 @@ if __name__ == "__main__":
     parser.add_argument("--updates", type=int, default=10)
     parser.add_argument(
         "--mode",
-        choices=["sparse", "stage1_neutral_end", "anneal"],
-        default="stage1_neutral_end",
+        choices=["sparse", "stage1_neutral_end", "anneal", "stage3_conquest_anneal"],
     )
+    parser.add_argument("--stage", choices=["ancient", "classical"], default="ancient")
+    parser.add_argument(
+        "--bootstrap-on-truncation", action=argparse.BooleanOptionalAction
+    )
+    parser.add_argument("--init-weights", type=Path)
+    parser.add_argument("--gamma", type=float, default=0.999)
+    parser.add_argument("--gae-lambda", type=float, default=0.995)
+    parser.add_argument(
+        "--max-score-drop",
+        type=float,
+        help="Restore best PPO state when validation fitness drops by more than this margin",
+    )
+    parser.add_argument("--target-kl", type=float)
+    parser.add_argument(
+        "--eval-policy", choices=["greedy", "stochastic"], default="stochastic"
+    )
+    parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
     parser.add_argument("--steps", type=int, default=256)
     parser.add_argument("--eval-seeds", type=int, default=8)
-    parser.add_argument("--out", default="runs/a02")
-    parser.add_argument("--amp", action="store_true", help="CUDA BF16 autocast")
+    parser.add_argument("--out", default="runs/a03")
+    parser.add_argument(
+        "--amp", action="store_true", help="CUDA BF16 or scaled FP16 autocast"
+    )
     parser.add_argument("--resume", action="store_true")
     options = vars(parser.parse_args())
     options.pop("profile")

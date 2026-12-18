@@ -72,7 +72,21 @@ class Archive:
     def evolve(self, rng, mutate, refine, evaluate, rounds=1):
         """Callbacks create a child checkpoint, run PPO, then return (BD, fitness)."""
         for _ in range(rounds):
-            parent = rng.choice(list(self.cells.values()))
+            # Prefer cells with empty axial neighbours, retaining support for all elites.
+            weights = []
+            for cell in self.cells:
+                empty = 0
+                for axis in range(len(cell)):
+                    for offset in (-1, 1):
+                        neighbour = list(cell)
+                        neighbour[axis] += offset
+                        if (
+                            0 <= neighbour[axis] < self.bins
+                            and tuple(neighbour) not in self.cells
+                        ):
+                            empty += 1
+                weights.append(1 + empty)
+            parent = rng.choices(list(self.cells.values()), weights=weights, k=1)[0]
             child = refine(mutate(parent["checkpoint"]))
             bd, score = evaluate(child)
             self.insert(bd, score, child)
