@@ -116,3 +116,29 @@ def test_discovery_report_marks_statistically_inferior_ancient_policy_fail() -> 
     verdicts = analyze_eval_compare(payload, n_bootstrap=1000, seed=7)
     assert verdicts[0].verdict == STATUS_FAIL
     assert verdicts[0].l3_briefing_eligible is False
+
+
+def test_discovery_report_blocks_non_deity_from_l3_briefing(tmp_path: Path) -> None:
+    import pytest
+
+    payload = _make_payload("medieval")
+    payload["difficulty"] = "prince"
+    payload["official"] = False
+
+    verdicts = analyze_eval_compare(payload, n_bootstrap=1000, seed=42)
+    by_name = {v.name: v for v in verdicts}
+    win_v = by_name["VIC-Zero/unconventional"]
+    assert win_v.verdict == STATUS_PASS
+    assert win_v.l3_briefing_eligible is False
+    assert "진단용: difficulty=prince" in win_v.rationale
+
+    md = render_discovery_markdown(payload, verdicts)
+    assert "진단용·비공식" in md
+    assert "L3 실전 브리핑 후보를 자동 보류했습니다" in md
+
+    in_file = tmp_path / "prince_compare.json"
+    in_file.write_text(json.dumps(payload), encoding="utf-8")
+    assert main([str(in_file)]) == 0
+    with pytest.raises(ValueError, match="Official evaluation required"):
+        main([str(in_file), "--require-official"])
+

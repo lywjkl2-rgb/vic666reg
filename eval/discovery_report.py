@@ -79,6 +79,22 @@ class CandidateDiscoveryVerdict:
     rationale: str
 
 
+def _payload_official_status(payload: Mapping[str, Any]) -> tuple[str, bool]:
+    """Return normalized (difficulty, is_official) for an eval_compare payload.
+
+    Legacy payloads without `difficulty`/`official` default to official `deity` on `Civ6EraEnv`.
+    """
+    difficulty = str(payload.get("difficulty", "deity")).strip().lower() or "deity"
+    env_name = str(payload.get("environment", "Civ6EraEnv"))
+    inferred_official = difficulty == "deity" and env_name == "Civ6EraEnv"
+    raw_official = payload.get("official")
+    if raw_official is None:
+        is_official = inferred_official
+    else:
+        is_official = bool(raw_official) and inferred_official
+    return difficulty, is_official
+
+
 def analyze_eval_compare(
     payload: Mapping[str, Any],
     *,
@@ -94,6 +110,7 @@ def analyze_eval_compare(
     if reference not in outcomes_map:
         raise ValueError(f"Reference policy '{reference}' not found in payload['outcomes']")
 
+    difficulty, is_official = _payload_official_status(payload)
     ref_outcomes = _outcomes_from_payload(outcomes_map[reference])
     ref_bd = [
         sum(o.behavior_descriptor[i] for o in ref_outcomes) / len(ref_outcomes)
@@ -187,6 +204,13 @@ def analyze_eval_compare(
                 f"p={report.score_p_value:.4f})"
             )
 
+        if not is_official:
+            eligible = False
+            rationale = (
+                f"[진단용: difficulty={difficulty} · L3 브리핑은 deity 공식 평가 전용] "
+                f"{rationale}"
+            )
+
         verdicts.append(
             CandidateDiscoveryVerdict(
                 name=name,
@@ -219,9 +243,16 @@ def render_discovery_markdown(
     """Render a Markdown discovery report & `vic666idle` L3 briefing summary."""
     stage = payload.get("stage", "unknown")
     env_name = payload.get("environment", "Civ6EraEnv")
+    difficulty, is_official = _payload_official_status(payload)
+    eval_label = (
+        f"공식 held-out (`difficulty={difficulty}`, `{env_name}`)"
+        if is_official
+        else f"진단용·비공식 (`difficulty={difficulty}`, `{env_name}` — L3 브리핑 차단)"
+    )
     lines = [
-        f"# 파격 전략 발굴 및 통계 검증 리포트 (`stage={stage}`, `{env_name}`)",
+        f"# 파격 전략 발굴 및 통계 검증 리포트 (`stage={stage}`, `difficulty={difficulty}`, `{env_name}`)",
         "",
+        f"- **평가 구분**: {eval_label}",
         f"- **비교 기준선**: `{reference}`",
         f"- **분석 후보 수**: {len(verdicts)}개",
         f"- **`vic666idle` L3 실전 브리핑 승인 후보**: {sum(v.l3_briefing_eligible for v in verdicts)}개",
@@ -250,7 +281,12 @@ def render_discovery_markdown(
     lines.append("")
     lines.append("## `vic666idle` L3 실전 자유 플레이 브리핑 후보")
     lines.append("")
-    if not eligible:
+    if not is_official:
+        lines.append(
+            f"- 비공식 진단 평가(`difficulty={difficulty}`, `{env_name}`)이므로 "
+            "L3 실전 브리핑 후보를 자동 보류했습니다. 공식 `difficulty=deity` (`Civ6EraEnv`) 평가로 재검증하세요."
+        )
+    elif not eligible:
         lines.append(
             "- 현재 통계 검증 기준(`95% CI > 0`, `p < 0.05`)을 통과한 L3 실전 브리핑 후보가 없습니다. "
             "장기 학습 또는 표본 확충 후 재검증하세요."
@@ -276,10 +312,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--reference", default="VIC-Classic")
     parser.add_argument("--min-divergence", type=float, default=0.25)
     parser.add_argument("--strategy-card", type=Path, default=None, help="Optional Markdown card from sim/replay_inspector.py")
+    parser.add_argument(
+        "--require-official",
+        action="store_true",
+        help="Exit with error if compare_json is not an official difficulty=deity Civ6EraEnv evaluation.",
+    )
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
 
     payload = json.loads(args.compare_json.read_text(encoding="utf-8"))
+    difficulty, is_official = _payload_official_status(payload)
+    if args.require_official and not is_official:
+        raise ValueError(
+            f"Official evaluation required (difficulty='deity', environment='Civ6EraEnv'), "
+            f"got difficulty={difficulty!r}, environment={payload.get('environment')!r}, "
+            f"official={payload.get('official')!r}"
+        )
     verdicts = analyze_eval_compare(
         payload,
         reference=args.reference,
