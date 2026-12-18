@@ -369,10 +369,12 @@ class VICClassicConquestPolicy(VICClassicPolicy):
     def __init__(self) -> None:
         super().__init__(
             ClassicConfig(
-                # Scout -> Warrior -> Settler -> Builder -> Warrior/Legion -> Battering Ram -> Legion/Archer
-                early_unit_opening=(0, 1, 3, 4, 1, 9, 1, 6, 1, 1, 9, 6),
-                # Mining(1) -> Bronze Working(6) -> Iron Working(12) -> Archery(7) -> Wheel(8) -> Masonry(9) -> Engineering(14)
-                tech_priority=(1, 6, 12, 7, 8, 9, 14, 2, 0, 11, 13, 15, 5, 10, 3, 4),
+                # Scout -> Warrior -> Settler -> Builder -> Warrior/Legion -> Ram -> Legion -> Archer -> Catapult/Trebuchet
+                early_unit_opening=(0, 1, 3, 4, 1, 9, 1, 6, 1, 2, 9, 6),
+                # Actual data/techs.json slots:
+                # Mining(2) -> Bronze Working(9) -> Iron Working(12) -> Wheel(10) -> Engineering/Machinery(14)
+                # -> Animal Husbandry(1) -> Archery(6) -> Masonry(8) -> Horseback/Stirrups(11) -> Construction/Castles(15)
+                tech_priority=(2, 9, 12, 10, 14, 1, 6, 8, 11, 15, 0, 7, 13, 5, 3, 4),
                 # Code of Laws(0) -> Craftsmanship(1) -> Early Empire(5) -> State Workforce(4) -> Political Philosophy(8)
                 civic_priority=(0, 1, 2, 5, 4, 8, 3, 6, 7, 9),
                 # Agoge(4) + Discipline(0) + Urban Planning(3) + Colonization(7)
@@ -438,15 +440,22 @@ class VICClassicConquestPolicy(VICClassicPolicy):
         ):
             return ACT_DECLARE_WAR
 
-        # When queue is empty and Iron Working is done (or rams missing), prioritize Ram then Legion/Warrior
+        # When queue is empty, prioritize siege support, melee/Legion, bombard/ranged (never spam Scouts)
         has_active_prod = bool(mask[ACT_PASS])
         if not has_active_prod:
             if ram_cnt == 0 and combat_cnt >= 2 and mask[ACT_CITY_PROD_START + 9]:
                 self._prod_picks += 1
                 return ACT_CITY_PROD_START + 9
-            if combat_cnt < 5 and mask[ACT_CITY_PROD_START + 1] and self._prod_picks >= 4:
+            if combat_cnt < 6 and mask[ACT_CITY_PROD_START + 1] and self._prod_picks >= 4:
                 self._prod_picks += 1
                 return ACT_CITY_PROD_START + 1
+            if self._prod_picks >= len(self.config.early_unit_opening):
+                # Sustained mid-game conquest production loop (Legion/MAA -> Catapult/Treb -> Archer/Xbow -> Ram/Tower -> Builder)
+                for off in (1, 2, 6, 8, 9, 4, 3):
+                    idx = ACT_CITY_PROD_START + off
+                    if mask[idx]:
+                        self._prod_picks += 1
+                        return idx
 
         return super()._choose_city_action(obs, mask)
 
