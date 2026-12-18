@@ -20,7 +20,7 @@ from sim.random_agent import VICRandomPolicy
 from .map_elites import Archive
 from .mock_env import MockEnv
 from .ppo import PPO
-from .relay import HORIZONS
+from .relay import DIFFICULTIES, HORIZONS, env_config
 from .rewards import terminal
 
 
@@ -186,6 +186,7 @@ def compare(
     jobs=1,
     strategy_card_out=None,
     card_seeds=8,
+    difficulty="deity",
 ):
     if strategy_card_out and factory is not Civ6EraEnv:
         raise ValueError("Strategy cards require --env sim")
@@ -196,7 +197,7 @@ def compare(
     if seed_start < 200000 or seeds.stop > 300000:
         raise ValueError("Expected held-out seeds in [200000, 300000)")
     classical = stage != "ancient"
-    config = {"stage": stage, "max_turns": HORIZONS[stage], "reward_mode": "sparse"}
+    config = env_config(factory, stage, difficulty)
 
     groups = {}
     summaries = {}
@@ -302,6 +303,8 @@ def compare(
         **extra,
         "metrics": details,
         "stage": stage,
+        "difficulty": difficulty,
+        "official": difficulty == "deity" and factory is Civ6EraEnv,
         "environment": factory.__name__,
         "temperature": temperature,
         "bd_axes": BD_AXES,
@@ -313,6 +316,7 @@ def compare(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument(
         "--card-seeds",
@@ -344,6 +348,7 @@ if __name__ == "__main__":
                 jobs=args.jobs,
                 strategy_card_out=args.strategy_card_out,
                 card_seeds=args.card_seeds,
+                difficulty=args.difficulty,
             ),
             allow_nan=False,
             indent=2,

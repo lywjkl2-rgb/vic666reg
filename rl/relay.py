@@ -6,8 +6,31 @@ from pathlib import Path
 
 from sim.snapshot_pool import SnapshotPool, play_to_era_relay
 
+DIFFICULTIES = ("prince", "emperor", "deity")
 TRAIN_SEED_MIN = 1_000_000
 HORIZONS = {"ancient": 30, "classical": 55, "medieval": 80}
+
+
+def env_config(factory, stage, difficulty):
+    from sim.env import Civ6EraEnv
+
+    if difficulty not in DIFFICULTIES:
+        raise ValueError("Unknown difficulty")
+    config = {
+        "stage": stage,
+        "reward_mode": "sparse",
+        "max_turns": HORIZONS[stage],
+        "difficulty": difficulty,
+    }
+    if factory is Civ6EraEnv:
+        # S10 accepts only the uppercase DEITY key. S11 accepts contract names.
+        try:
+            factory(config)
+        except ValueError as exc:
+            if difficulty != "deity" or str(exc) != "Unknown difficulty 'deity'":
+                raise
+            config["difficulty"] = "DEITY"
+    return config
 
 
 def pool_digest(path):
@@ -17,7 +40,7 @@ def pool_digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def validate(pool, stage):
+def validate(pool, stage, difficulty=None):
     if stage not in ("classical", "medieval") or not pool:
         raise ValueError("Expected a nonempty classical or medieval relay pool")
     turns = set()
@@ -25,6 +48,8 @@ def validate(pool, stage):
         if snap["seed"] < TRAIN_SEED_MIN:
             raise ValueError("Relay snapshots require training seeds >= 1000000")
         cfg = snap["config"]
+        if difficulty and cfg.get("difficulty", "deity").lower() != difficulty.lower():
+            raise ValueError("Relay snapshot difficulty mismatch")
         if (
             cfg["stage"] != stage
             or cfg["max_turns"] != HORIZONS[stage]
@@ -47,8 +72,8 @@ def validate(pool, stage):
     return pool
 
 
-def load_pool(path, stage):
-    return validate(SnapshotPool.load(path), stage)
+def load_pool(path, stage, difficulty=None):
+    return validate(SnapshotPool.load(path), stage, difficulty)
 
 
 def checkpoint_policy(path):
@@ -84,6 +109,7 @@ def generate(
     target_era=1,
     policies=None,
     checkpoint=None,
+    difficulty="deity",
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim.env import Civ6EraEnv
@@ -113,9 +139,7 @@ def generate(
         sources["checkpoint"] = checkpoint_policy(checkpoint)
     if len(names) > size and (policies is not None or checkpoint):
         raise ValueError("Pool too small to include every requested policy")
-    env = Civ6EraEnv(
-        {"stage": stage, "reward_mode": "sparse", "max_turns": HORIZONS[stage]}
-    )
+    env = Civ6EraEnv(env_config(Civ6EraEnv, stage, difficulty))
     pool = SnapshotPool()
     for seed in range(seed_start, seed_start + 10 * size):
         # Rotate successful starts, retrying failures with a fresh seed.
@@ -129,7 +153,7 @@ def generate(
             break
     if len(pool) != size:
         raise RuntimeError("Not enough games reached the requested era")
-    validate(pool, stage)
+    validate(pool, stage, difficulty)
     output.parent.mkdir(parents=True, exist_ok=True)
     pool.save(output)
     print("Policy rotation:", ",".join(names))
@@ -138,6 +162,7 @@ def generate(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument(
         "--policies",
         help="Comma-separated classic,conquest,random (default classic,random without checkpoint)",

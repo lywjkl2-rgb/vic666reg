@@ -12,9 +12,10 @@ import psutil
 
 from .map_elites import Archive
 from .mock_env import MockEnv
-from .relay import HORIZONS, TRAIN_SEED_MIN, pool_digest
+from .relay import DIFFICULTIES, HORIZONS, TRAIN_SEED_MIN, env_config, pool_digest
 from .rewards import terminal
 from .vec_env import EvaluationPool, SubprocVecEnv, stack
+from .watch import progress_line
 
 MINIBATCH_SIZE = 64
 
@@ -481,6 +482,8 @@ def train(
     relay_ratio=1.0,
     eval_jobs=1,
     eval_interval=1,
+    difficulty="deity",
+    compact_log=False,
 ):
     import torch
 
@@ -502,7 +505,7 @@ def train(
     classical = stage in ("classical", "medieval")
     mode = mode or ("sparse" if classical else "stage1_neutral_end")
     if mode not in (
-        ("sparse", "stage3_conquest_anneal")
+        ("sparse", "stage3_conquest_anneal", "conquest_draw_penalty")
         if classical
         else ("sparse", "stage1_neutral_end", "anneal")
     ):
@@ -516,14 +519,18 @@ def train(
     if resume and init_weights:
         raise ValueError("Choose resume or init_weights")
     if bootstrap_on_truncation is None:
-        bootstrap_on_truncation = classical
+        # In the draw objective the time limit itself is a scored outcome.
+        bootstrap_on_truncation = classical and mode != "conquest_draw_penalty"
     torch.set_num_threads(2)
     drop_streak = kl_stops = 0
     previous = {}
+    last_evaluation = None
     if resume:
         with (Path(out) / "train.jsonl").open() as log:
             for line in log:
                 previous = json.loads(line)
+                if previous.get("evaluated", True):
+                    last_evaluation = previous
                 kl_stops += int(previous.get("kl_stopped", False))
     if seed is None:
         seed = previous.get("seed", 42)
@@ -561,6 +568,7 @@ def train(
         if (
             previous.get("environment") != factory.__name__
             or previous.get("stage", "ancient") != stage
+            or previous.get("difficulty", "deity") != difficulty
             or previous.get("relay_sha256") != pool_hash
             or (relay_pool and previous.get("relay_ratio", 1.0) != relay_ratio)
             or (classical and previous.get("mode") != mode)
@@ -569,7 +577,7 @@ def train(
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
-                "Resume with matching stage, relay ratio, classical reward mode and evaluation settings"
+                "Resume with matching stage, difficulty, relay ratio, classical reward mode and evaluation settings"
             )
         best_tie = previous.get("best_tie", 0.0)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
@@ -594,11 +602,8 @@ def train(
     first_seed = previous.get(
         "next_env_seed", env_seed_start + agent.iteration * (steps + 1) * workers
     )
-    config = {
-        "reward_mode": "sparse",
-        "stage": stage,
-        "max_turns": HORIZONS[stage],
-    }
+    config = env_config(factory, stage, difficulty)
+    total = agent.iteration + updates
     best_iteration = previous.get("best_iteration")
     with (
         SubprocVecEnv(
@@ -677,6 +682,8 @@ def train(
             agent.opt.param_groups[0]["lr"] = next_lr
             agent.save(out / "latest.pt")
             row = dict(
+                iteration=agent.iteration,
+                difficulty=difficulty,
                 lr_schedule=lr_schedule,
                 initial_lr=initial_lr,
                 next_lr=next_lr,
@@ -689,7 +696,6 @@ def train(
                 kl_batches_completed=agent.kl_batches_completed,
                 kl_batches_total=agent.kl_batches_total,
                 kl_batch_fraction=fraction,
-                iteration=agent.iteration,
                 rolled_back=rollback,
                 retained_fitness=best_score if rollback else score,
                 best_ppo_fitness=best_score if np.isfinite(best_score) else None,
@@ -737,19 +743,32 @@ def train(
                 drop_streak = 0
             lr = next_lr
             line = json.dumps(row, allow_nan=False)
-            print(line, flush=True)
             with (out / "train.jsonl").open("a") as log:
                 print(line, file=log)
+            if evaluated:
+                last_evaluation = row
+            print(
+                progress_line(row, last_evaluation, total) if compact_log else line,
+                flush=True,
+            )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
+    parser.add_argument("--compact-log", action="store_true")
     parser.add_argument("--profile", choices=["local_rtx3050"], default="local_rtx3050")
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--updates", type=int, default=10)
     parser.add_argument(
         "--mode",
-        choices=["sparse", "stage1_neutral_end", "anneal", "stage3_conquest_anneal"],
+        choices=[
+            "sparse",
+            "stage1_neutral_end",
+            "anneal",
+            "stage3_conquest_anneal",
+            "conquest_draw_penalty",
+        ],
     )
     parser.add_argument("--stage", choices=HORIZONS, default="ancient")
     parser.add_argument(

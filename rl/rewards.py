@@ -2,7 +2,13 @@
 
 
 def terminal(metrics, mode="sparse", progress=0.0):
-    if mode not in ("sparse", "stage1_neutral_end", "anneal", "stage3_conquest_anneal"):
+    if mode not in (
+        "sparse",
+        "stage1_neutral_end",
+        "anneal",
+        "stage3_conquest_anneal",
+        "conquest_draw_penalty",
+    ):
         raise ValueError(mode)
     if metrics is None:
         return 0.0
@@ -10,6 +16,8 @@ def terminal(metrics, mode="sparse", progress=0.0):
         return 1.0
     if not metrics["survived"]:
         return -1.0
+    if mode == "conquest_draw_penalty":
+        return -0.25
     if mode == "sparse":
         return 0.0
     scale = (

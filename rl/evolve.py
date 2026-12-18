@@ -10,7 +10,7 @@ from sim.env import Civ6EraEnv
 
 from .map_elites import Archive
 from .ppo import PPO, entropy_schedule, rollout_steps, selection_tie
-from .relay import HORIZONS, pool_digest
+from .relay import env_config, pool_digest
 from .vec_env import SubprocVecEnv
 
 MUTATION_LAYERS = ("bias", "actor", "last", "all")
@@ -78,11 +78,7 @@ def evolve(
         raise ValueError("Relay pool has changed since training")
     agent = PPO("cuda" if torch.cuda.is_available() else "cpu")
     stage = settings.get("stage", "ancient")
-    config = {
-        "reward_mode": "sparse",
-        "stage": stage,
-        "max_turns": HORIZONS[stage],
-    }
+    config = env_config(Civ6EraEnv, stage, settings.get("difficulty", "deity"))
 
     def mutate(parent):
         agent.restore(parent)

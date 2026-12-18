@@ -10,7 +10,7 @@ import json
 import numpy as np
 from gymnasium.spaces import Discrete
 
-from .relay import HORIZONS
+from .relay import DIFFICULTIES, HORIZONS
 from .rewards import terminal
 
 TIER_SLOTS = (63, 64, 66, 67)
@@ -22,7 +22,7 @@ DEFAULT_CONFIG = {
     "player_civ": "ROME_TRAJAN",
     "map_type": "PANGAEA",
     "map_size": "STANDARD",
-    "difficulty": "DEITY",
+    "difficulty": "deity",
     "game_speed": "ONLINE",
     "data_dir": "data",
 }
@@ -36,6 +36,9 @@ class MockEnv:
 
     def __init__(self, config=None, *, stage=None):
         self.config = DEFAULT_CONFIG | (config or {})
+        self.config["difficulty"] = self.config["difficulty"].lower()
+        if self.config["difficulty"] not in DIFFICULTIES:
+            raise ValueError("Unknown difficulty")
         if stage is not None:
             self.config["stage"] = stage
         self.medieval = self.config["stage"] == "medieval"
