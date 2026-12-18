@@ -3,6 +3,12 @@
 Reads the five ``data/*.json`` tables mandated by CONTRACT v0.1 §6 and builds
 index lookups. No magic numbers live in the engine: anything game-balance
 related is read from here. Loaded tables are cached per absolute data dir.
+
+CONTRACT v0.2: ``stage="classical"`` applies ``techs.json`` ``stage_overrides``
+(slots 14/15 -> ENGINEERING/CONSTRUCTION) and exposes Rome's unique items
+(LEGION, BATH). Unique items are appended *after* the 16 CITY_PRODUCE slot
+items, so slot indices 0..15 never move. ``stage="ancient"`` loads exactly the
+v0.1.1 tables.
 """
 
 from __future__ import annotations
@@ -22,6 +28,8 @@ UNIT_CLASS_RANGED = 4
 UNIT_CLASS_CAVALRY = 5
 UNIT_CLASS_OTHER = 6
 
+STAGES = ("ancient", "classical")
+
 
 @dataclass
 class Rules:
@@ -39,6 +47,9 @@ class Rules:
     resources: list[dict[str, Any]]
     buy_units: list[int]
     gov_slots: dict[str, int]
+    stage: str = "ancient"
+    governments: dict[str, Any] = field(default_factory=dict)
+    upgrades: dict[str, Any] = field(default_factory=dict)
     item_by_key: dict[str, int] = field(default_factory=dict)
     tech_by_key: dict[str, int] = field(default_factory=dict)
     civic_by_key: dict[str, int] = field(default_factory=dict)
@@ -84,9 +95,12 @@ def load_rules(
     game_speed: str = "ONLINE",
     difficulty: str = "DEITY",
     map_size: str = "STANDARD",
+    stage: str = "ancient",
 ) -> Rules:
+    if stage not in STAGES:
+        raise ValueError(f"Unknown stage {stage!r}")
     root = _resolve_dir(data_dir)
-    key = (str(root), game_speed, difficulty, map_size)
+    key = (str(root), game_speed, difficulty, map_size, stage)
     if key in _CACHE:
         return _CACHE[key]
 
@@ -109,6 +123,9 @@ def load_rules(
 
     items = sorted(catalog["items"], key=lambda x: x["slot"])
     tech_list = sorted(techs["techs"], key=lambda x: x["slot"])
+    if stage != "ancient":
+        over = {t["slot"]: t for t in techs.get("stage_overrides", {}).get(stage, [])}
+        tech_list = [over.get(t["slot"], t) for t in tech_list]
     civic_list = sorted(civics["civics"], key=lambda x: x["slot"])
     if len(items) != 16 or [i["slot"] for i in items] != list(range(16)):
         raise ValueError("production_catalog must define slots 0..15")
@@ -119,7 +136,10 @@ def load_rules(
     if len(pp["policies"]) != 8 or len(pp["pantheons"]) != 6:
         raise ValueError("policies_pantheons.json must define 8 policies and 6 pantheons")
 
-    item_by_key = {it["key"]: it["slot"] for it in items}
+    # unique (replacement) items live after the 16 slot items; ancient stage has none
+    items = items + [dict(it, slot=None) for it in catalog.get("unique_items", []) if it.get("stage") == "classical"
+                     and stage == "classical"]
+    item_by_key = {it["key"]: i for i, it in enumerate(items)}
     rules = Rules(
         data_dir=str(root),
         game_speed=game_speed,
@@ -135,6 +155,9 @@ def load_rules(
         resources=sorted(const["resources"], key=lambda x: x["id"]),
         buy_units=[item_by_key[k] for k in catalog["gold_buy_slots"]["units"]],
         gov_slots={k: int(v) for k, v in civics["governments"]["CHIEFDOM"]["slots"].items()},
+        stage=stage,
+        governments=civics["governments"],
+        upgrades=catalog.get("upgrades", {}) if stage == "classical" else {},
         item_by_key=item_by_key,
         tech_by_key={t["key"]: t["slot"] for t in tech_list},
         civic_by_key={c["key"]: c["slot"] for c in civic_list},

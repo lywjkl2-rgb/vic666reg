@@ -20,10 +20,14 @@
       "https://civilization.fandom.com/wiki/Builder_(Civ6)",
       "https://civilization.fandom.com/wiki/Builder_(Civ6)#Harvesting",
       "https://civilization.fandom.com/wiki/City_combat_(Civ6)",
-      "https://civilization.fandom.com/wiki/Historic_Moment_(Civ6)"
+      "https://civilization.fandom.com/wiki/Historic_Moment_(Civ6)",
+      "https://civilization.fandom.com/wiki/Age_(Civ6)",
+      "https://civilization.fandom.com/wiki/Strategic_resources_(Civ6)",
+      "https://civilization.fandom.com/wiki/Legion_(Civ6)"
     ],
     "notes": "No original game XML/SQLite/DLL content is copied. Values are public encyclopedia/wiki numbers or explicit MVP simplifications. Every key listed in calibration_targets is a ⚠️ 확인 필요 value to be fixed by Gemini H02 L2 calibration against vic666idle summaries.",
-    "s02_calibration": "S02 applied H02 P0/P1 fixes: chop formula, boost 0.40, city combat formula, Deity early-war pressure, GS historic moments."
+    "s02_calibration": "S02 applied H02 P0/P1 fixes: chop formula, boost 0.40, city combat formula, Deity early-war pressure, GS historic moments.",
+    "s03_classical": "S03 / CONTRACT v0.2: 'stages.classical', 'strategic', 'era.classical_moments', 'era.age_effects' and 'ai_behaviour.classical' are used only with config stage='classical'; stage='ancient' stays bit-identical to v0.1.1 / S02."
   },
   "calibration_targets": [
     "pantheon_faith_threshold_online",
@@ -41,7 +45,11 @@
     "yields.tile_score_weights",
     "chop.base_yields",
     "city.defense",
-    "ai_behaviour.war_declare_chance_superior"
+    "ai_behaviour.war_declare_chance_superior",
+    "strategic.per_tile_per_turn_online",
+    "era.classical_moments",
+    "era.age_effects",
+    "ai_behaviour.classical"
   ],
   "game_speed": {
     "ONLINE": {
@@ -68,7 +76,31 @@
       "barbarian_camp_near_radius": 6,
       "first_district": 1,
       "enemy_city_captured": 3
+    },
+    "classical_moments": {
+      "_note": "CONTRACT v0.2 §4.1 trackable public historic moments, stage='classical' only (the ancient stage keeps the S02 list)",
+      "unique_unit_first": 4,
+      "unique_district_first": 4,
+      "first_ancient_walls": 1,
+      "first_archer": 1,
+      "resource_type_first_improved": 1
+    },
+    "age_effects": {
+      "_note": "CONTRACT v0.2 §4.2 MVP classical-era effects of the T30 era judgement (player cities only)",
+      "golden": {"all_yields": 0.10},
+      "normal": {},
+      "dark": {"growth": -0.10, "culture": -0.10}
     }
+  },
+  "stages": {
+    "ancient": {"max_turns": 30},
+    "classical": {"max_turns": 55, "ancient_end_turn": 30, "_note": "T1~T30 ancient + T31~T55 classical (CONTRACT v0.2 §1)"}
+  },
+  "strategic": {
+    "_formula": "each player-owned tile with a revealed strategic resource and its improvement (IRON->MINE, HORSES->PASTURE) adds per_tile_per_turn_online per turn, stockpile capped at stockpile_cap (stage='classical' only)",
+    "resources": {"IRON": "iron", "HORSES": "horses"},
+    "per_tile_per_turn_online": 2,
+    "stockpile_cap": 40
   },
   "map_presets": {
     "STANDARD": {
@@ -429,7 +461,14 @@
     "pantheon_pick_turn_max": 20,
     "war_declare_chance_superior": 0.1,
     "war_superiority_ratio": 1.8,
-    "war_retreat_hp": 40
+    "war_retreat_hp": 40,
+    "classical": {
+      "_note": "stage='classical' only: abstracted Deity AI tech progress (unit tier-up) and capital walls (⚠️ 확인 필요)",
+      "unit_tier_turn": 25,
+      "melee_unit": "SPEARMAN",
+      "ranged_unit": "ARCHER",
+      "capital_walls_turn": 35
+    }
   },
   "gold": {
     "min_gold": 0.0,
