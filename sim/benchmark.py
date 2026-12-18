@@ -4,6 +4,7 @@ Usage::
 
     python -m sim.benchmark --episodes 100 --seed 0
     python -m sim.benchmark --episodes 100 --json bench.json
+    python -m sim.benchmark --episodes 100 --stage classical   # CONTRACT v0.2, T1~T55
 
 Reports env-steps/sec (step() calls only), episodes/sec (including reset),
 reset latency, steps/episode, survival rate and invariant counters.
@@ -44,6 +45,7 @@ def run_benchmark(episodes: int = 100, seed: int = 0, config: dict[str, Any] | N
     empty_masks = 0
     survived = 0
     ended_t30 = 0
+    won = 0
     per_ep_steps: list[int] = []
     metrics_acc: dict[str, list[float]] = {}
     bds: list[list[float]] = []
@@ -71,7 +73,8 @@ def run_benchmark(episodes: int = 100, seed: int = 0, config: dict[str, Any] | N
         per_ep_steps.append(steps)
         m = info["episode_metrics"]
         survived += int(m["survived"])
-        ended_t30 += int(m["ended_turn"] == env.max_turns)
+        won += int(m.get("won", False))
+        ended_t30 += int(m["ended_turn"] == env.max_turns and not m.get("won", False))
         for k, v in m.items():
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 metrics_acc.setdefault(k, []).append(float(v))
@@ -79,6 +82,8 @@ def run_benchmark(episodes: int = 100, seed: int = 0, config: dict[str, Any] | N
     wall = time.perf_counter() - t_all
     return {
         "policy": VICRandomPolicy.name,
+        "stage": env.stage,
+        "max_turns": env.max_turns,
         "episodes": episodes,
         "errors": errors,
         "empty_mask_violations": empty_masks,
@@ -92,6 +97,7 @@ def run_benchmark(episodes: int = 100, seed: int = 0, config: dict[str, Any] | N
         "reset_ms_mean": 1000.0 * reset_time / max(1, episodes),
         "wall_sec": wall,
         "survival_rate": survived / max(1, episodes - errors),
+        "conquest_win_rate": won / max(1, episodes - errors),
         "ended_at_max_turn_rate": ended_t30 / max(1, episodes - errors),
         "metrics_mean": {k: float(np.mean(v)) for k, v in sorted(metrics_acc.items())},
         "behavior_descriptor_mean": [float(x) for x in np.mean(np.asarray(bds), axis=0)] if bds else [],
@@ -105,7 +111,7 @@ def run_benchmark(episodes: int = 100, seed: int = 0, config: dict[str, Any] | N
 
 def to_markdown(res: dict[str, Any]) -> str:
     lines = [
-        f"## VIC-Random benchmark ({res['episodes']} episodes)",
+        f"## VIC-Random benchmark ({res['episodes']} episodes, stage={res['stage']}, T1~T{res['max_turns']})",
         "",
         "| 지표 | 값 |",
         "|---|---|",
@@ -115,7 +121,8 @@ def to_markdown(res: dict[str, Any]) -> str:
         f"| reset latency (ms) | {res['reset_ms_mean']:.1f} |",
         f"| steps/episode mean (min~max) | {res['steps_per_episode_mean']:.1f} ({res['steps_per_episode_min']}~{res['steps_per_episode_max']}) |",
         f"| errors / empty-mask violations | {res['errors']} / {res['empty_mask_violations']} |",
-        f"| survival rate / reached T30 | {res['survival_rate']:.2%} / {res['ended_at_max_turn_rate']:.2%} |",
+        f"| survival rate / reached T{res['max_turns']} | {res['survival_rate']:.2%} / {res['ended_at_max_turn_rate']:.2%} |",
+        f"| conquest win rate (+1.0) | {res['conquest_win_rate']:.2%} |",
         f"| peak RSS (MB) | {res['peak_rss_mb']} |",
         f"| python / numpy | {res['python']} / {res['numpy']} |",
     ]
@@ -127,8 +134,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--episodes", type=int, default=100)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--json", type=str, default=None, help="write full result JSON to this path")
+    ap.add_argument("--stage", choices=["ancient", "classical"], default="ancient")
     args = ap.parse_args(argv)
-    res = run_benchmark(args.episodes, args.seed)
+    res = run_benchmark(args.episodes, args.seed, {"stage": args.stage})
     print(to_markdown(res))
     print("metrics_mean:", json.dumps(res["metrics_mean"], ensure_ascii=False))
     print("behavior_descriptor_mean:", res["behavior_descriptor_mean"])

@@ -1,18 +1,21 @@
 {
   "_meta": {
-    "schema": "vic666reg/data/civics v0.1",
+    "schema": "vic666reg/data/civics v0.2",
     "task_id": "S01",
     "contract": "docs/CONTRACT_v0.1.md §3 SELECT_CIVIC slots 0..9 (actions 68..77); obs tech_civic[11..17] = ancient slots 0..6",
     "sources": [
       "Civilization VI in-game Civilopedia (civic pages, public)",
       "https://civilization.fandom.com/wiki/Civics_tree_(Civ6)",
       "https://civilization.fandom.com/wiki/Inspiration_(Civ6)",
-      "https://civilization.fandom.com/wiki/Chiefdom_(Civ6)"
+      "https://civilization.fandom.com/wiki/Chiefdom_(Civ6)",
+      "https://civilization.fandom.com/wiki/Oligarchy_(Civ6)"
     ],
-    "notes": "cost_online = cost_standard * 0.5. Completing CODE_OF_LAWS adopts Chiefdom automatically (no government action exists in CONTRACT v0.1). Inspirations whose trigger is not modeled use event 'not_modeled' (⚠️ 확인 필요)."
+    "notes": "cost_online = cost_standard * 0.5. Completing CODE_OF_LAWS adopts Chiefdom automatically (no government action exists in CONTRACT v0.1). Inspirations whose trigger is not modeled use event 'not_modeled' (⚠️ 확인 필요).",
+    "notes_s03": "S03 / CONTRACT v0.2: with stage='classical', completing POLITICAL_PHILOSOPHY adopts Oligarchy automatically (1 military + 1 economic + 1 diplomatic + 1 wildcard slot; no diplomatic cards exist in the 8-card catalog, so the wildcard is the usable 3rd military/economic slot). stage='ancient' never switches government (v0.1.1)."
   },
   "governments": {
-    "CHIEFDOM": {"unlocked_by": "CODE_OF_LAWS", "slots": {"military": 1, "economic": 1}}
+    "CHIEFDOM": {"unlocked_by": "CODE_OF_LAWS", "slots": {"military": 1, "economic": 1}},
+    "OLIGARCHY": {"unlocked_by": "POLITICAL_PHILOSOPHY", "stage": "classical", "tier": 1, "slots": {"military": 1, "economic": 1, "diplomatic": 1, "wildcard": 1}, "effect": {"melee_combat_bonus": 4, "combat_xp_bonus": 0.2}}
   },
   "civics": [
     {"slot": 0, "key": "CODE_OF_LAWS", "name_ko": "법전", "era": "ANCIENT", "cost_standard": 20, "cost_online": 10, "prereqs": [], "inspiration": null, "unlocks_policies": ["DISCIPLINE", "SURVEY", "GOD_KING", "URBAN_PLANNING"]},

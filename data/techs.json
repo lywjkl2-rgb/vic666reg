@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "schema": "vic666reg/data/techs v0.1",
+    "schema": "vic666reg/data/techs v0.2",
     "task_id": "S01",
     "contract": "docs/CONTRACT_v0.1.md §3 SELECT_TECH slots 0..15 (actions 52..67); obs tech_civic[0..10] = ancient slots 0..10",
     "sources": [
@@ -8,7 +8,9 @@
       "https://civilization.fandom.com/wiki/Technology_tree_(Civ6)",
       "https://civilization.fandom.com/wiki/Eureka_(Civ6)"
     ],
-    "notes": "cost_online = cost_standard * 0.5. eureka.event names are simulator event hooks. Eurekas whose trigger is not modeled in Stage 1 (natural wonders, naval units, sea resources) use event 'not_modeled' and can never fire (⚠️ 확인 필요). Slots 11..15 are classical-entry reserve techs."
+    "notes": "cost_online = cost_standard * 0.5. eureka.event names are simulator event hooks. Eurekas whose trigger is not modeled in Stage 1 (natural wonders, naval units, sea resources) use event 'not_modeled' and can never fire (⚠️ 확인 필요). Slots 11..15 are classical-entry reserve techs.",
+    "contract_v02": "docs/CONTRACT_v0.2.md §2.2: with stage='classical' slots 14/15 are ENGINEERING/CONSTRUCTION (Pangaea land-war set). stage='ancient' keeps the v0.1.1 table above unchanged (100% backward compatible).",
+    "notes_s03": "S03: classical costs are public Civilopedia values (Engineering/Construction 200 standard). ENGINEERING prereq follows CONTRACT v0.2 (MASONRY); the public tech tree lists THE_WHEEL — ⚠️ 확인 필요 (H04)."
   },
   "techs": [
     {"slot": 0, "key": "POTTERY", "name_ko": "도예", "era": "ANCIENT", "cost_standard": 25, "cost_online": 12.5, "prereqs": [], "eureka": null},
@@ -27,5 +29,11 @@
     {"slot": 13, "key": "CURRENCY", "name_ko": "화폐", "era": "CLASSICAL", "cost_standard": 120, "cost_online": 60, "prereqs": ["WRITING"], "eureka": {"event": "trade_route", "count": 1, "text": "Make a Trade Route."}},
     {"slot": 14, "key": "CELESTIAL_NAVIGATION", "name_ko": "천문 항법", "era": "CLASSICAL", "cost_standard": 120, "cost_online": 60, "prereqs": ["SAILING", "ASTROLOGY"], "eureka": {"event": "not_modeled", "count": 2, "text": "Improve 2 Sea resources."}},
     {"slot": 15, "key": "SHIPBUILDING", "name_ko": "조선술", "era": "CLASSICAL", "cost_standard": 200, "cost_online": 100, "prereqs": ["SAILING"], "eureka": {"event": "not_modeled", "count": 2, "text": "Own 2 Galleys."}}
-  ]
+  ],
+  "stage_overrides": {
+    "classical": [
+      {"slot": 14, "key": "ENGINEERING", "name_ko": "공학", "era": "CLASSICAL", "cost_standard": 200, "cost_online": 100, "prereqs": ["MASONRY"], "eureka": {"event": "build_ancient_walls", "count": 1, "text": "Build Ancient Walls."}},
+      {"slot": 15, "key": "CONSTRUCTION", "name_ko": "건설", "era": "CLASSICAL", "cost_standard": 200, "cost_online": 100, "prereqs": ["MASONRY", "HORSEBACK_RIDING"], "eureka": {"event": "build_water_mill", "count": 1, "text": "Build a Water Mill."}}
+    ]
+  }
 }

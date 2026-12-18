@@ -1,8 +1,14 @@
-"""CONTRACT v0.1 environment: ``Civ6EraEnv`` (sim/env.py).
+"""CONTRACT v0.1.1 / v0.2 environment: ``Civ6EraEnv`` (sim/env.py).
 
-Headless Civilization VI (Gathering Storm) Ancient-era MVP simulator:
-Rome/Trajan, Pangaea STANDARD (84x54, 8 civs, 12 city-states), Deity,
-Online speed, T1..T30.
+Headless Civilization VI (Gathering Storm) simulator: Rome/Trajan, Pangaea
+STANDARD (84x54, 8 civs, 12 city-states), Deity, Online speed.
+
+- ``stage="ancient"`` (default): T1..T30, CONTRACT v0.1.1 (slots 92..95 always False).
+- ``stage="classical"``: T1..T55, CONTRACT v0.2 (Ancient + Classical, early conquest):
+  slots 92..95 active, Legion/Bath, strategic stockpiles, Oligarchy, T30 era
+  judgement, and the objective outcome: capturing a major AI's original capital
+  ends the episode with ``+1.0``; losing the capital (or every city and settler)
+  with ``-1.0``; reaching T55 is ``truncated`` with ``0.0`` in sparse mode.
 
 Interface (docs/CONTRACT_v0.1.md):
 - ``reset(seed=..., options={"snapshot": ...})`` -> ``(obs, info)``
@@ -28,7 +34,7 @@ import numpy as np
 
 from sim.hexgrid import DIRS, HALF, PATCH, RANGED_OFFSETS
 from sim.rules import UNIT_CLASS_BUILDER, UNIT_CLASS_SETTLER, load_rules
-from sim.world import MK_ILLEGAL, PLAYER, World
+from sim.world import MK_ILLEGAL, P_DEFAULTS_V02, PLAYER, World
 
 # ---- CONTRACT v0.1 action indices ----
 A_PASS = 0
@@ -45,7 +51,11 @@ A_TECH = 52         # 52..67
 A_CIVIC = 68        # 68..77
 A_POLICY = 78       # 78..85
 A_PANTHEON = 86     # 86..91
-A_RESERVED = 92     # 92..95
+A_RESERVED = 92     # 92..95 (CONTRACT v0.1.x: always False)
+A_FARM_HILLS = 92   # CONTRACT v0.2, PH_UNIT
+A_DECLARE_WAR = 93  # CONTRACT v0.2, PH_CITY
+A_CITY_STRIKE = 94  # CONTRACT v0.2, PH_CITY
+A_UPGRADE = 95      # CONTRACT v0.2, PH_UNIT
 
 PH_TECH, PH_CIVIC, PH_POLICY, PH_PANTHEON, PH_CITY, PH_UNIT, PH_TURN = range(7)
 
@@ -60,6 +70,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "game_speed": "ONLINE",
     "data_dir": "data",
 }
+
+REWARD_MODES = ("sparse", "stage1_neutral_end", "stage3_conquest_anneal")
 
 OBS_SPEC: dict[str, tuple[tuple[int, ...], Any]] = {
     "global": ((32,), np.float32),
@@ -108,13 +120,17 @@ class Civ6EraEnv:
         if config:
             cfg.update(config)
         if cfg["player_civ"] != "ROME_TRAJAN" or cfg["map_type"] != "PANGAEA":
-            raise ValueError("S01 supports only player_civ=ROME_TRAJAN, map_type=PANGAEA")
-        if cfg["stage"] != "ancient":
-            raise ValueError("S01 supports only stage='ancient' (T1~T30)")
-        if cfg["reward_mode"] not in ("sparse", "stage1_neutral_end"):
+            raise ValueError("only player_civ=ROME_TRAJAN, map_type=PANGAEA are supported")
+        if cfg["stage"] not in ("ancient", "classical"):
+            raise ValueError(f"Unknown stage {cfg['stage']!r} (expected 'ancient' or 'classical')")
+        if cfg["stage"] == "classical" and not (config and "max_turns" in config):
+            cfg["max_turns"] = 55  # CONTRACT v0.2 §1
+        if cfg["reward_mode"] not in REWARD_MODES:
             raise ValueError(f"Unknown reward_mode {cfg['reward_mode']!r}")
         self.config = cfg
-        self.rules = load_rules(cfg["data_dir"], cfg["game_speed"], cfg["difficulty"], cfg["map_size"])
+        self.stage = cfg["stage"]
+        self.classical = self.stage == "classical"
+        self.rules = load_rules(cfg["data_dir"], cfg["game_speed"], cfg["difficulty"], cfg["map_size"], self.stage)
         self.max_turns = int(cfg["max_turns"])
         # Optional hook (not part of the JSON config): terminal reward for
         # reward_mode="stage1_neutral_end" survivors, e.g. rl/rewards.py.
@@ -150,6 +166,7 @@ class Civ6EraEnv:
             self.done = False
             self.terminated = False
             self.truncated = False
+            self.won = False
             self.last_summary: dict[str, Any] | None = None
             self.ended_turn = -1
             self._advance(collect=[])
@@ -203,6 +220,7 @@ class Civ6EraEnv:
                 "done": self.done,
                 "terminated": self.terminated,
                 "truncated": self.truncated,
+                "won": self.won,
                 "ended_turn": self.ended_turn,
                 "last_summary": copy.deepcopy(self.last_summary),
             },
@@ -220,6 +238,8 @@ class Civ6EraEnv:
             raise ValueError("unsupported snapshot version")
         snap = copy.deepcopy(snap)
         cfg = snap["config"]
+        if cfg.get("stage", "ancient") != self.stage:
+            raise ValueError(f"snapshot config mismatch for 'stage': {cfg.get('stage', 'ancient')!r} != {self.stage!r}")
         for k in ("max_turns", "map_size", "difficulty", "game_speed", "reward_mode"):
             if k in cfg and cfg[k] != self.config[k]:
                 raise ValueError(f"snapshot config mismatch for {k!r}: {cfg[k]!r} != {self.config[k]!r}")
@@ -233,8 +253,13 @@ class Civ6EraEnv:
         w.next_camp = int(snap["next_camp"])
         w.players = snap["players"]
         w.p = snap["p"]
+        for k, v in P_DEFAULTS_V02.items():  # pre-v0.2 snapshots
+            w.p.setdefault(k, list(v) if isinstance(v, list) else v)
         w.units = {int(u["id"]): u for u in snap["units"]}
         w.cities = {int(c["id"]): c for c in snap["cities"]}
+        for ct in w.cities.values():
+            ct.setdefault("struck", False)
+            ct.setdefault("orig_capital", bool(ct["capital"]))
         w.camps = {int(c["id"]): c for c in snap["camps"]}
         w.known_cities = _int_keys(snap["known_cities"])
         for name in _ARRAY_FIELDS:
@@ -249,6 +274,7 @@ class Civ6EraEnv:
         self.done = bool(d["done"])
         self.terminated = bool(d["terminated"])
         self.truncated = bool(d["truncated"])
+        self.won = bool(d.get("won", False))
         self.ended_turn = int(d["ended_turn"])
         self.last_summary = d["last_summary"]
 
@@ -277,11 +303,13 @@ class Civ6EraEnv:
         if any(w.pantheon_available(i) for i in range(6)):
             self.phase, self.active_city, self.active_unit = PH_PANTHEON, -1, -1
             return True
-        for cid in w.owner_alive_cities(PLAYER):
+        own = w.owner_alive_cities(PLAYER)
+        for cid in own:
             ct = w.cities[cid]
             if ct["visited"]:
                 continue
-            if ct["prod"] < 0 or (not ct["bought"] and self._any_buy(ct)):
+            if ct["prod"] < 0 or (not ct["bought"] and self._any_buy(ct)) \
+                    or (self.classical and self._city_v02_decision(ct, cid == own[0])):
                 self.phase, self.active_city, self.active_unit = PH_CITY, cid, -1
                 return True
         for uid in w.owner_units(PLAYER):
@@ -290,6 +318,11 @@ class Civ6EraEnv:
                 self.phase, self.active_city, self.active_unit = PH_UNIT, -1, uid
                 return True
         return False
+
+    def _city_v02_decision(self, ct: dict[str, Any], first_city: bool) -> bool:
+        """v0.2: a city is also visited for a manual strike (94); the first city also offers war (93)."""
+        w = self._w()
+        return w.strike_target(ct) is not None or (first_city and w.can_declare_war())
 
     def _advance(self, collect: list[dict[str, Any]]) -> None:
         w = self._w()
@@ -314,6 +347,13 @@ class Civ6EraEnv:
     def _check_defeat(self, after_end_turn: bool) -> None:
         w = self._w()
         if self.done:
+            return
+        if self.classical and w.p["captured_ai_capitals"] >= 1 and not w.p["capital_lost"]:
+            # CONTRACT v0.2 §5.1: a major AI's original capital captured -> conquest win
+            self.done = True
+            self.terminated = True
+            self.won = True
+            self.ended_turn = w.turn - 1 if after_end_turn else w.turn
             return
         lost = w.p["capital_lost"]
         if not lost:
@@ -368,6 +408,10 @@ class Civ6EraEnv:
             for s in range(16):
                 m[A_PRODUCE + s] = w.can_produce(ct, s)
             m[A_BUY:A_BUY + 6] = self._buy_mask(ct)
+            if self.classical:
+                own = w.owner_alive_cities(PLAYER)
+                m[A_DECLARE_WAR] = bool(own) and own[0] == ct["id"] and w.can_declare_war()
+                m[A_CITY_STRIKE] = w.strike_target(ct) is not None
         elif ph == PH_UNIT:
             u = w.units[self.active_unit]
             m[A_PASS] = True
@@ -386,9 +430,15 @@ class Civ6EraEnv:
             if w.is_military(u):
                 m[A_FORTIFY] = True
                 m[A_PROMOTE] = w.can_promote(u)
+            if self.classical:
+                if w.it_chop_charges[u["type"]]:
+                    m[A_CHOP] = w.legion_can_chop(u)
+                m[A_FARM_HILLS] = w.can_farm_hills(u)
+                m[A_UPGRADE] = w.upgrade_target(u) >= 0
         if not m.any():  # defensive: contract invariant (should be unreachable)
             m[A_PASS] = True
-        m[A_RESERVED:] = False
+        if not self.classical:
+            m[A_RESERVED:] = False  # CONTRACT v0.1.1: reserved
         return m
 
     # ============================================================ actions
@@ -421,6 +471,11 @@ class Civ6EraEnv:
             ct = w.cities[self.active_city]
             if a == A_PASS:
                 ct["visited"] = True
+            elif a == A_DECLARE_WAR:
+                w.declare_war_nearest(ct["r"], ct["c"])
+            elif a == A_CITY_STRIKE:
+                w.city_strike(ct)
+                w.refresh_vision()
             elif A_PRODUCE <= a < A_PRODUCE + 16:
                 slot = a - A_PRODUCE
                 if ct["prod"] != slot and ct["overflow"] > 0:
@@ -470,6 +525,10 @@ class Civ6EraEnv:
                 u["hp"] = min(100, u["hp"] + int(w.combat["promotion_heal"]))
                 u["mp"] = 0
                 u["done"] = True
+            elif a == A_FARM_HILLS:
+                w.build_farm_hills(u)
+            elif a == A_UPGRADE:
+                w.upgrade_unit(u)
             if u["id"] in w.units and w.units[u["id"]]["mp"] <= 0:
                 w.units[u["id"]]["done"] = True
             w.refresh_vision()
@@ -478,6 +537,8 @@ class Civ6EraEnv:
     def _reward(self) -> float:
         if not self.done:
             return 0.0
+        if self.won:
+            return 1.0
         if self._w().p["capital_lost"] or self.terminated:
             return -1.0
         if self.config["reward_mode"] == "stage1_neutral_end" and self.terminal_reward_fn is not None:
@@ -550,6 +611,16 @@ class Civ6EraEnv:
         g[23] = 1.0 if p["pantheon"] >= 0 else 0.0
         g[24] = sum(1 for pl in w.players[1:w.n_major] if pl["at_war"]) / 7.0
         g[25] = w.military_strength() / 300.0
+        if self.classical:  # CONTRACT v0.2 §3 (v0.1.1 reserved slots stay 0.0 in stage="ancient")
+            if p["era"] >= 1:
+                g[1] = min(1.0, max(0.0, (turn - w.ancient_end_turn) / float(self.max_turns - w.ancient_end_turn)))
+            g[26] = float(p["era"])
+            g[27] = float(p["age"])
+            g[28] = float(p["gov_tier"])
+            cap = float(self.rules.const["strategic"]["stockpile_cap"])
+            g[29] = p["iron"] / cap
+            g[30] = p["horses"] / cap
+            g[31] = p["captured_ai_capitals"] / 3.0
         return g
 
     def _obs_local(self, cr: int, cc: int) -> np.ndarray:
@@ -683,6 +754,11 @@ class Civ6EraEnv:
             t[11 + i] = 1.0 if p["civic_done"][i] else (0.5 if p["civic_boost"][i] else 0.0)
         for i in range(8):
             t[18 + i] = 1.0 if p["policies"][i] else 0.0
+        if self.classical:  # CONTRACT v0.2 §3: classical techs 11..15, POLITICAL_PHILOSOPHY (civic slot 8)
+            for k in range(5):
+                i = 11 + k
+                t[26 + k] = 1.0 if p["tech_done"][i] else (0.5 if p["tech_boost"][i] else 0.0)
+            t[31] = 1.0 if p["civic_done"][8] else (0.5 if p["civic_boost"][8] else 0.0)
         return t
 
     # ================================================================ info
@@ -691,7 +767,13 @@ class Civ6EraEnv:
         p = w.p
         era = self.rules.const["era"]
         cities = w.owner_alive_cities(PLAYER)
-        survived = not p["capital_lost"] and not self.terminated
+        survived = not p["capital_lost"] and (not self.terminated or self.won)
+        era_score = int(p["era_score"])
+        golden = era_score >= int(era["golden_threshold"])
+        dark = era_score < int(era["dark_threshold"])
+        if p["era"] >= 1:  # classical stage after the T30 judgement
+            era_score += int(p["ancient_era_score"])
+            golden, dark = p["age"] > 0, p["age"] < 0
         return {
             "survived": bool(survived),
             "ended_turn": int(self.ended_turn if self.done else min(w.turn, self.max_turns)),
@@ -705,15 +787,23 @@ class Civ6EraEnv:
             "units_lost": int(p["units_lost"]),
             "enemies_killed": int(p["enemies_killed"]),
             "camps_cleared": int(p["camps_cleared"]),
-            "era_score": int(p["era_score"]),
-            "golden_age_achieved": bool(p["era_score"] >= int(era["golden_threshold"])),
-            "dark_age_triggered": bool(p["era_score"] < int(era["dark_threshold"])),
+            "era_score": era_score,
+            "golden_age_achieved": bool(golden),
+            "dark_age_triggered": bool(dark),
             "captured_enemy_cities": int(p["captured_cities"]),
+            # CONTRACT v0.2 §5.2
+            "captured_ai_capitals": int(p["captured_ai_capitals"]),
+            "wars_declared_by_player": int(p["wars_declared"]),
+            "legions_trained": int(p["legions_trained"]),
             # extra (non-contract) diagnostics
             "chops_performed": int(p["chops"]),
             "explored_tiles": int(w.explored.sum()),
             "techs_completed": int(sum(p["tech_done"])),
             "civics_completed": int(sum(p["civic_done"])),
+            "won": bool(self.won),
+            "age_type": int(p["age"]),
+            "ancient_era_score": int(p["ancient_era_score"] if p["era"] >= 1 else p["era_score"]),
+            "classical_era_score": int(p["era_score"] if p["era"] >= 1 else 0),
         }
 
     def behavior_descriptor(self) -> list[float]:
@@ -721,11 +811,13 @@ class Civ6EraEnv:
         p = w.p
         cities = len(w.owner_alive_cities(PLAYER))
         mil = p["invest_military"] / p["invest_total"] if p["invest_total"] > 0 else 0.0
+        # CONTRACT v0.1 §5 (T30) / v0.2 §5.3 (T55 scale)
+        exp_div, chop_div, expl_div = (5.0, 8.0, 400.0) if self.classical else (4.0, 6.0, 250.0)
         return [
-            float(np.clip((cities - 1) / 4.0, 0.0, 1.0)),
+            float(np.clip((cities - 1) / exp_div, 0.0, 1.0)),
             float(np.clip(mil, 0.0, 1.0)),
-            float(np.clip(p["chops"] / 6.0, 0.0, 1.0)),
-            float(np.clip(int(w.explored.sum()) / 250.0, 0.0, 1.0)),
+            float(np.clip(p["chops"] / chop_div, 0.0, 1.0)),
+            float(np.clip(int(w.explored.sum()) / expl_div, 0.0, 1.0)),
         ]
 
     def _info(self, *, turn_ended: bool, summaries: list[dict[str, Any]]) -> dict[str, Any]:
