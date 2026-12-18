@@ -50,16 +50,20 @@ python -m rl.eval_compare runs/a05_rtx_full --env sim --stage classical --eval-p
 
 ---
 
-## 3. [후속 · `A06` 병합 후] 중세 `T56` 릴레이 → `T1~T80` 장기 GPU 학습
+## 3. [최신 추천 · `A07` + `S07` 병합 후] 적응형 LR(`95%` KL 처리율) · 다양화 풀 · 자동 발굴 리포트
 
-`A06` (PR #19)부터 `--target-kl 0.02` 기본값, `--rollback-patience 3`, `--lr` 옵션, `kl_batch_fraction` 로깅이 포함됩니다. 현재 진행 중인 고전 200회 학습이 끝난 뒤 중세 장기 실험을 실행할 때 사용하세요(중세 공성 `v0.3.2` 보정은 `S07` 병합 후 `git pull` 권장).
+`A07`(PR #21)에서 `--lr 1e-4 --lr-schedule adaptive`로 **KL 미니배치 처리율이 `20% → 92~95%`로 도약**했고, `rl/relay.py`에 `classic,conquest,random` + 학습 체크포인트 혼합 풀이 추가되었습니다. 현재 실행 중인 고전 200회 학습이 끝난 뒤 다음 실험부터 이 워크플로를 사용하세요:
 
 ```bat
-python -m rl.relay --stage medieval --target-era 2 --seed-start 1200000 --size 32 --output runs/a06_t56.jsonl
-python -m rl.ppo --env sim --profile local_rtx3050 --stage medieval --relay-pool runs/a06_t56.jsonl --mode stage3_conquest_anneal --steps 512 --updates 200 --eval-seeds 8 --target-kl 0.02 --amp --workers 4 --out runs/a06_rtx_m56
-python -m rl.ppo --env sim --profile local_rtx3050 --stage medieval --init-weights runs/a06_rtx_m56/latest.pt --mode stage3_conquest_anneal --steps 512 --updates 150 --eval-seeds 8 --target-kl 0.02 --amp --workers 4 --out runs/a06_rtx_m1
-python -m rl.eval_compare runs/a06_rtx_m1 --stage medieval --env sim --eval-policy stochastic --seed-start 250000 --jobs 1 --output runs/a06_rtx_med.json
+python -m rl.relay --stage classical --target-era 1 --size 36 --seed-start 1100000 --policies classic,conquest,random --output runs/a07_rtx_t31.jsonl
+python -m rl.ppo --env sim --stage classical --profile local_rtx3050 --workers 4 --steps 512 --updates 100 --mode stage3_conquest_anneal --target-kl 0.02 --lr 1e-4 --lr-schedule adaptive --amp --seed 42 --env-seed-start 2000000 --relay-pool runs/a07_rtx_t31.jsonl --out runs/a07_rtx_classical
+python -m rl.relay --stage medieval --target-era 2 --size 40 --seed-start 1200000 --policies classic,conquest,random --checkpoint runs/a07_rtx_classical/latest.pt --output runs/a07_rtx_t56.jsonl
+python -m rl.ppo --env sim --stage medieval --profile local_rtx3050 --workers 4 --steps 512 --updates 200 --mode stage3_conquest_anneal --target-kl 0.02 --lr 1e-4 --lr-schedule adaptive --amp --seed 42 --env-seed-start 3000000 --relay-pool runs/a07_rtx_t56.jsonl --out runs/a07_rtx_medieval
+python -m rl.ppo --env sim --stage medieval --profile local_rtx3050 --workers 4 --steps 512 --updates 150 --mode stage3_conquest_anneal --target-kl 0.02 --lr 1e-4 --lr-schedule adaptive --amp --seed 42 --env-seed-start 4000000 --init-weights runs/a07_rtx_medieval/latest.pt --out runs/a07_rtx_full
+python -m rl.eval_compare runs/a07_rtx_full --env sim --stage medieval --eval-policy stochastic --seed-start 260000 --jobs 1 --output runs/a07_rtx_compare.json
+python -m eval.discovery_report runs/a07_rtx_compare.json --out runs/a07_discovery_report.md
 ```
 
-> **참고 (`A06` 발견)**: `train.jsonl`의 `kl_batch_fraction`이 낮으면(`0.1` 미만) `A07` 병합 후 추가될 `--lr-schedule adaptive --lr 1e-4`를 적용해 미니배치 활용률을 높이는 것을 권장합니다.
+> **자동 리포트 활용**: 지금 진행 중인 `a05_rtx_eval.json`도 완료 즉시 `python -m eval.discovery_report runs/a05_rtx_eval.json` 한 줄로 통계 검정·행동 편차·`vic666idle` L3 브리핑 적격 여부를 자동 생성할 수 있습니다!
+
 
