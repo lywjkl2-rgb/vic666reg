@@ -176,6 +176,7 @@ def test_rejected_update_keeps_iteration_and_restores_weights(tmp_path, monkeypa
         steps=16,
         updates=2,
         max_score_drop=0.05,
+        rollback_patience=1,
         out=tmp_path,
     )
     latest = torch.load(tmp_path / "latest.pt", weights_only=True, map_location="cpu")
