@@ -567,7 +567,7 @@ class Civ6EraEnv:
                 w.upgrade_unit(u)
             if u["id"] in w.units and w.units[u["id"]]["mp"] <= 0:
                 w.units[u["id"]]["done"] = True
-            w.refresh_vision()
+            w.refresh_vision(allow_skip=True)  # S10: skipped when no vision input changed
 
     # ============================================================= reward
     def _reward(self) -> float:

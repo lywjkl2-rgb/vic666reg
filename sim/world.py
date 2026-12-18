@@ -225,6 +225,7 @@ class World:
         self.combat = c["combat"]
         self.pantheon_threshold = float(c["pantheon_faith_threshold_online"])
         self._onmap_u8 = self.grid.onmap.astype(np.uint8)
+        self._onmap_rows = self.grid.onmap_rows  # S10: read-only map mask as nested lists (static)
         self._pyield_cache = None
 
     # ---------------------------------------------------------------- new game
@@ -460,6 +461,49 @@ class World:
             return bool(self.players[a]["at_war"])
         return False
 
+    def _can_step(self, u: dict[str, Any], nr: int, nc: int) -> bool:
+        """S10: ``move_kind(u, nr, nc) == MK_MOVE`` without the attack / capture classification.
+
+        Same checks in the same order as ``move_kind``; every branch where ``move_kind`` would return anything
+        but MK_MOVE returns False here (both functions are side-effect free).
+        """
+        if not self._onmap_rows[nr][nc] or not self.passable.item(self.terrain.item(nr, nc)):
+            return False
+        ut = u["type"]
+        mp = u["mp"]
+        if mp <= 0:
+            return False
+        if mp < self.it_moves[ut]:
+            if self.road.item(nr, nc):
+                cost = 1
+            else:
+                cost = 1 + self.hills.item(nr, nc) + self.feat_move[self.feature.item(nr, nc)]
+            if mp < cost:
+                return False
+        owner = u["owner"]
+        ca = self.city_at.item(nr, nc)
+        if ca >= 0 and self.cities[ca]["owner"] != owner:
+            return False
+        mid = self.mil.item(nr, nc)
+        if mid >= 0 and self.units[mid]["owner"] != owner:
+            return False
+        cvid = self.civ.item(nr, nc)
+        if cvid >= 0 and self.units[cvid]["owner"] != owner:
+            return False
+        mil_unit = self.it_military[ut]
+        if mil_unit:
+            if mid >= 0 and not (self.medieval and self.can_stack(ut, owner, nr, nc)):
+                return False
+        elif cvid >= 0:
+            return False
+        to = self.tile_owner.item(nr, nc)
+        if to >= 0 and to != owner and owner != self.BARB and self.is_major(to) and self.is_major(owner) \
+                and not self.hostile(owner, to):
+            return False
+        if not mil_unit and owner != self.BARB and self.camp.item(nr, nc) >= 0:
+            return False
+        return True
+
     def move_cost(self, r: int, c: int) -> int:
         if self.road.item(r, c):
             return 1
@@ -504,6 +548,11 @@ class World:
         self._vis_base: np.ndarray | None = None
         self._vis_idx_src: np.ndarray | None = None  # the ``visible`` array ``_vis_idx`` was computed from
         self._vis_idx: np.ndarray | None = None
+        # S10: vision-input version (bumped by every internal write to tile_owner / village / camp / mil / civ /
+        # sup / city_at) and the state of the last full refresh, for the refresh skip
+        self._vin = 0
+        self._vis_last: tuple[Any, ...] | None = None
+        self._ayield_cache: dict[int, tuple[tuple[Any, ...], dict[str, float]]] = {}  # S10: non-player cities
 
     def reindex(self) -> None:
         """Rebuild the S08 caches after ``units`` / ``cities`` / arrays were replaced (snapshot restore)."""
@@ -561,6 +610,7 @@ class World:
 
     def _occupy(self, u: dict[str, Any], r: int, c: int) -> None:
         uid = u["id"]
+        self._vin += 1  # S10: occupancy is a vision input (meet scan)
         if not self.it_military[u["type"]]:
             self.civ[r, c] = uid
             return
@@ -575,6 +625,7 @@ class World:
         self.mil[r, c] = uid
 
     def _vacate(self, uid: int, r: int, c: int) -> None:
+        self._vin += 1  # S10: occupancy is a vision input (meet scan)
         sup, mil = self.sup, self.mil
         if sup.item(r, c) == uid:
             sup[r, c] = -1
@@ -626,7 +677,7 @@ class World:
     def move_kind(self, u: dict[str, Any], nr: int, nc: int) -> int:
         """Classify moving unit ``u`` onto (nr, nc) under the game rules."""
         # S09: ndarray.item() scalar reads (plain Python int / bool, same values as int(arr[r, c]))
-        if not self.grid.onmap.item(nr, nc) or not self.passable.item(self.terrain.item(nr, nc)):
+        if not self._onmap_rows[nr][nc] or not self.passable.item(self.terrain.item(nr, nc)):
             return MK_ILLEGAL
         ut = u["type"]
         mp = u["mp"]
@@ -715,6 +766,7 @@ class World:
         if not self.village[r, c]:
             return
         self.village[r, c] = 0
+        self._vin += 1  # S10: village changed (vision input)
         if u["owner"] != PLAYER:
             return
         self._moment("tribal_village")
@@ -1010,6 +1062,7 @@ class World:
             self.feature[r, c] = F_NONE
         self._tile_changed(r, c)
         self.village[r, c] = 0
+        self._vin += 1  # S10: city_at / village / tile_owner changed (vision inputs)
         rows, cols = self.grid.disk(r, c, int(self.C["border"]["initial_radius"]))
         free = self.tile_owner[rows, cols] < 0
         self.tile_owner[rows[free], cols[free]] = owner
@@ -1211,6 +1264,7 @@ class World:
                 self.p["captured_ai_capitals"] += 1
         rows, cols = np.nonzero(self.tile_city == city["id"])
         self.tile_owner[rows, cols] = new_owner
+        self._vin += 1  # S10: tile_owner changed (vision input)
         city["owner"] = new_owner
         self._city_owner_cache = None
         city["hp"] = max(1, self.city_max_hp(city) // 4)
@@ -1236,6 +1290,7 @@ class World:
         self._tc_touch(self.tile_city[rows, cols], -1)
         self.tile_city[rows, cols] = -1
         self.city_at[city["r"], city["c"]] = -1
+        self._vin += 1  # S10: tile_owner / city_at changed (vision inputs)
         self._mark_settle_block(city["r"], city["c"], -1)
         old = city["owner"]
         if city["capital"]:
@@ -1264,7 +1319,26 @@ class World:
         return h
 
     def city_yields(self, city: dict[str, Any]) -> dict[str, float]:
-        """Per-turn yields of a city (with owner-specific modifiers)."""
+        """Per-turn yields of a city (with owner-specific modifiers).
+
+        S10: for a non-player city the result depends only on (its tile-city version, the tile-yield versions,
+        pop, buildings, whether it has trade routes, owner); it is memoised on exactly that key. Player cities
+        (policies, pantheon, golden / dark age, APPRENTICESHIP, routes) are always computed.
+        """
+        owner = city["owner"]
+        if owner == PLAYER:
+            return self._city_yields_calc(city)
+        cid = city["id"]
+        key = (self._tc_ver.get(cid, 0), self._yver, self._ycity_ver.get(cid, 0), city["pop"], tuple(city["bld"]),
+               bool(city["routes"]), owner)
+        hit = self._ayield_cache.get(cid)
+        if hit is not None and hit[0] == key:
+            return dict(hit[1])
+        y = self._city_yields_calc(city)
+        self._ayield_cache[cid] = (key, dict(y))
+        return y
+
+    def _city_yields_calc(self, city: dict[str, Any]) -> dict[str, float]:
         y = self.C["yields"]
         r, c = city["r"], city["c"]
         ver = self._tc_ver.get(city["id"], 0)
@@ -1601,6 +1675,7 @@ class World:
 
     def _acquire_tile(self, city: dict[str, Any], r: int, c: int) -> None:
         self.tile_owner[r, c] = city["owner"]
+        self._vin += 1  # S10: tile_owner changed (vision input)
         self._tc_touch(self.tile_city[r:r + 1, c], city["id"])
         self.tile_city[r, c] = city["id"]
         if city["owner"] == PLAYER:
@@ -1953,13 +2028,34 @@ class World:
         self._refresh_tile_yields()
 
     # ============================================================== vision
-    def refresh_vision(self) -> None:
+    # arrays a refresh reads (inputs) or writes (outputs); the skip requires the very same objects
+    _VISION_ARRAYS = ("tile_owner", "village", "camp", "mil", "civ", "sup", "city_at",
+                      "visible", "explored", "mem_owner", "mem_village", "mem_camp")
+    vision_skip = True  # S10: set False (class or instance) to always run the full refresh
+
+    def touch_vision(self) -> None:
+        """S10: declare an out-of-band write to a vision input array (tests / tools editing arrays directly)."""
+        self._vin += 1
+        self._vis_last = None
+
+    def refresh_vision(self, allow_skip: bool = False) -> None:
         uv, cv = self.unit_vision, self.city_vision
         cities = self.cities
         # S09: the union of the vision disks depends only on where the player's units / cities stand, so it is
         # memoised on that exact position tuple (any move, spawn, loss or new city gives a new key)
         key = (uv, cv, tuple([(u["r"], u["c"]) for u in self.units_of(PLAYER).values()]),
                tuple([(cities[cid]["r"], cities[cid]["c"]) for cid in self.owner_alive_cities(PLAYER)]))
+        # S10: refresh skip. Visibility, exploration, the tile memories and the meet scan are pure functions of
+        # (positions, tile_owner, village, camp, occupancy, city_at) -- unit owners never change in place -- and
+        # re-applying them is idempotent. When the positions, the input version and every array object are those
+        # of the last full refresh, only the public snapshot of the seen foreign cities (pop / HP / walls change
+        # without touching any array) is re-read. Only the env's per-action refresh opts in (``allow_skip``).
+        last = self._vis_last
+        if allow_skip and self.vision_skip and last is not None and last[0] == self._vin and last[1] == key:
+            arrs = last[2]
+            if all(getattr(self, n) is a for n, a in zip(self._VISION_ARRAYS, arrs)):
+                self._update_known_cities(last[3])
+                return
         base = self._vis_base
         if key != self._vis_base_key or base is None:
             base = np.zeros(self.grid.shape, dtype=np.uint8)
@@ -1981,13 +2077,21 @@ class World:
         np.put(self.mem_camp, idx, self.camp.take(idx) >= 0)  # bool -> uint8 0 / 1 on write
         # known cities (public snapshot of last seen state)
         seen_cities = self.city_at.take(idx)
-        for cid in sorted(seen_cities[seen_cities >= 0].tolist()):
+        seen = sorted(seen_cities[seen_cities >= 0].tolist())
+        self._update_known_cities(seen)
+        self._meet_scan(to, idx)
+        self._vis_last = (self._vin, key, tuple(getattr(self, n) for n in self._VISION_ARRAYS), seen)
+
+    def _update_known_cities(self, seen: list[int]) -> None:
+        for cid in seen:
             ct = self.cities[cid]
             if ct["owner"] != PLAYER:
                 self.known_cities[ct["id"]] = {
                     "owner": ct["owner"], "r": ct["r"], "c": ct["c"], "pop": ct["pop"], "hp": self.city_total_hp(ct),
                     "walls": ct["walls"], "def": self.city_strength(ct), "capital": ct["capital"],
                 }
+
+    def _meet_scan(self, to: np.ndarray, idx: np.ndarray) -> None:
         players = self.players
         if all(players[pid]["met"] for pid in range(1, self.BARB)):
             return  # S08: nobody left to meet -- the scan below could not change anything
@@ -2076,6 +2180,7 @@ class World:
         self.camps[cid] = {"id": cid, "r": r, "c": c, "alert_turn": -1, "target": -1, "last_spawn": self.turn}
         self._nearest_camp_memo = {}
         self.camp[r, c] = cid
+        self._vin += 1  # S10: camp changed (vision input)
         gid = self.spawn_unit(self.BARB, self.WARRIOR, r, c, near=False, role="garrison")
         if gid >= 0:
             self.units[gid]["home"] = cid
@@ -2087,6 +2192,7 @@ class World:
         cp = self.camps.pop(cid)
         self._nearest_camp_memo = {}
         self.camp[cp["r"], cp["c"]] = -1
+        self._vin += 1  # S10: camp changed (vision input)
         if by_owner == PLAYER:
             self.p["gold"] += float(self.C["barbarians"]["camp_clear_gold_standard"]) * self.speed
             self.p["camps_cleared"] += 1
@@ -2123,7 +2229,7 @@ class World:
             for d in self._perm6():
                 dr, dc = DIRS[d]
                 nr, nc = r + dr, c + dc
-                if hex_dist(tr - nr, tc - nc) == cur and self.move_kind(u, nr, nc) == MK_MOVE:
+                if hex_dist(tr - nr, tc - nc) == cur and self._can_step(u, nr, nc):
                     self.do_move(u, nr, nc, MK_MOVE)
                     return False
             return False
@@ -2153,7 +2259,7 @@ class World:
                     continue
             if stay_owner is not None and self.tile_owner.item(nr, nc) != stay_owner:
                 continue
-            if self.move_kind(u, nr, nc) == MK_MOVE:
+            if self._can_step(u, nr, nc):  # S10: == (move_kind(...) == MK_MOVE)
                 self.do_move(u, nr, nc, MK_MOVE)
                 return True
         return False
@@ -2760,6 +2866,7 @@ class World:
                 if sel.any():
                     k = int(np.flatnonzero(sel)[0])
                     self.village[rows[k], cols[k]] = 0
+                    self._vin += 1  # S10: village changed (vision input)
             if self.rng.random() < float(bb["ai_clear_chance_per_turn"]):
                 for camp_id in sorted(self.camps):
                     cp = self.camps[camp_id]
