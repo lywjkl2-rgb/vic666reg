@@ -6,10 +6,10 @@ from contextlib import ExitStack
 import numpy as np
 
 
-def advance(env, action):
+def advance(env, action, next_seed=None):
     obs, r, term, trunc, info = env.step(int(action))
     if term or trunc:
-        obs, _ = env.reset()
+        obs, _ = env.reset(seed=next_seed)
     return obs, r, term, trunc, info
 
 
@@ -22,7 +22,7 @@ def worker(pipe, factory, config):
                 if cmd == "close":
                     return
                 pipe.send(
-                    env.reset(seed=arg)[0] if cmd == "reset" else advance(env, arg)
+                    env.reset(seed=arg)[0] if cmd == "reset" else advance(env, *arg)
                 )
         except EOFError:
             return
@@ -79,6 +79,14 @@ class SubprocVecEnv(SyncVecEnv):
             self.cleanup = stack.pop_all()
 
     def dispatch(self, cmd, args):
+        # Reserve a deterministic seed per worker/step, even across early defeats.
+        if cmd == "reset":
+            self.next_seed = args.stop
+        else:
+            args = zip(
+                args, range(self.next_seed, self.next_seed + self.n), strict=True
+            )
+            self.next_seed += self.n
         for pipe, arg in zip(self.pipes, args, strict=True):
             pipe.send((cmd, arg))
         rows = [p.recv() for p in self.pipes]
