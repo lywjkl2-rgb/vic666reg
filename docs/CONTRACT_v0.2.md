@@ -1,16 +1,16 @@
-# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.2 — Stage 3 고대+고전 시대)
+# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.2.1 — Stage 3 고대+고전 시대)
 
-> **문서 상태**: 확정 (`v0.2` · Stage 3 고대+고전 연결 `T1~T55` 기준)  
+> **문서 상태**: 확정 (`v0.2.1` · `H04` 통합 감사 및 `S03.md §5~§6` 결정 반영 · Stage 3 고대+고전 연결 `T1~T55` 기준)  
 > **하위 호환성**: `config["stage"] = "ancient"` (`max_turns=30`) 실행 시 기존 `CONTRACT_v0.1.1`과 100% 동일하게 동작합니다.  
-> **신경망 호환성**: 모든 관측 텐서 `shape`/`dtype` 및 `Discrete(96)` 차원을 `v0.1.1`과 **동일하게 유지**하므로, `rl/models.py` 구조 변경 없이 `A02` 체크포인트를 Stage 3로 전이 학습(Warm-Start)할 수 있습니다.
+> **신경망 호환성**: 모든 관측 텐서 `shape`/`dtype` 및 `Discrete(96)` 차원을 `v0.1.1`과 **동일하게 유지**하므로, `rl/models.py` 구조 변경 없이 `A02`/`A03` 체크포인트를 전이 학습(Warm-Start)할 수 있습니다.
 
 ---
 
 ## 1. Stage 3 시나리오 확장 범위 (`stage="classical"`)
 
-| 항목 | Stage 1 (`v0.1.1`) | **Stage 3 (`v0.2`, 신규 기본)** |
+| 항목 | Stage 1 (`v0.1.1`) | **Stage 3 (`v0.2.1`, 신규 기본)** |
 |---|---|---|
-| `stage` / `max_turns` | `"ancient"` / `30` | **`"classical"` / `55`** (고대 `T1~T30` + 고전 `T31~T55`) |
+| `stage` / `max_turns` | `"ancient"` / `30` | **`"classical"` / `55`** (고대 `T1~T30` + 고전 `T31~T55`, 평균 ~500~900 스텝/판) |
 | 핵심 목표 (승패 사건) | 생존 여부(`T30`) + 중립 산출 지표 | **최초 인접 주요 문명 수도 점령 (`+1.0`, `terminated=True`)** vs **플레이어 수도 함락/개척자 소멸 (`-1.0`, `terminated=True`)** |
 | 시대 전환 (`T30 → T31`) | 미시뮬레이션 | **고대→고전 시대 전환**: `era_score`에 따라 황금기/평범기/암흑기 판정 및 고전 시대 효과 적용 |
 | 로마 고유 콘텐츠 | 무료 기념비, 자동 도로·교역소 | + **군단병 (`LEGION`, CS 40, 벌목/요새 1회 건설력, 온라인 철 10)**, **목욕탕 (`BATH`, 주거 +2, 성장 보너스)** |
@@ -30,19 +30,27 @@
 | `92` | `UNIT_BUILD_FARM_HILLS` | `PH_UNIT (5)` | 건설자가 언덕 초원/평원(장애 지형·자원·기존 시설 없음) 위에 있을 때 **농장** 건설 (`C3` Anti-Bias: `26` 광산과 독립 선택 허용) |
 | `93` | `DIPLO_DECLARE_WAR_NEAREST` | `PH_CITY (4)` | 조우한 주요 AI 문명 중 아직 전쟁 중이 아닌 문명이 1개 이상일 때, **가장 가까운 비전쟁 주요 AI 문명**에 선전포고 (`C4`, 플레이어 능동 정복전 개시 허용; 턴당 1회) |
 | `94` | `CITY_RANGED_STRIKE` | `PH_CITY (4)` | 활성 도시가 **고대 성벽**을 보유하고 사거리 2 이내에 적 유닛이 있으며 이번 턴 미사격 시, 사거리 내 최저 HP(동률 시 최단 거리) 적 유닛에 도시 원거리 사격 (`C4`) |
-| `95` | `UNIT_UPGRADE` | `PH_UNIT (5)` | 활성 유닛이 아군 영토 내에 있고, 상위 유닛 기술 해금 + 골드/전략 자원 충족 시 즉시 업그레이드 (`WARRIOR → LEGION` [철기 + 온라인 철 10], `SLINGER → ARCHER` [궁술]; 이동력 소모) |
+| `95` | `UNIT_UPGRADE` | `PH_UNIT (5)` | 활성 유닛이 아군 영토 내에 있고, 상위 유닛 기술 해금 + 골드/전략 자원 충족 시 즉시 업그레이드 (`WARRIOR → LEGION` [철기 + 온라인 철 10], `SLINGER → ARCHER` [궁술]; 이동력 소모). **GS 공식 골드 식(`v0.2.1`)**: `(2 × (new_cost_std − old_cost_std) + 10) × speed_mult` (온라인 기준 `SLINGER(35)→ARCHER(60)`: `30G`, `WARRIOR(40)→LEGION(110)`: `75G`, 출처: Civ 6 GS 2019-04 패치 공개 공식) |
 
 ### 2.2 고전 시대 생산·기술 카탈로그 매핑 (기존 슬롯 유지)
 
 - **`CITY_PRODUCE (30..45)`**:
-  - `slot 1 (action 31)`: `WARRIOR` → `IRON_WORKING` 연구 완료 시 로마 고유 유닛 **`LEGION`**(CS 40, 온라인 비용 55, 온라인 철 10, 건설력 1 — 숲 벌목 가능)으로 자동 대체(문명 6 공식 유닛 교체 규칙).
-  - `slot 10 (action 40)`: `MONUMENT`(로마는 무료라 항상 `False`) → `stage="classical"`에서 로마가 `ENGINEERING` 연구 완료 시 고유 지구 **`BATH` (목욕탕, 온라인 비용 13.5, 주거 +2, 도시 식량 성장 +10%)** 슬롯으로 활성화.
+  - `slot 1 (action 31)`: `WARRIOR` → `IRON_WORKING` 연구 완료 시 로마 고유 유닛 **`LEGION`**(CS 40, 온라인 비용 55, 온라인 철 10, 건설력 1 — 숲 벌목 가능)으로 교체. **단, `v0.2.1` GS 공식 규칙에 따라 철 보유량이 부족(`iron < 10`)한 경우에는 구형 유닛 `WARRIOR` 생산으로 폴백(Fallback) 허용** (전략 자원 부족 시 근접 생산 완전 봉쇄 방지).
+  - `slot 10 (action 40)`: `MONUMENT`(로마는 무료라 항상 `False`) → `stage="classical"`에서 로마가 `ENGINEERING` 연구 완료 시 고유 지구 **`BATH` (목욕탕, 온라인 비용 13.5, 주거 +2, 도시 식량 성장 +10%, 강 또는 산 인접 조건)** 슬롯으로 활성화.
 - **`SELECT_TECH (52..67)` 예비 슬롯 `11..15` (판게아 육상전 기준 확정)**:
   - `11`: `HORSEBACK_RIDING` (기마술)
   - `12`: `IRON_WORKING` (철기 — **군단병 해금 & 업그레이드**)
   - `13`: `CURRENCY` (화폐 — 도시당 금 +2 교역 경제 보너스)
-  - `14`: `ENGINEERING` (공학 — 선행: `MASONRY`, **로마 목욕탕 해금**)
+  - `14`: `ENGINEERING` (공학 — 선행: **`THE_WHEEL`** [`v0.2.1` 공개 GS 기술 트리 정정], **로마 목욕탕 해금**)
   - `15`: `CONSTRUCTION` (건설 — 선행: `MASONRY` + `HORSEBACK_RIDING` 또는 `THE_WHEEL`, 벌목/방어 보강)
+
+### 2.3 고대 성벽 공성 피해 감소 및 공성추 규칙 (`v0.2.1`)
+
+- 성벽 방어 HP(`wall_hp > 0`)가 남아 있는 도시를 공격할 때 문명 6 공개 공성 규칙을 적용합니다(성벽 무시 러시 악용 차단):
+  - **근접 유닛**: 성벽에 주는 피해 `-85%` (`×0.15`)
+  - **원거리 유닛**: 성벽에 주는 피해 `-50%` (`×0.50`)
+  - **공성추(`BATTERING_RAM`, `slot 9`) 연동**: 공격 대상 도시에 인접(거리 1)한 아군 공성추가 1기 이상 존재하면 근접 유닛은 고대 성벽 상대로 **100% 정상 피해**를 가합니다.
+
 
 ---
 
@@ -68,7 +76,9 @@
 
 1. **시대 점수 순간 추가** (`S02`의 평균 5.42점 부족 해소, `data/game_constants.json`에 출처 기록):
    - 고대 시대 기존 6종 + **최초 궁수/특수지구/군단병(고유유닛 `+4`)/목욕탕(고유지구 `+4`)/고대 성벽 건설(`+1`) / 첫 정복 도시(`+3`) / 신 대륙·고유 자원 첫 개량(`+1`)** 중 시뮬레이터에서 추적 가능한 공개 사건을 반영합니다.
-   - `T30` 종료 시 `era_score` 판정 (`golden_threshold` / `dark_threshold`는 공개 기준 유지하되, 실제 `VIC-Classic` 100판 기준 평범기·황금기·암흑기 분포를 `S03.md`에 보고).
+   - **`v0.2.1` Stage 3 MVP 시대 판정 임계값 보정 (`🔄 의도된 변경` · `calibration_targets` 유지)**:
+     - 전체 게임 공개 기준(`dark=12 / golden=24`)을 `data/game_constants.json`에 기준값으로 보존하되, 현재 Stage 3에 불가사의·자연경관·위인·세계 최초 사건이 미구현되어 `VIC-Classic` 중앙값이 `6점`(암흑 96% / 평범 3% / 황금 0%)에 머무르므로, **`stage="classical"` MVP 구간에서는 조정 임계값 `dark_threshold = 6` (`era_score < 6` 암흑기), `golden_threshold = 14` (`era_score >= 14` 황금기)**를 적용합니다(`global[27]` 상수화 방지).
+     - 추후 `vic666idle` 실기 고대 종료 로그가 도착하거나 불가사의·자연경관이 추가되면 실측 분포에 맞춰 즉시 재보정합니다.
 2. **고전 시대(`T31~T55`) 시대 효과 (MVP)**:
    - **황금기**: 도시 모든 산출 `+10%`, 모든 유닛 이동력 `+0` (또는 공약 효과로 건설자/개척자 생산 `+15%`)
    - **평범기**: 기본값
@@ -84,6 +94,7 @@
 - **시간 만료 (`truncated=True`, `T55` 종료)**:
   - `reward_mode == "sparse"`: `reward = 0.0` (패배도 승리도 아님). **GAE는 `terminated`에서만 부트스트랩을 끊고(`discount = 0`), `truncated`에서는 `V(s_T)`로 부트스트랩**합니다!
   - `reward_mode == "stage3_conquest_anneal"` (`rl/rewards.py`에서 분리 계산): 초기 학습 구간에서는 `captured_enemy_cities`·생존·중립 산출을 소폭 보조 신호로 쓰되, `anneal` 일정에 따라 **0으로 수렴시켜 최종적으로 순수 `+1.0 / -1.0` 승패 보상만 남깁니다** (그리고 `sparse` 단독 대조군을 반드시 병행합니다).
+  - **고전 단계 롤아웃 권장 길이 (`v0.2.1` 실측 반영)**: `stage="classical"`은 1판당 평균 `501~908`스텝이므로, 1회 롤아웃 창 안에 에피소드 종료 신호가 포착되도록 `--steps 512` 이상을 권장합니다(4워커 버퍼 약 38 MB, 총 RAM 예산 4 GB 이내).
 
 ### 5.2 `episode_metrics` 추가 키 (기존 16키 유지 + 3키 추가)
 - `captured_ai_capitals: int` (주요 AI 수도 점령 수 — Stage 3 공식 승패 기준)
@@ -101,5 +112,6 @@
 ## 6. L1 계약 검증 기준 (`eval/contract_checker.py`)
 
 `verify_env_contract(..., contract_version="0.2")`가 아래 항목을 자동 검증합니다.
-- `stage="ancient"` (`contract_version="0.1"`): `92..95` 항상 `False`, 기존 85개 테스트 100% 하위 호환.
-- `stage="classical"` (`contract_version="0.2"`): `max_turns=55`, `92..95` 합법 조건 시 활성화 가능, `obs` 8개 키 `shape`/`dtype`/FoW 불변식 유지, `captured_ai_capitals` 포함, `state_hash()` 시드 결정론성 및 스냅샷 저장/복원 통과.
+- `stage="ancient"` (`contract_version="0.1"`): `92..95` 항상 `False`, 기존 테스트 100% 하위 호환.
+- `stage="classical"` (`contract_version="0.2"`): `max_turns=55`, `92..95` 합법 조건 시 활성화 가능, `obs` 8개 키 `shape`/`dtype`/FoW 불변식 유지, `captured_ai_capitals` 포함, `state_hash()` 시드 결정론성 및 스냅샷 저장/복원(`export_snapshot()` / `load_snapshot()` — Stage 4 시대 릴레이 기반) 통과.
+
