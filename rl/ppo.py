@@ -420,6 +420,15 @@ class PPO:
         }
 
 
+def adaptive_lr(lr, approx_kl, target_kl, fraction=1.0):
+    """Use a stronger reduction when the guard rejects most of an update."""
+    if approx_kl > target_kl:
+        lr *= 0.5 if fraction < 0.25 else 0.7
+    elif approx_kl < 0.5 * target_kl:
+        lr *= 1.1
+    return min(3e-4, max(1e-5, lr))
+
+
 def train(
     factory=MockEnv,
     workers=4,
@@ -433,6 +442,9 @@ def train(
     relay_pool=None,
     target_kl=0.02,
     lr=None,
+    lr_schedule=None,
+    seed=None,
+    env_seed_start=None,
     max_score_drop=None,
     rollback_patience=3,
     bootstrap_on_truncation=None,
@@ -474,7 +486,26 @@ def train(
     if bootstrap_on_truncation is None:
         bootstrap_on_truncation = classical
     torch.set_num_threads(2)
-    torch.manual_seed(42)
+    drop_streak = kl_stops = 0
+    previous = {}
+    if resume:
+        with (Path(out) / "train.jsonl").open() as log:
+            for line in log:
+                previous = json.loads(line)
+                kl_stops += int(previous.get("kl_stopped", False))
+    if seed is None:
+        seed = previous.get("seed", 42)
+    if env_seed_start is None:
+        env_seed_start = previous.get("env_seed_start", TRAIN_SEED_MIN)
+    if env_seed_start < TRAIN_SEED_MIN:
+        raise ValueError("Training environment seeds must be >= 1000000")
+    if lr_schedule is None:
+        lr_schedule = previous.get("lr_schedule", "constant")
+    if lr_schedule not in ("constant", "adaptive", "linear"):
+        raise ValueError("Unknown learning rate schedule")
+    if lr_schedule == "adaptive" and target_kl is None:
+        raise ValueError("adaptive requires target_kl")
+    torch.manual_seed(seed)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     agent = PPO("cuda" if torch.cuda.is_available() else "cpu", amp=amp)
@@ -482,13 +513,13 @@ def train(
     archive = Archive()
     best_tie = 0.0
     best_score = -float("inf")
-    drop_streak = kl_stops = 0
     if resume:
-        previous = {}
-        with (out / "train.jsonl").open() as log:
-            for line in log:
-                previous = json.loads(line)
-                kl_stops += int(previous.get("kl_stopped", False))
+        if (
+            seed != previous.get("seed", 42)
+            or env_seed_start != previous.get("env_seed_start", TRAIN_SEED_MIN)
+            or lr_schedule != previous.get("lr_schedule", "constant")
+        ):
+            raise ValueError("Resume with matching seeds and LR schedule")
         if (
             previous.get("max_score_drop") == max_score_drop
             and previous.get("rollback_patience") == rollback_patience
@@ -515,17 +546,25 @@ def train(
         raise FileExistsError("Use --resume or another --out")
     if init_weights:
         agent.restore(init_weights, weights_only=True)
-    # Rollback restores Adam state, but must preserve the active run's LR.
+    # A repeated CLI initial rate must not reset a resumed schedule.
     if lr is None:
-        lr = agent.opt.param_groups[0]["lr"]
-    agent.opt.param_groups[0]["lr"] = lr
+        lr = 1e-4 if lr_schedule == "adaptive" else agent.opt.param_groups[0]["lr"]
+    initial_lr = lr
+    if lr_schedule != "constant":
+        initial_lr = previous.get("initial_lr", lr)
+        lr = previous.get("next_lr", initial_lr)
+    if lr_schedule == "adaptive" and not 1e-5 <= lr <= 3e-4:
+        raise ValueError("adaptive lr must be in [1e-5, 3e-4]")
+    first_seed = previous.get(
+        "next_env_seed", env_seed_start + agent.iteration * (steps + 1) * workers
+    )
     config = {
         "reward_mode": "sparse",
         "stage": stage,
         "max_turns": HORIZONS[stage],
     }
     with SubprocVecEnv(factory, config, workers, relay_pool=relay_pool) as env:
-        obs = env.reset(TRAIN_SEED_MIN + agent.iteration * (steps + 1) * workers)
+        obs = env.reset(first_seed)
         for _ in range(updates):
             progress = min(1.0, agent.iteration / 100)
             obs, batch, targets, scores = agent.collect(
@@ -539,6 +578,7 @@ def train(
                 gae_lambda,
             )
             entropy = entropy_schedule(progress)
+            agent.opt.param_groups[0]["lr"] = lr
             loss = agent.update(batch, targets, entropy, target_kl=target_kl)
             # Evaluate a frozen policy on whole episodes, independent of rollout boundaries.
             score, bd = agent.evaluate(
@@ -573,16 +613,29 @@ def train(
                 iteration = agent.iteration
                 agent.restore(out / "best_ppo.pt")
                 agent.iteration = iteration
-                agent.opt.param_groups[0]["lr"] = lr
-            agent.save(out / "latest.pt")
             kl_stops += int(agent.kl_stopped)
+            fraction = agent.kl_batches_completed / agent.kl_batches_total
+            next_lr = lr
+            if lr_schedule == "adaptive":
+                next_lr = adaptive_lr(lr, agent.approx_kl, target_kl, fraction)
+            elif lr_schedule == "linear":
+                next_lr = initial_lr * max(0.1, 1 - agent.iteration / 100)
+            # The latest optimizer is ready for the next update, even after rollback.
+            agent.opt.param_groups[0]["lr"] = next_lr
+            agent.save(out / "latest.pt")
             row = dict(
+                lr_schedule=lr_schedule,
+                initial_lr=initial_lr,
+                next_lr=next_lr,
+                seed=seed,
+                env_seed_start=env_seed_start,
+                next_env_seed=env.next_seed,
                 rollback_patience=rollback_patience,
                 drop_streak=drop_streak,
                 kl_stop_rate=kl_stops / agent.iteration,
                 kl_batches_completed=agent.kl_batches_completed,
                 kl_batches_total=agent.kl_batches_total,
-                kl_batch_fraction=agent.kl_batches_completed / agent.kl_batches_total,
+                kl_batch_fraction=fraction,
                 iteration=agent.iteration,
                 rolled_back=rollback,
                 retained_fitness=best_score if rollback else score,
@@ -602,7 +655,7 @@ def train(
                 entropy_coef=entropy,
                 gamma=gamma,
                 gae_lambda=gae_lambda,
-                lr=agent.opt.param_groups[0]["lr"],
+                lr=lr,
                 target_kl=target_kl,
                 kl_stopped=agent.kl_stopped,
                 approx_kl=agent.approx_kl,
@@ -623,6 +676,7 @@ def train(
             )
             if rollback:
                 drop_streak = 0
+            lr = next_lr
             line = json.dumps(row, allow_nan=False)
             print(line, flush=True)
             with (out / "train.jsonl").open("a") as log:
@@ -651,9 +705,16 @@ if __name__ == "__main__":
         type=float,
         help="Count validations this far below the best score toward rollback",
     )
+    parser.add_argument("--seed", type=int, help="Torch training seed (default 42)")
+    parser.add_argument(
+        "--env-seed-start", type=int, help="First training environment seed (>=1000000)"
+    )
+    parser.add_argument("--lr-schedule", choices=("constant", "linear", "adaptive"))
     parser.add_argument("--target-kl", type=float, default=0.02)
     parser.add_argument(
-        "--lr", type=float, help="Adam learning rate (default 3e-4 or resumed value)"
+        "--lr",
+        type=float,
+        help="Adam learning rate (adaptive 1e-4, otherwise 3e-4, or resumed value)",
     )
     parser.add_argument(
         "--rollback-patience",

@@ -51,25 +51,78 @@ def load_pool(path, stage):
     return validate(SnapshotPool.load(path), stage)
 
 
-def generate(output, size=40, seed_start=1_100_000, stage="classical", target_era=1):
-    from bridge.classic_policy import VICClassicPolicy
+def checkpoint_policy(path):
+    """Load once, then give each game its own sampling stream."""
+    import torch
+
+    from .ppo import PPO, tensors
+    from .vec_env import stack
+
+    torch.set_num_threads(1)
+    agent = PPO()
+    agent.restore(path, weights_only=True)
+    agent.model.eval()
+
+    def for_seed(seed):
+        rng = torch.Generator().manual_seed(seed)
+
+        @torch.inference_mode()
+        def select(obs):
+            logits, _ = agent.forward(tensors(stack([obs]), agent.device))
+            return torch.multinomial(logits.softmax(-1), 1, generator=rng).item()
+
+        return select
+
+    return for_seed
+
+
+def generate(
+    output,
+    size=40,
+    seed_start=None,
+    stage="classical",
+    target_era=1,
+    policies=None,
+    checkpoint=None,
+):
+    from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim.env import Civ6EraEnv
     from sim.random_agent import VICRandomPolicy
 
+    if seed_start is None:
+        seed_start = 1_200_000 if target_era == 2 else 1_100_000
     if seed_start < TRAIN_SEED_MIN or size < 1:
         raise ValueError("Use positive size and training seeds >= 1000000")
     if target_era == 2 and stage != "medieval":
         raise ValueError("T56 requires medieval stage")
     if output.exists():
         raise FileExistsError(output)
+    sources = {
+        "classic": lambda seed: VICClassicPolicy().select_action,
+        "conquest": lambda seed: VICClassicConquestPolicy().select_action,
+        "random": lambda seed: VICRandomPolicy(seed).select_action,
+    }
+    if policies is None:
+        names = [] if checkpoint else ["classic", "random"]
+    else:
+        names = [name.strip() for name in policies.split(",")]
+        if set(names) - sources.keys() or len(names) != len(set(names)):
+            raise ValueError("Expected unique policies from classic,conquest,random")
+    if checkpoint:
+        names.append("checkpoint")
+        sources["checkpoint"] = checkpoint_policy(checkpoint)
+    if len(names) > size and (policies is not None or checkpoint):
+        raise ValueError("Pool too small to include every requested policy")
     env = Civ6EraEnv(
         {"stage": stage, "reward_mode": "sparse", "max_turns": HORIZONS[stage]}
     )
     pool = SnapshotPool()
     for seed in range(seed_start, seed_start + 10 * size):
-        policy = VICClassicPolicy() if len(pool) % 2 == 0 else VICRandomPolicy(seed)
-        kwargs = {} if stage == "classical" else {"target_era": target_era}
-        snap = play_to_era_relay(env, policy.select_action, seed, **kwargs)
+        # Rotate successful starts, retrying failures with a fresh seed.
+        source = names[len(pool) % len(names)]
+        snap = play_to_era_relay(
+            env, sources[source](seed), seed, target_era=target_era
+        )
         if snap is not None and not snap["decision"]["done"]:
             pool.add(snap)
         if len(pool) == size:
@@ -79,14 +132,26 @@ def generate(output, size=40, seed_start=1_100_000, stage="classical", target_er
     validate(pool, stage)
     output.parent.mkdir(parents=True, exist_ok=True)
     pool.save(output)
+    print("Policy rotation:", ",".join(names))
     print(f"Saved {size} snapshots, seeds {seed_start}..{seed}, to {output}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--policies",
+        help="Comma-separated classic,conquest,random (default classic,random without checkpoint)",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="Use VIC-Zero alone or append it to explicit --policies",
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--size", type=int, default=40)
-    parser.add_argument("--seed-start", type=int, default=1_100_000)
+    parser.add_argument(
+        "--seed-start", type=int, help="Default T31 1100000, T56 1200000"
+    )
     parser.add_argument(
         "--stage", choices=["classical", "medieval"], default="classical"
     )
