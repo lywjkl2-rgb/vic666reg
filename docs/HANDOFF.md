@@ -11,7 +11,7 @@
 | **0단계** | `H00` | Gemini | 저장소 뼈대, `README.md` 전체 로드맵, `AGENTS.md`, `ARCHITECTURE.md`, `CONTRACT_v0.1.md`, `PROMPTS_PHASE1.md` 구축 | 선행 (완료) | ✅ 통과 |
 | **1단계** | `S01` | Claude | 계약 v0.1 기반 고대 시대(`T1~T30`) MVP 시뮬레이터 + `data/*.json` + `VIC-Random` 속도 벤치마크 + L1 불변성 테스트 | **병렬 (지금 전달)** | ⬜ 대기 |
 | **1단계** | `A01` | 6.3 아스트라 | 계약 v0.1 호환 Mock 환경 기반 Action-Masked PPO(`VIC-Zero`) + 경량 Entity Encoder(RTX 3050 4GB) + MAP-Elites(`VIC-Diversity`) 골격 | **병렬 (지금 전달)** | ⬜ 대기 |
-| **1단계** | `H01` | Gemini | `vic666idle`(`t07-journal`) 자산 이식: L2 실기 보정기(`bridge/l2_calibrator.py`) + 인간 정석 비교군(`VIC-Classic`) 어댑터 | **병렬 (1단계 동시 진행)** | ⬜ 대기 |
+| **1단계** | `H01` | Gemini | `vic666idle`(`t07-journal`) 자산 이식: L2 실기 보정기(`bridge/l2_calibrator.py`) + 인간 정석 비교군(`VIC-Classic`) + 계약 감사기 & A/B 통계 검증기 | **병렬 (완료 · PR 검토 대기)** | ✅ 통과 |
 | **2단계-A** | `H02` → `S02` | Gemini → Claude | `S01` 시뮬레이터 출력과 `vic666idle` 실기 로그 L2 대조 → 오차/버그 리포트 발행 → Claude 규칙 보정 | 순차 (`S01+H01` 완료 후) | ⬜ 대기 |
 | **2단계-B** | `A02` | 6.3 아스트라 | 보정된 `S02` 실제 시뮬레이터에 `A01` 학습기 연결 → 로컬 RTX 3050 고대 시대 1차 학습 & 비교 | 순차 (`S02+A01` 완료 후) | ⬜ 대기 |
 
