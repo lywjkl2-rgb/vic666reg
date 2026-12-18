@@ -14,7 +14,8 @@
     ],
     "notes": "cost_standard is the Standard-speed production cost; cost_online = cost_standard * 0.5 (ONLINE speed). Settler/Builder cost increments per previously trained unit and flat district yields are MVP simplifications (⚠️ 확인 필요, L2 calibration target). unit_class indexes CONTRACT obs units one-hot: 0 Settler, 1 Builder, 2 Scout, 3 Melee, 4 Ranged, 5 Cavalry, 6 Other.",
     "notes_s03": "CONTRACT v0.2 §2.2 (stage='classical', player Rome only): LEGION replaces WARRIOR in slot 1 once IRON_WORKING is researched (Civ6 unique-unit replacement); BATH occupies slot 10 once ENGINEERING is researched (Rome's MONUMENT is free, so slot 10 was otherwise unused). Unique entries have no slot of their own and never change CITY_PRODUCE indices. BATH placement follows the Aqueduct rule (fresh water: river at the centre or an adjacent mountain/lake; lakes are not distinguished from coast in the generator, so only river/mountain count — ⚠️ 확인 필요). Upgrade gold = gold_ratio x new unit standard cost x speed (⚠️ 확인 필요, L2 calibration target).",
-    "notes_s04": "S04 / CONTRACT v0.2.1: upgrade gold follows the GS formula (cost_delta_multiplier * (new_cost_std - old_cost_std) + base_std) * speed (online: Slinger->Archer 30, Warrior->Legion 75). A unique unit that lacks its strategic resource falls back to the unit it replaces (LEGION -> WARRIOR while iron < 10). BATTERING_RAM adjacent to a walled city lets melee attacks hit the walls at full strength."
+    "notes_s04": "S04 / CONTRACT v0.2.1: upgrade gold follows the GS formula (cost_delta_multiplier * (new_cost_std - old_cost_std) + base_std) * speed (online: Slinger->Archer 30, Warrior->Legion 75). A unique unit that lacks its strategic resource falls back to the unit it replaces (LEGION -> WARRIOR while iron < 10). BATTERING_RAM adjacent to a walled city lets melee attacks hit the walls at full strength.",
+    "notes_s05": "S05 / CONTRACT v0.3 (stage='medieval' only): generic medieval units/buildings replace CITY_PRODUCE slots once their tech is researched (slot 1 MAN_AT_ARMS over LEGION/WARRIOR, 6 CROSSBOWMAN, 8 KNIGHT, 9 SIEGE_TOWER, 13 MEDIEVAL_WALLS for cities that already have ANCIENT_WALLS). A unit lacking its strategic stockpile falls back down the chain (MAN_AT_ARMS/LEGION -> WARRIOR, KNIGHT -> HEAVY_CHARIOT). Specs: public GS Civilopedia; maintenance values are ⚠️ 확인 필요. Sources: https://civilization.fandom.com/wiki/Man-at-Arms_(Civ6), https://civilization.fandom.com/wiki/Crossbowman_(Civ6), https://civilization.fandom.com/wiki/Knight_(Civ6), https://civilization.fandom.com/wiki/Siege_Tower_(Civ6), https://civilization.fandom.com/wiki/Medieval_Walls_(Civ6)"
   },
   "unit_classes": ["SETTLER", "BUILDER", "SCOUT", "MELEE", "RANGED", "CAVALRY", "OTHER"],
   "gold_buy_slots": {
@@ -42,7 +43,12 @@
   ],
   "unique_items": [
     {"key": "LEGION", "name_ko": "군단병", "kind": "unit", "civ": "ROME_TRAJAN", "stage": "classical", "replaces_slot": 1, "replaces": "WARRIOR", "unit_class": 3, "military": true, "cost_standard": 110, "cost_online": 55, "combat": 40, "ranged": 0, "range": 0, "moves": 2, "maintenance": 2, "charges": 1, "chop_with_charges": true, "strategic_cost": {"IRON": 10}, "fallback_without_strategic": "WARRIOR", "prereq_tech": "IRON_WORKING", "prereq_civic": null, "agoge": true},
-    {"key": "BATH", "name_ko": "목욕탕", "kind": "unique_district", "civ": "ROME_TRAJAN", "stage": "classical", "replaces_slot": 10, "replaces": "AQUEDUCT", "cost_standard": 27, "cost_online": 13.5, "housing": 2, "growth_bonus": 0.1, "requires_fresh_water_or_mountain": true, "counts_toward_district_limit": false, "prereq_tech": "ENGINEERING", "prereq_civic": null}
+    {"key": "BATH", "name_ko": "목욕탕", "kind": "unique_district", "civ": "ROME_TRAJAN", "stage": "classical", "replaces_slot": 10, "replaces": "AQUEDUCT", "cost_standard": 27, "cost_online": 13.5, "housing": 2, "growth_bonus": 0.1, "requires_fresh_water_or_mountain": true, "counts_toward_district_limit": false, "prereq_tech": "ENGINEERING", "prereq_civic": null},
+    {"key": "MAN_AT_ARMS", "name_ko": "중보병", "kind": "unit", "stage": "medieval", "generic": true, "replaces_slot": 1, "replaces": "WARRIOR", "upgrade_from": "LEGION", "unit_class": 3, "military": true, "cost_standard": 160, "cost_online": 80, "combat": 45, "ranged": 0, "range": 0, "moves": 2, "maintenance": 3, "strategic_cost": {"IRON": 10}, "fallback_without_strategic": "WARRIOR", "prereq_tech": "APPRENTICESHIP", "prereq_civic": null, "agoge": true},
+    {"key": "CROSSBOWMAN", "name_ko": "석궁병", "kind": "unit", "stage": "medieval", "generic": true, "replaces_slot": 6, "replaces": "ARCHER", "upgrade_from": "ARCHER", "unit_class": 4, "military": true, "cost_standard": 180, "cost_online": 90, "combat": 30, "ranged": 40, "range": 2, "moves": 2, "maintenance": 3, "prereq_tech": "MACHINERY", "prereq_civic": null, "agoge": true},
+    {"key": "KNIGHT", "name_ko": "기사", "kind": "unit", "stage": "medieval", "generic": true, "replaces_slot": 8, "replaces": "HEAVY_CHARIOT", "upgrade_from": "HEAVY_CHARIOT", "unit_class": 5, "military": true, "cost_standard": 220, "cost_online": 110, "combat": 50, "ranged": 0, "range": 0, "moves": 4, "maintenance": 4, "strategic_cost": {"IRON": 10}, "fallback_without_strategic": "HEAVY_CHARIOT", "prereq_tech": "STIRRUPS", "prereq_civic": null},
+    {"key": "SIEGE_TOWER", "name_ko": "공성탑", "kind": "unit", "stage": "medieval", "generic": true, "replaces_slot": 9, "replaces": "BATTERING_RAM", "unit_class": 6, "military": true, "support": true, "cost_standard": 100, "cost_online": 50, "combat": 0, "ranged": 0, "range": 0, "moves": 2, "maintenance": 2, "prereq_tech": "CONSTRUCTION", "prereq_civic": null, "siege_support": true},
+    {"key": "MEDIEVAL_WALLS", "name_ko": "중세 성벽", "kind": "building", "stage": "medieval", "generic": true, "replaces_slot": 13, "replaces": "ANCIENT_WALLS", "requires_building": "ANCIENT_WALLS", "medieval_walls": true, "wall_hp_add": 200, "cost_standard": 225, "cost_online": 112.5, "prereq_tech": "CASTLES", "prereq_civic": null}
   ],
   "upgrades": {
     "_contract": "CONTRACT v0.2 action 95 (stage='classical'): unit in own territory, target unlocked, gold (+ strategic) paid; ends the unit's turn",
@@ -52,6 +58,12 @@
     "paths": {
       "WARRIOR": {"to": "LEGION", "tech": "IRON_WORKING"},
       "SLINGER": {"to": "ARCHER", "tech": "ARCHERY"}
+    },
+    "medieval_paths": {
+      "_contract": "docs/CONTRACT_v0.3.md §2.1 (stage='medieval' only), online gold: Legion->Man-at-Arms 55 (+10 iron), Archer->Crossbowman 125, Heavy Chariot->Knight 160 (+10 iron)",
+      "LEGION": {"to": "MAN_AT_ARMS", "tech": "APPRENTICESHIP"},
+      "ARCHER": {"to": "CROSSBOWMAN", "tech": "MACHINERY"},
+      "HEAVY_CHARIOT": {"to": "KNIGHT", "tech": "STIRRUPS"}
     }
   }
 }

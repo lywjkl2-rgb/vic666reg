@@ -5,6 +5,7 @@ Usage::
     python -m sim.benchmark --episodes 100 --seed 0
     python -m sim.benchmark --episodes 100 --json bench.json
     python -m sim.benchmark --episodes 100 --stage classical   # CONTRACT v0.2, T1~T55
+    python -m sim.benchmark --episodes 100 --stage medieval    # CONTRACT v0.3, T1~T80
 
 Reports env-steps/sec (step() calls only), episodes/sec (including reset),
 reset latency, steps/episode, survival rate and invariant counters.
@@ -134,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--episodes", type=int, default=100)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--json", type=str, default=None, help="write full result JSON to this path")
-    ap.add_argument("--stage", choices=["ancient", "classical"], default="ancient")
+    ap.add_argument("--stage", choices=["ancient", "classical", "medieval"], default="ancient")
     args = ap.parse_args(argv)
     res = run_benchmark(args.episodes, args.seed, {"stage": args.stage})
     print(to_markdown(res))

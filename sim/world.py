@@ -77,6 +77,11 @@ P_DEFAULTS_V02: dict[str, Any] = {
     "firsts": [],
 }
 
+# CONTRACT v0.3 keys (stage="medieval" only; back-filled when restoring older medieval snapshots)
+P_DEFAULTS_V03: dict[str, Any] = {
+    "classical_era_score": 0,   # era score gained T31~T55, judged at the end of T55
+}
+
 
 class World:
     """Hidden full game state + mechanics."""
@@ -112,24 +117,47 @@ class World:
         self.WALLS = rules.item_by_key["ANCIENT_WALLS"]
         # ---- CONTRACT v0.2 (stage="classical") ----
         self.stage = rules.stage
-        self.classical = rules.stage == "classical"
+        # stage='medieval' runs every classical rule plus the CONTRACT v0.3 medieval layer
+        self.classical = rules.stage in ("classical", "medieval")
+        self.medieval = rules.stage == "medieval"
         self.LEGION = rules.item_by_key.get("LEGION", -1)
         self.BATH = rules.item_by_key.get("BATH", -1)
         self.it_chop_charges = [bool(it.get("chop_with_charges", False)) for it in items]
         self.it_strategic = [dict(it.get("strategic_cost", {})) for it in items]
-        # CITY_PRODUCE slot -> (unique item replacing it for Rome, unlocking tech)
-        self.slot_replacements: dict[int, tuple[int, int]] = {
-            int(it["replaces_slot"]): (i, rules.tech_by_key[it["prereq_tech"]])
-            for i, it in enumerate(items) if it.get("replaces_slot") is not None
-        }
+        # CITY_PRODUCE slot -> replacement chain for the player, highest tier first:
+        # [(item, unlocking tech, required building or None), ...]
+        # (classical: Rome's LEGION/BATH; medieval adds MAN_AT_ARMS, CROSSBOWMAN, KNIGHT, SIEGE_TOWER, MEDIEVAL_WALLS)
+        self.slot_chain: dict[int, list[tuple[int, int, str | None]]] = {}
+        for i, it in enumerate(items):
+            if it.get("replaces_slot") is not None:
+                self.slot_chain.setdefault(int(it["replaces_slot"]), []).insert(
+                    0, (i, rules.tech_by_key[it["prereq_tech"]], it.get("requires_building")))
+        paths = dict(rules.upgrades.get("paths", {}))
+        if rules.stage == "medieval":
+            paths.update({k: v for k, v in rules.upgrades.get("medieval_paths", {}).items() if not k.startswith("_")})
         self.upgrade_paths: dict[int, tuple[int, int]] = {
             rules.item_by_key[k]: (rules.item_by_key[v["to"]], rules.tech_by_key[v["tech"]])
-            for k, v in rules.upgrades.get("paths", {}).items()
+            for k, v in paths.items()
         }
         stage_cfg = c.get("stages", {}).get(self.stage, {})
         self.ancient_end_turn = int(stage_cfg.get("ancient_end_turn", 10 ** 9))
         self.oligarchy = rules.governments.get("OLIGARCHY", {})
         self.res_by_key = {res["key"]: res["id"] for res in rules.resources}
+        # ---- CONTRACT v0.3 (S05, stage='medieval') ----
+        self.classical_end_turn = int(stage_cfg.get("classical_end_turn", 10 ** 9))
+        self.TOWER = rules.item_by_key.get("SIEGE_TOWER", -1)
+        self.MAN_AT_ARMS = rules.item_by_key.get("MAN_AT_ARMS", -1)
+        self.CROSSBOWMAN = rules.item_by_key.get("CROSSBOWMAN", -1)
+        self.KNIGHT = rules.item_by_key.get("KNIGHT", -1)
+        # SELECT_TECH slot -> tier-2 tech index (selected once the slot's tier-1 tech is done)
+        self.tier2_by_slot: dict[int, int] = {
+            int(t["slot"]): i for i, t in enumerate(rules.techs) if int(t.get("tier", 1)) == 2}
+        self.mine_bonus_tech = next((i for i, t in enumerate(rules.techs)
+                                     if t.get("effect", {}).get("mine_production")), -1)
+        ab_m = c["ai_behaviour"].get("medieval", {}) if self.medieval else {}
+        self.ai_med = ab_m
+        self.ai_med_slots: dict[int, int] = {int(k): rules.item_by_key[v]
+                                             for k, v in ab_m.get("slot_items", {}).items()}
         # ---- CONTRACT v0.2.1 (S04) ----
         self.RAM = rules.item_by_key.get("BATTERING_RAM", -1)
         self.wall_dmg = dict(c["city"].get("wall_damage", {})) if self.classical else {}
@@ -267,6 +295,9 @@ class World:
         }
         for k, v in P_DEFAULTS_V02.items():
             self.p[k] = list(v) if isinstance(v, list) else v
+        if self.medieval:
+            for k, v in P_DEFAULTS_V03.items():
+                self.p[k] = v
         self._recompute_tile_yields()
 
         # ---- spawn starting units ----
@@ -602,6 +633,8 @@ class World:
         s += float(d["per_district"]) * sum(1 for b in city["bld"] if b in ("HOLY_SITE", "CAMPUS"))
         if city["walls"]:
             s += float(d["ancient_walls"])
+            if self.medieval and "MEDIEVAL_WALLS" in city["bld"]:
+                s += float(d["medieval_walls"])
         if 1 <= owner < self.n_major:
             s += float(self.diff["ai_combat_bonus"])
         return s
@@ -840,6 +873,14 @@ class World:
                 city["hp"] += city["walls_hp"]
             city["bld"].append("ANCIENT_WALLS")
 
+    def _add_medieval_walls(self, city: dict[str, Any], add: int) -> None:
+        """CONTRACT v0.3: MEDIEVAL_WALLS on top of ANCIENT_WALLS -- wall pool max 300, +add current wall HP."""
+        if "MEDIEVAL_WALLS" in city["bld"]:
+            return
+        city["bld"].append("MEDIEVAL_WALLS")
+        city["walls_hp"] = int(self.C["city"]["medieval_walls_hp"])
+        city["wall_hp"] = min(city["walls_hp"], int(city.get("wall_hp", 0)) + int(add))
+
     def city_max_hp(self, city: dict[str, Any]) -> int:
         """Max city (garrison) HP; in stage='classical' the walls are a separate pool (``wall_hp``)."""
         if self.classical:
@@ -852,12 +893,36 @@ class World:
 
     def ram_adjacent(self, owner: int, city: dict[str, Any]) -> bool:
         """A BATTERING_RAM of ``owner`` stands within ``ram_radius`` (1) of the city tile."""
-        if self.RAM < 0:
+        return self._support_adjacent(owner, city, self.RAM)
+
+    def tower_adjacent(self, owner: int, city: dict[str, Any]) -> bool:
+        """A SIEGE_TOWER of ``owner`` stands within ``ram_radius`` (1) of the city tile (stage='medieval')."""
+        return self._support_adjacent(owner, city, self.TOWER)
+
+    def _support_adjacent(self, owner: int, city: dict[str, Any], ut: int) -> bool:
+        if ut < 0:
             return False
         rad = int(self.wall_dmg.get("ram_radius", 1))
         r, c = city["r"], city["c"]
-        return any(u["owner"] == owner and u["type"] == self.RAM and hex_dist(u["r"] - r, u["c"] - c) <= rad
+        return any(u["owner"] == owner and u["type"] == ut and hex_dist(u["r"] - r, u["c"] - c) <= rad
                    for u in self.units.values())
+
+    def wall_level(self, city: dict[str, Any]) -> int:
+        """0 no walls, 1 ancient walls, 2 medieval walls."""
+        if not city["walls"]:
+            return 0
+        return 2 if "MEDIEVAL_WALLS" in city["bld"] else 1
+
+    def siege_breach(self, owner: int, city: dict[str, Any]) -> bool:
+        """Melee attacks of ``owner`` hit the walls at full strength (CONTRACT v0.2.1 / v0.3 §2.1).
+
+        Ancient walls: an adjacent battering ram or siege tower. Medieval walls: only a siege tower.
+        """
+        wd = self.wall_dmg
+        lvl = self.wall_level(city)
+        if lvl <= int(wd.get("rams_work_on_wall_level", 1)) and self.ram_adjacent(owner, city):
+            return True
+        return lvl <= int(wd.get("siege_tower_works_on_wall_level", 2)) and self.tower_adjacent(owner, city)
 
     def _damage_city(self, city: dict[str, Any], dmg: float, attacker: int, ranged: bool) -> None:
         """Apply ``dmg`` (base combat damage) to a city.
@@ -870,7 +935,7 @@ class World:
             wd = self.wall_dmg
             if ranged:
                 mult = float(wd["ranged"])
-            elif self.ram_adjacent(attacker, city):
+            elif self.siege_breach(attacker, city):
                 mult = float(wd["melee_with_ram"])
             else:
                 mult = float(wd["melee"])
@@ -978,6 +1043,11 @@ class World:
         rows, cols = rows[sel], cols[sel]
         f = self.y_food[rows, cols]
         p = self.y_prod[rows, cols]
+        if self.medieval and city["owner"] == PLAYER and self.mine_bonus_tech >= 0 \
+                and self.p["tech_done"][self.mine_bonus_tech]:
+            # APPRENTICESHIP: +1 production on every mine (CONTRACT v0.3 §2.2)
+            p = p + float(self.r.techs[self.mine_bonus_tech]["effect"]["mine_production"]) * (
+                self.improvement[rows, cols] == IMP_MINE)
         g = self.y_gold[rows, cols]
         s = self.y_sci[rows, cols]
         w = y["tile_score_weights"]
@@ -1075,14 +1145,24 @@ class World:
         return self._pyield_cache
 
     # ---------------------------------------------------------- production
-    def slot_item(self, owner: int, slot: int) -> int:
-        """Item index produced by CITY_PRODUCE ``slot`` (Rome's unique replacements in stage='classical')."""
+    def slot_item(self, owner: int, slot: int, city: dict[str, Any] | None = None) -> int:
+        """Item index produced by CITY_PRODUCE ``slot``.
+
+        stage='classical': Rome's unique replacements (LEGION, BATH). stage='medieval' adds the generic medieval
+        tier (CONTRACT v0.3 §2.1). The highest unlocked tier wins; a unit without its strategic stockpile
+        (iron < 10) falls back down the chain (CONTRACT v0.2.1). MEDIEVAL_WALLS need ``city`` with ANCIENT_WALLS.
+        """
         if self.classical and owner == PLAYER:
-            rep = self.slot_replacements.get(slot)
-            # CONTRACT v0.2.1: without the strategic stockpile (LEGION: iron < 10) the slot falls back
-            # to the unit it replaces (WARRIOR)
-            if rep is not None and self.p["tech_done"][rep[1]] and self.has_strategic(PLAYER, rep[0]):
-                return rep[0]
+            for item, tech, bld in self.slot_chain.get(slot, ()):
+                if self.p["tech_done"][tech] and self.has_strategic(PLAYER, item) \
+                        and (bld is None or (city is not None and bld in city["bld"])):
+                    return item
+        elif self.medieval and 1 <= owner < self.n_major and self.turn >= int(self.ai_med["unit_tier_turn"]):
+            item = self.ai_med_slots.get(slot)
+            if item is not None:
+                bld = self.r.items[item].get("requires_building")
+                if bld is None or (city is not None and bld in city["bld"]):
+                    return item
         return slot
 
     def has_strategic(self, owner: int, item: int) -> bool:
@@ -1098,8 +1178,8 @@ class World:
         for k, v in self.it_strategic[item].items():
             self.p[st[k]] -= float(v)
 
-    def item_cost_for(self, owner: int, slot: int) -> float:
-        idx = self.slot_item(owner, slot)
+    def item_cost_for(self, owner: int, slot: int, city: dict[str, Any] | None = None) -> float:
+        idx = self.slot_item(owner, slot, city)
         it = self.r.items[idx]
         before = 0
         if it["key"] == "SETTLER":
@@ -1108,10 +1188,10 @@ class World:
             before = self.players[owner]["builders_trained"]
         return self.r.item_cost(idx, before)
 
-    def prod_multiplier(self, owner: int, slot: int) -> float:
+    def prod_multiplier(self, owner: int, slot: int, city: dict[str, Any] | None = None) -> float:
         if owner != PLAYER:
             return 1.0
-        it = self.r.items[self.slot_item(owner, slot)]
+        it = self.r.items[self.slot_item(owner, slot, city)]
         m = 1.0
         for i, on in enumerate(self.p["policies"]):
             if not on:
@@ -1149,7 +1229,7 @@ class World:
 
     def can_produce(self, city: dict[str, Any], slot: int) -> bool:
         """Game-rule availability of production slot ``slot`` in a player city."""
-        idx = self.slot_item(PLAYER, slot)
+        idx = self.slot_item(PLAYER, slot, city)
         it = self.r.items[idx]
         pt, pc = it.get("prereq_tech"), it.get("prereq_civic")
         if pt is not None and not self.p["tech_done"][self.r.tech_by_key[pt]]:
@@ -1187,10 +1267,10 @@ class World:
 
     def _complete_item(self, city: dict[str, Any], slot: int) -> bool:
         owner = city["owner"]
-        idx = self.slot_item(owner, slot)
+        idx = self.slot_item(owner, slot, city)
         it = self.r.items[idx]
         kind = it["kind"]
-        cost = self.item_cost_for(owner, slot)
+        cost = self.item_cost_for(owner, slot, city)
         if kind == "unit":
             if self.spawn_unit(owner, idx, city["r"], city["c"], near=True) < 0:
                 return False
@@ -1211,7 +1291,11 @@ class World:
                 self.p["trade_routes"] += 1
                 self._event("trade_route")
         elif kind == "building":
-            if it.get("walls"):
+            if it.get("medieval_walls"):
+                self._add_medieval_walls(city, int(it["wall_hp_add"]))
+                if owner == PLAYER:
+                    self._event("build_medieval_walls")
+            elif it.get("walls"):
                 self._add_walls(city)
                 if self.classical and owner == PLAYER:
                     self._event("build_ancient_walls")
@@ -1238,8 +1322,8 @@ class World:
             self.yields_dirty = True
         return True
 
-    def buy_cost(self, owner: int, slot: int) -> float:
-        return self.item_cost_for(owner, slot) * float(self.C["purchase"]["unit_gold_per_production"])
+    def buy_cost(self, owner: int, slot: int, city: dict[str, Any] | None = None) -> float:
+        return self.item_cost_for(owner, slot, city) * float(self.C["purchase"]["unit_gold_per_production"])
 
     def tile_purchase(self, city: dict[str, Any]) -> tuple[int, int, float] | None:
         """Best purchasable tile (highest yield) adjacent to the city's borders."""
@@ -1329,6 +1413,13 @@ class World:
                 city["pop"] -= 1
 
     # ============================================================ research
+    def tech_for_slot(self, slot: int) -> int:
+        """Tech index behind SELECT_TECH ``slot``: the tier-2 tech once the tier-1 tech is done (stage='medieval')."""
+        t2 = self.tier2_by_slot.get(slot)
+        if t2 is not None and self.p["tech_done"][slot]:
+            return t2
+        return slot
+
     def tech_available(self, i: int) -> bool:
         if self.p["tech_done"][i]:
             return False
@@ -1384,12 +1475,18 @@ class World:
         self.p["firsts"].append(flag)
         self._classical_moment(key)
 
+    def _count_archers_event(self) -> None:
+        if self.medieval:
+            n = sum(1 for u in self.units.values() if u["owner"] == PLAYER and u["type"] == self.ARCHER)
+            self._event("own_archers", n)
+
     def _unit_firsts(self, item: int) -> None:
         if item == self.LEGION:
             self.p["legions_trained"] += 1
             self._first_moment("unique_unit_LEGION", "unique_unit_first")
         elif item == self.ARCHER:
             self._first_moment("first_archer", "first_archer")
+            self._count_archers_event()
 
     def _complete_tech(self, i: int) -> None:
         self.p["tech_done"][i] = True
@@ -1568,6 +1665,8 @@ class World:
                 self._event("build_pasture")
             if imp == IMP_FARM and res >= 0:
                 self._event("farm_resource")
+            if self.medieval and imp == IMP_MINE:
+                self._event("build_mine")
             if imp == IMP_MINE and res >= 0:
                 self._event("mine_resource")
                 if self.r.resources[res]["key"] == "IRON":
@@ -1874,6 +1973,8 @@ class World:
             city["struck"] = False
         if self.classical and ended == self.ancient_end_turn:
             self._enter_classical_era()
+        if self.medieval and ended == self.classical_end_turn:
+            self._enter_medieval_era()
         self.yields_dirty = True
         self.refresh_vision()
         return self.l2_summary(ended)
@@ -1904,13 +2005,29 @@ class World:
         self.p["age"] = age
         self.yields_dirty = True
 
+    def _enter_medieval_era(self) -> None:
+        """T55 -> T56 (CONTRACT v0.3 §4): judge the era score gained in the Classical era, start the Medieval era."""
+        tr = self.C["era"]["medieval_transition"]
+        delta = int(self.p["era_score"])
+        if delta >= int(tr["golden_delta"]):
+            age = 1
+        elif delta < int(tr["dark_delta"]):
+            age = -1
+        else:
+            age = 0
+        self.p["classical_era_score"] = delta
+        self.p["era_score"] = 0
+        self.p["era"] = 2
+        self.p["age"] = age
+        self.yields_dirty = True
+
     def _city_turn(self, city: dict[str, Any], y: dict[str, float]) -> None:
         self._grow(city, y["food"], y["upkeep"])
         slot = city["prod"]
         if slot >= 0:
-            city["prog"][slot] += y["prod"] * self.prod_multiplier(city["owner"], slot) + city["overflow"]
+            city["prog"][slot] += y["prod"] * self.prod_multiplier(city["owner"], slot, city) + city["overflow"]
             city["overflow"] = 0.0
-            cost = self.item_cost_for(city["owner"], slot)
+            cost = self.item_cost_for(city["owner"], slot, city)
             if city["prog"][slot] >= cost:
                 if self._complete_item(city, slot):  # False -> stall (no spawn tile / no trade destination)
                     city["overflow"] = city["prog"][slot] - cost
@@ -2071,6 +2188,24 @@ class World:
         self.yields_dirty = True
 
     # ------------------------------------------------------------------ AI
+    def _ai_medieval_upgrades(self, pid: int) -> None:
+        """Deity AI medieval tier-up (CONTRACT v0.3 §4, abstracted): upgrade a few old units per turn for free."""
+        ups = {self.r.item_by_key[k]: self.r.item_by_key[v] for k, v in self.ai_med["unit_upgrades"].items()}
+        left = int(self.ai_med["units_upgraded_per_turn"])
+        pl = self.players[pid]
+        for uid in self.owner_units(pid):
+            if left <= 0:
+                break
+            u = self.units[uid]
+            new = ups.get(u["type"])
+            if new is None:
+                continue
+            u["type"] = new
+            u["charges"] = int(self.r.items[new].get("charges", 0))
+            if self.it_class[new] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY):
+                pl["best_melee"] = max(int(pl.get("best_melee", 0)), self.it_combat[new])
+            left -= 1
+
     def _ai_turn(self) -> None:
         ab = self.C["ai_behaviour"]
         threat = self._threat_map()
@@ -2089,12 +2224,20 @@ class World:
             if self.classical and not is_cs and self.turn >= int(ac["unit_tier_turn"]):
                 melee = self.r.item_by_key[ac["melee_unit"]]
                 ranged = self.r.item_by_key[ac["ranged_unit"]]
+            am = self.ai_med
+            med_tier = self.medieval and not is_cs and self.turn >= int(am["unit_tier_turn"])
+            if med_tier:  # slots 1/6 resolve to MAN_AT_ARMS / CROSSBOWMAN for AI majors (slot_item)
+                melee, ranged = int(am["melee_slot"]), int(am["ranged_slot"])
+                self._ai_medieval_upgrades(pid)
             for cid in cities:
                 city = self.cities[cid]
                 y = self.city_yields(city)
                 if city["prod"] < 0 and self.classical and not is_cs and city["capital"] and not city["walls"] \
                         and self.turn >= int(ac["capital_walls_turn"]):
                     city["prod"] = self.WALLS
+                if city["prod"] < 0 and med_tier and city["capital"] and city["walls"] \
+                        and "MEDIEVAL_WALLS" not in city["bld"] and self.turn >= int(am["capital_walls_turn"]):
+                    city["prod"] = self.WALLS  # resolves to MEDIEVAL_WALLS (city has ANCIENT_WALLS)
                 if city["prod"] < 0:
                     if is_cs:
                         if n_mil < int(ab["city_state_max_warriors"]):

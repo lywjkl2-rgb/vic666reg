@@ -110,7 +110,7 @@ def test_stage_config_and_tables() -> None:
     assert (a.max_turns, c.max_turns) == (30, 55)
     assert Civ6EraEnv({"stage": "classical", "max_turns": 40}).max_turns == 40
     with pytest.raises(ValueError):
-        Civ6EraEnv({"stage": "medieval"})
+        Civ6EraEnv({"stage": "renaissance"})  # "medieval" exists since S05 / CONTRACT v0.3
     Civ6EraEnv({"stage": "classical", "reward_mode": "stage3_conquest_anneal"})
     ra, rc = load_rules(stage="ancient"), load_rules(stage="classical")
     # ancient keeps the v0.1.1 tables; classical applies CONTRACT v0.2 §2.2
