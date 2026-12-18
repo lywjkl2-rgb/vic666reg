@@ -17,6 +17,7 @@ states only -- no game files, saves or real play logs are involved.
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
@@ -115,6 +116,42 @@ def play_to_siege_contact(env: Any, policy: Policy, seed: int, *, min_units: int
             snap["relay_mode"] = RELAY_MODE_SIEGE_CONTACT
             return snap
         obs, *_ = env.step(int(policy(obs)))
+
+
+LADDER_THRESHOLDS: tuple[int | None, ...] = (None, 100, 50, 25)  # CONTRACT v0.3.3 §5.4, loosest first
+
+
+def play_to_siege_ladder(env: Any, policy: Policy, seed: int, *,
+                         thresholds: Iterable[int | None] = LADDER_THRESHOLDS, min_units: int = 2,
+                         max_dist: int = 3, max_turn: int | None = None) -> dict[int | None, dict[str, Any]]:
+    """S14 (CONTRACT v0.3.3 §5.4): one pass from T1 -> ``{max_known_hp: siege_contact snapshot}``.
+
+    Plays ``seed`` once and, for every threshold ``t`` in ``thresholds`` (``None`` = plain contact), takes the
+    snapshot at the first decision point where ``siege_contact(world, min_units, max_dist, t)`` holds. Each
+    snapshot is byte-identical to ``play_to_siege_contact(env, policy, seed, max_known_hp=t, ...)`` for a
+    deterministic ``policy`` (same trajectory, same first decision point). Thresholds never reached before the
+    episode ends (or passes ``max_turn``) are left out of the dict. A tighter HP bound implies the looser
+    ones, so the turns are ordered: ``turn(None) <= turn(100) <= turn(50) <= turn(25)``.
+    Public information only (see :func:`siege_contact`).
+    """
+    pending = list(dict.fromkeys(thresholds))
+    out: dict[int | None, dict[str, Any]] = {}
+    obs, _ = env.reset(seed=seed)
+    w = env.world
+    while pending:
+        if env.done or (max_turn is not None and w.turn > max_turn):
+            break
+        hit = [t for t in pending if siege_contact(w, min_units, max_dist, t) is not None]
+        if hit:
+            snap = env.export_snapshot()
+            snap["relay_mode"] = RELAY_MODE_SIEGE_CONTACT
+            for i, t in enumerate(hit):
+                out[t] = snap if i == 0 else copy.deepcopy(snap)
+                pending.remove(t)
+            if not pending:
+                break
+        obs, *_ = env.step(int(policy(obs)))
+    return out
 
 
 def play_to_era_relay(env: Any, policy: Policy, seed: int, target_era: int = 1) -> Optional[dict[str, Any]]:

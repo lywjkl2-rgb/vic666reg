@@ -2683,10 +2683,10 @@ class World:
                     continue
                 if ut == self.BUILDER:
                     r, c = u["r"], u["c"]
-                    if self.tile_owner[r, c] == pid and self.improvement[r, c] == IMP_NONE and self.city_at[r, c] < 0 \
-                            and self.feature[r, c] == F_NONE and self.terrain[r, c] in (T_GRASS, T_PLAINS) \
-                            and self.rng.random() < 0.5:
-                        self.improvement[r, c] = IMP_MINE if self.hills[r, c] else IMP_FARM
+                    if self.tile_owner.item(r, c) == pid and self.improvement.item(r, c) == IMP_NONE \
+                            and self.city_at.item(r, c) < 0 and self.feature.item(r, c) == F_NONE \
+                            and self.terrain.item(r, c) in (T_GRASS, T_PLAINS) and self.rng.random() < 0.5:
+                        self.improvement[r, c] = IMP_MINE if self.hills.item(r, c) else IMP_FARM
                         self._tile_changed(r, c)
                         u["charges"] -= 1
                         if u["charges"] <= 0:
@@ -2701,9 +2701,11 @@ class World:
                     if hex_dist(u["r"] - cap_pos[0], u["c"] - cap_pos[1]) > 1:
                         self._step_toward(u, cap_pos[0], cap_pos[1], allow_attack=False)
                     continue
-                if threat[u["r"], u["c"]] and self._adjacent_attack(u):
+                # S14: ndarray.item() scalar reads (plain bool / int, same truth value and dict key as the
+                # numpy scalars: hash(np.int64(k)) == hash(k))
+                if threat.item(u["r"], u["c"]) and self._adjacent_attack(u):
                     continue
-                ca = self.city_at[u["r"], u["c"]]
+                ca = self.city_at.item(u["r"], u["c"])
                 if ca >= 0 and ca in garrisoned and not garrisoned[ca]:
                     garrisoned[ca] = True
                     u["fort"] = True
