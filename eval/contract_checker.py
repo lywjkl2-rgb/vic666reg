@@ -84,6 +84,7 @@ def validate_observation(
     obs: Mapping[str, np.ndarray],
     *,
     expect_non_empty_mask: bool = True,
+    contract_version: str = "0.1",
 ) -> list[str]:
     """Return a list of violation messages (empty list means 100% compliant)."""
     errors: list[str] = []
@@ -124,18 +125,28 @@ def validate_observation(
     mask = obs["action_mask"]
     if expect_non_empty_mask and not bool(mask.any()):
         errors.append("action_mask has zero legal actions on a non-terminal state")
-    if bool(mask[92:96].any()):
+    if contract_version.startswith("0.1") and bool(mask[92:96].any()):
         errors.append("Reserved action slots 92..95 must be False in CONTRACT v0.1")
 
     return errors
+
+
+V02_EXTRA_EPISODE_METRIC_KEYS: frozenset[str] = frozenset(
+    {
+        "captured_ai_capitals",
+        "wars_declared_by_player",
+        "legions_trained",
+    }
+)
 
 
 def validate_info(
     info: Mapping[str, Any],
     *,
     episode_done: bool = False,
+    contract_version: str = "0.1",
 ) -> list[str]:
-    """Validate step/reset `info` dictionary against CONTRACT v0.1."""
+    """Validate step/reset `info` dictionary against CONTRACT v0.1 / v0.2."""
     errors: list[str] = []
     try:
         validate_no_forbidden_keys(info, path="info")
@@ -160,7 +171,10 @@ def validate_info(
         if not isinstance(metrics, Mapping):
             errors.append("Episode ended but info['episode_metrics'] is missing")
         else:
-            missing_m = sorted(REQUIRED_EPISODE_METRIC_KEYS - set(metrics))
+            req_keys = set(REQUIRED_EPISODE_METRIC_KEYS)
+            if contract_version.startswith("0.2"):
+                req_keys |= V02_EXTRA_EPISODE_METRIC_KEYS
+            missing_m = sorted(req_keys - set(metrics))
             if missing_m:
                 errors.append(f"episode_metrics missing keys: {missing_m}")
 
@@ -184,16 +198,21 @@ def verify_env_contract(
     target_name: str = "Civ6EraEnv",
     seed: int = 42,
     max_steps: int = 500,
+    contract_version: str = "0.1",
 ) -> ContractAuditReport:
-    """Run full L1 CONTRACT v0.1 compliance checks against an environment factory."""
+    """Run full L1 CONTRACT v0.1/v0.2 compliance checks against an environment factory."""
     report = ContractAuditReport(target_name=target_name)
     rng = np.random.default_rng(seed)
 
     env1 = env_factory()
     obs, info = env1.reset(seed=seed)
 
-    obs_errors: list[str] = validate_observation(obs, expect_non_empty_mask=True)
-    info_errors: list[str] = validate_info(info, episode_done=False)
+    obs_errors: list[str] = validate_observation(
+        obs, expect_non_empty_mask=True, contract_version=contract_version
+    )
+    info_errors: list[str] = validate_info(
+        info, episode_done=False, contract_version=contract_version
+    )
     actions_taken: list[int] = []
     snapshot_before_mid: dict[str, Any] | None = None
     hash_before_mid: str | None = None
@@ -251,9 +270,13 @@ def verify_env_contract(
 
         done = bool(terminated or truncated)
         obs_errors.extend(
-            validate_observation(obs, expect_non_empty_mask=not done)
+            validate_observation(
+                obs, expect_non_empty_mask=not done, contract_version=contract_version
+            )
         )
-        info_errors.extend(validate_info(info, episode_done=done))
+        info_errors.extend(
+            validate_info(info, episode_done=done, contract_version=contract_version)
+        )
         if len(obs_errors) > 5 or len(info_errors) > 5:
             break
 
