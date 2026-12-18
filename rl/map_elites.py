@@ -7,7 +7,11 @@ from pathlib import Path
 
 def rank(elite):
     """Primary fitness is the only contribution to QD."""
-    return elite["fitness"], elite["tie_break"], elite["order"]
+    return (
+        elite["fitness"],
+        elite.get("tie_score", elite.get("tie_break", 0.0)),
+        elite["order"],
+    )
 
 
 class Archive:
@@ -31,7 +35,18 @@ class Archive:
             min(self.bins - 1, int(descriptor[i] * self.bins)) for i in self.axes
         )
 
-    def insert(self, descriptor, fitness, checkpoint, tie_break=0.0, order=None):
+    def insert(
+        self,
+        descriptor,
+        fitness,
+        checkpoint,
+        tie_break=0.0,
+        order=None,
+        *,
+        tie_score=None,
+    ):
+        if tie_score is not None:
+            tie_break = tie_score
         if not math.isfinite(fitness) or not math.isfinite(tie_break):
             raise ValueError("invalid elite")
         cell = self.cell_for(descriptor)
@@ -39,6 +54,7 @@ class Archive:
             order = self.sequence + 1
         self.sequence = max(order, self.sequence)
         candidate = {
+            "tie_score": float(tie_break),
             "tie_break": float(tie_break),
             "order": order,
             "descriptor": list(map(float, descriptor)),
@@ -108,6 +124,7 @@ class Archive:
             cell = self.cell_for(bd)
             new_cell = cell not in self.cells
             accepted = self.insert(bd, score, child, *tie)
+
             events.append(
                 {
                     "parent": parent["checkpoint"],
@@ -115,6 +132,7 @@ class Archive:
                     "cell": cell,
                     "new_cell": new_cell,
                     "accepted": accepted,
+                    "tie_score": float(tie[0]) if tie else 0.0,
                     "bd": list(map(float, bd)),
                 }
             )

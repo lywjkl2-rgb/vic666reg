@@ -14,6 +14,7 @@ from .map_elites import Archive
 from .mock_env import MockEnv
 from .relay import DIFFICULTIES, HORIZONS, TRAIN_SEED_MIN, env_config, pool_digest
 from .rewards import terminal, validate_draw_penalty
+from .sil import MAX_CAPACITY, SILBuffer, sil_loss
 from .vec_env import EvaluationPool, SubprocVecEnv, stack
 from .watch import progress_line
 
@@ -185,6 +186,7 @@ class PPO:
         gamma=0.99,
         gae_lambda=0.95,
         draw_penalty=-0.25,
+        sil=None,
     ):
         import torch
         from torch.distributions import Categorical
@@ -200,6 +202,7 @@ class PPO:
             logits, value = self.forward(tensors(obs, self.device))
             dist = Categorical(logits=logits)
             action = dist.sample()
+            previous_obs = obs
             obs, raw, term, trunc, infos = env.step(action.cpu().numpy())
             rewards = (
                 raw
@@ -220,6 +223,8 @@ class PPO:
                         :, 0
                     ].cpu()
             done = term | trunc
+            if sil is not None:
+                sil.observe(previous_obs, action.cpu().numpy(), rewards, done, gamma)
             finished.extend(i["episode_metrics"] for i, d in zip(infos, done) if d)
             scores.extend(float(r) for r, d in zip(rewards, done) if d)
             rows.append(
@@ -264,6 +269,42 @@ class PPO:
             scores,
         )
 
+    def optimize(self, loss):
+        import torch
+
+        self.opt.zero_grad(set_to_none=True)
+        self.scaler.scale(loss).backward()
+        self.scaler.unscale_(self.opt)
+        torch.nn.utils.clip_grad_norm_(
+            self.model.parameters(),
+            0.5,
+            error_if_nonfinite=not self.scaler.is_enabled(),
+        )
+        self.scaler.step(self.opt)
+        self.scaler.update()
+
+    def imitate(self, buffer, coef, updates):
+        import torch
+
+        if not buffer or not coef:
+            return 0.0
+        total = 0.0
+        for _ in range(updates):
+            obs, actions, returns = buffer.sample()
+            logits, values = self.forward(tensors(obs, self.device))
+            loss = sil_loss(
+                logits,
+                values[:, 0],
+                torch.tensor(actions, device=self.device),
+                torch.tensor(returns, dtype=torch.float32, device=self.device),
+            )
+            if not torch.isfinite(loss):
+                raise FloatingPointError("Non-finite SIL loss")
+            if loss.item() > 0:
+                self.optimize(coef * loss)
+                total += loss.item()
+        return total / updates
+
     def update(self, batch, targets, entropy=0.01, epochs=3, target_kl=None):
         import torch
         from torch.distributions import Categorical
@@ -292,16 +333,7 @@ class PPO:
                 if target_kl is not None and self.approx_kl > target_kl:
                     self.kl_stopped = True
                     break
-                self.opt.zero_grad(set_to_none=True)
-                self.scaler.scale(loss).backward()
-                self.scaler.unscale_(self.opt)
-                torch.nn.utils.clip_grad_norm_(
-                    self.model.parameters(),
-                    0.5,
-                    error_if_nonfinite=not self.scaler.is_enabled(),
-                )
-                self.scaler.step(self.opt)
-                self.scaler.update()
+                self.optimize(loss)
                 # Count processed batches, excluding the one rejected by KL.
                 self.kl_batches_completed += 1
             if self.kl_stopped:
@@ -417,6 +449,9 @@ class PPO:
         }
         if classical:
             self.eval_metrics.update(diagnostics(metrics, progress))
+        self.eval_metrics["eval_tie"] = self.eval_metrics.get(
+            "aux_score", self.eval_metrics["survival_rate"]
+        )
         scores = [
             terminal(m, "sparse" if classical else "stage1_neutral_end")
             for m in metrics
@@ -494,10 +529,22 @@ def train(
     difficulty="deity",
     compact_log=False,
     draw_penalty=-0.25,
+    sil_coef=0.0,
+    sil_capacity=MAX_CAPACITY,
+    sil_updates=2,
 ):
     import torch
 
     validate_draw_penalty(draw_penalty)
+    if (
+        not np.isfinite(sil_coef)
+        or sil_coef < 0
+        or not 1 <= sil_capacity <= MAX_CAPACITY
+        or sil_updates < 1
+    ):
+        raise ValueError(
+            "Expected finite nonnegative sil_coef, sil_capacity 1..8192 and positive sil_updates"
+        )
     if not 0 <= relay_ratio <= 1:
         raise ValueError("relay_ratio must be in [0,1]")
     if min(eval_jobs, eval_interval) < 1:
@@ -627,6 +674,10 @@ def train(
         EvaluationPool(factory, config, min(eval_jobs, eval_seeds, 128)) as validation,
     ):
         obs = env.reset(first_seed)
+        sil = SILBuffer(obs, sil_capacity, seed) if sil_coef else None
+        sil_path = out / "sil.bin"
+        if resume and sil is not None and previous.get("sil_buffer_size"):
+            sil.load(sil_path)
         for local_iteration in range(1, updates + 1):
             progress = min(1.0, agent.iteration / 100)
             obs, batch, targets, scores = agent.collect(
@@ -639,10 +690,12 @@ def train(
                 gamma,
                 gae_lambda,
                 draw_penalty=draw_penalty,
+                sil=sil,
             )
             entropy = entropy_schedule(progress)
             agent.opt.param_groups[0]["lr"] = lr
             loss = agent.update(batch, targets, entropy, target_kl=target_kl)
+            imitation = agent.imitate(sil, sil_coef, sil_updates)
             evaluated = (
                 agent.iteration % eval_interval == 0 or local_iteration == updates
             )
@@ -663,7 +716,9 @@ def train(
                 )
                 tie = selection_tie(mode, agent.eval_metrics)
                 ckpt = out / f"elite-{agent.iteration}.pt"
-                if archive.insert(bd, score, ckpt, tie):
+                if archive.insert(
+                    bd, score, ckpt, tie_score=agent.eval_metrics.get("eval_tie", tie)
+                ):
                     agent.save(ckpt)
                 archive.save(path)
                 # Keep PPO selection independent of mutated MAP-Elites candidates.
@@ -697,8 +752,17 @@ def train(
             # The latest optimizer is ready for the next update, even after rollback.
             agent.opt.param_groups[0]["lr"] = next_lr
             agent.save(out / "latest.pt")
+            if sil:
+                sil.save(sil_path)
             row = dict(
                 iteration=agent.iteration,
+                sil_coef=sil_coef,
+                sil_capacity=sil_capacity,
+                sil_updates=sil_updates,
+                sil_buffer_size=len(sil) if sil else 0,
+                sil_best_return=sil.best_return if sil else None,
+                sil_buffer_bytes=sil.nbytes if sil is not None else 0,
+                sil_loss=imitation,
                 difficulty=difficulty,
                 lr_schedule=lr_schedule,
                 initial_lr=initial_lr,
@@ -780,6 +844,9 @@ if __name__ == "__main__":
         default=-0.25,
         help="Timeout reward in conquest_draw_penalty mode [-0.9, 0]",
     )
+    parser.add_argument("--sil-coef", type=float, default=0.0)
+    parser.add_argument("--sil-capacity", type=int, default=MAX_CAPACITY)
+    parser.add_argument("--sil-updates", type=int, default=2)
     parser.add_argument("--compact-log", action="store_true")
     parser.add_argument("--profile", choices=["local_rtx3050"], default="local_rtx3050")
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)

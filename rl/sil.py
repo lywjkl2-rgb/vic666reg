@@ -1,0 +1,121 @@
+"""Positive-return self-imitation with lossless, byte-bounded replay."""
+
+import heapq
+import math
+import random
+import struct
+import zlib
+from collections import deque
+
+import numpy as np
+
+MAX_CAPACITY = 8192
+# Charge for Python records, scalars, bytes headers, and container slots too.
+OVERHEAD = 320
+REPLAY_BYTES = 13_000_000
+PENDING_BYTES = 4_000_000
+RECORD = struct.Struct("<dQqI")
+
+
+class SILBuffer:
+    """Keep high discounted returns. Pending suffixes span PPO updates."""
+
+    def __init__(self, obs, capacity=MAX_CAPACITY, seed=0):
+        if not 1 <= capacity <= MAX_CAPACITY:
+            raise ValueError("sil_capacity must be in [1,8192]")
+        self.capacity = capacity
+        self.rng = random.Random(seed)
+        self.layout = np.dtype([(k, v.dtype, v.shape[1:]) for k, v in obs.items()])
+        workers = len(next(iter(obs.values())))
+        self.pending = [deque() for _ in range(workers)]
+        self.pending_bytes = [0] * workers
+        self.heap = []
+        self.sequence = self.used = 0
+
+    def __len__(self):
+        return len(self.heap)
+
+    @property
+    def nbytes(self):
+        return self.used + sum(self.pending_bytes)
+
+    @property
+    def best_return(self):
+        return max((r[0] for r in self.heap), default=None)
+
+    def _insert(self, score, sequence, action, payload):
+        size = len(payload) + OVERHEAD
+        if score <= 0 or not math.isfinite(score) or size > REPLAY_BYTES:
+            return
+        self.sequence = max(self.sequence, sequence)
+        heapq.heappush(self.heap, (score, sequence, action, payload))
+        self.used += size
+        while self.used > REPLAY_BYTES or len(self.heap) > self.capacity:
+            self.used -= len(heapq.heappop(self.heap)[3]) + OVERHEAD
+
+    def observe(self, obs, actions, rewards, done, gamma):
+        for i, queue in enumerate(self.pending):
+            action = int(actions[i])
+            if (
+                not 0 <= action < len(obs["action_mask"][i])
+                or not obs["action_mask"][i, action]
+            ):
+                raise ValueError("Illegal replay action")
+            payload = zlib.compress(
+                b"".join(obs[k][i].tobytes() for k in self.layout.names), 1
+            )
+            queue.append((float(rewards[i]), action, payload))
+            self.pending_bytes[i] += len(payload) + OVERHEAD
+            while (
+                self.pending_bytes[i] > PENDING_BYTES // len(self.pending)
+                or len(queue) > self.capacity
+            ):
+                self.pending_bytes[i] -= len(queue.popleft()[2]) + OVERHEAD
+            if done[i]:
+                score = 0.0
+                while queue:
+                    reward, a, data = queue.pop()
+                    score = reward + gamma * score
+                    self._insert(score, self.sequence + 1, a, data)
+                self.pending_bytes[i] = 0
+
+    def sample(self, size=32):
+        rows = self.rng.sample(self.heap, min(size, len(self)))
+        batch = np.empty(len(rows), dtype=self.layout)
+        for i, (_, _, _, data) in enumerate(rows):
+            batch[i] = np.frombuffer(zlib.decompress(data), dtype=self.layout, count=1)[
+                0
+            ]
+        obs = {k: batch[k].copy() for k in self.layout.names}
+        return obs, [r[2] for r in rows], [r[0] for r in rows]
+
+    def save(self, path):
+        # Stream only completed transitions. Resume resets all environments.
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("wb") as f:
+            for score, seq, action, data in self.heap:
+                f.write(RECORD.pack(score, seq, action, len(data)))
+                f.write(data)
+        tmp.replace(path)
+
+    def load(self, path):
+        with path.open("rb") as f:
+            while header := f.read(RECORD.size):
+                score, seq, action, size = RECORD.unpack(header)
+                if size > self.layout.itemsize + 1024:
+                    raise ValueError("Invalid SIL record size")
+                data = f.read(size)
+                if len(data) != size:
+                    raise ValueError("Truncated SIL record")
+                self._insert(score, seq, action, data)
+
+
+def sil_loss(logits, values, actions, returns):
+    """Only the critic term differentiates through the positive advantage."""
+    import torch
+
+    advantage = (returns - values).clamp_min(0)
+    logp = (
+        torch.log_softmax(logits.float(), dim=-1).gather(1, actions[:, None]).squeeze(1)
+    )
+    return (-logp * advantage.detach() + 0.5 * advantage.square()).mean()
