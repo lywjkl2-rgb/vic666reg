@@ -1,4 +1,4 @@
-"""Held-out comparisons only. Neither baseline is imported by the trainer."""
+"""Held-out comparisons only. No baseline is imported by the trainer."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from bridge.classic_policy import VICClassicPolicy
+from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
 from eval.ab_verifier import EpisodeOutcome, compare_strategies
 from sim.env import Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
@@ -20,12 +20,18 @@ from sim.random_agent import VICRandomPolicy
 from .map_elites import Archive
 from .mock_env import MockEnv
 from .ppo import PPO
+from .relay import HORIZONS, TRAIN_SEED_MIN
 from .rewards import terminal
 
 
-def baseline(seed, classic, config, factory):
+def baseline(seed, name, config, factory):
     env = factory(config)
-    policy = VICClassicPolicy() if classic else VICRandomPolicy(seed)
+    policies = {
+        "VIC-Classic": VICClassicPolicy,
+        "VIC-Classic-Conquest": VICClassicConquestPolicy,
+        "VIC-Random": partial(VICRandomPolicy, seed),
+    }
+    policy = policies[name]()
     obs, _ = env.reset(seed=seed)
     while True:
         obs, _, term, trunc, info = env.step(policy.select_action(obs))
@@ -38,7 +44,7 @@ def outcome(seed, info, classical):
     return EpisodeOutcome(
         seed=seed,
         won=m["captured_ai_capitals"] >= 1 if classical else m["survived"],
-        score=terminal(m, "sparse" if classical else "stage1_neutral_end"),
+        score=terminal(m, "sparse"),
         behavior_descriptor=tuple(info["behavior_descriptor"]),
     )
 
@@ -79,7 +85,7 @@ def evaluate_group(task, *, factory, config, seeds, temperature):
     name, path, policy = task
     torch.set_num_threads(1)
     if path is None:
-        return [baseline(s, name == "VIC-Classic", config, factory) for s in seeds]
+        return [baseline(s, name, config, factory) for s in seeds]
     agent = PPO()
     agent.restore(path, weights_only=True)
     return agent.episodes(
@@ -97,14 +103,18 @@ def compare(
     jobs=1,
 ):
     seeds = range(seed_start, seed_start + 30)
-    classical = stage == "classical"
-    config = {"stage": stage, "max_turns": 55 if classical else 30}
+    if seed_start < 200000 or seeds.stop > TRAIN_SEED_MIN:
+        raise ValueError("Expected held-out seeds in [200000, 1000000)")
+    classical = stage != "ancient"
+    config = {"stage": stage, "max_turns": HORIZONS[stage], "reward_mode": "sparse"}
 
     groups = {}
     summaries = {}
     details = {}
     comparisons = []
     baselines = ("VIC-Random", "VIC-Classic")
+    if classical:
+        baselines += ("VIC-Classic-Conquest",)
     tasks = [(name, None, None) for name in baselines]
     policies = ["greedy", "stochastic"] if eval_policy == "both" else [eval_policy]
     for run in runs:
@@ -187,7 +197,7 @@ if __name__ == "__main__":
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument("--output", type=Path, default=Path("runs/comparison.json"))
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
-    parser.add_argument("--stage", choices=["ancient", "classical"], default="ancient")
+    parser.add_argument("--stage", choices=HORIZONS, default="ancient")
     parser.add_argument(
         "--eval-policy", choices=["greedy", "stochastic", "both"], default="greedy"
     )

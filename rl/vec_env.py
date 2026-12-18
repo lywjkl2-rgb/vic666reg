@@ -1,9 +1,29 @@
 """Auto-reset at contract episode boundaries, retaining terminal info."""
 
 import multiprocessing as mp
+import sys
 from contextlib import ExitStack
 
 import numpy as np
+
+from .relay import load_pool
+
+
+class RelayEnv:
+    """Reset only the training environment. The simulator restores its own RNG."""
+
+    def __init__(self, env, pool):
+        self.env = env
+        self.pool = pool
+        self.rng = np.random.default_rng()
+
+    def reset(self, *, seed=None):
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        return self.env.load_snapshot(self.pool.sample(self.rng))
+
+    def step(self, action):
+        return self.env.step(action)
 
 
 def advance(env, action, next_seed=None):
@@ -14,10 +34,13 @@ def advance(env, action, next_seed=None):
     return obs, r, term, trunc, info
 
 
-def worker(pipe, factory, config):
+def worker(pipe, factory, config, relay_pool):
     with pipe:
         try:
             env = factory(config)
+            if relay_pool:
+                env = RelayEnv(env, load_pool(relay_pool, config["stage"]))
+            pipe.send("torch" in sys.modules)
             while True:
                 cmd, arg = pipe.recv()
                 if cmd == "close":
@@ -36,8 +59,11 @@ def stack(rows):
 
 
 class SyncVecEnv:
-    def __init__(self, factory, config=None, n=4):
+    def __init__(self, factory, config=None, n=4, *, relay_pool=None):
         self.envs = [factory(config) for _ in range(n)]
+        if relay_pool:
+            pool = load_pool(relay_pool, config["stage"])
+            self.envs = [RelayEnv(env, pool) for env in self.envs]
         self.n = n
         self.stage = (config or {}).get("stage", "ancient")
 
@@ -62,7 +88,7 @@ class SyncVecEnv:
 
 
 class SubprocVecEnv(SyncVecEnv):
-    def __init__(self, factory, config=None, n=4):
+    def __init__(self, factory, config=None, n=4, *, relay_pool=None):
         ctx = mp.get_context("spawn")
         self.n = n
         self.stage = (config or {}).get("stage", "ancient")
@@ -72,13 +98,19 @@ class SubprocVecEnv(SyncVecEnv):
             for _ in range(n):
                 parent, child = ctx.Pipe()
                 proc = ctx.Process(
-                    target=worker, args=(child, factory, config), daemon=True
+                    target=worker,
+                    args=(child, factory, config, relay_pool),
+                    daemon=True,
                 )
                 proc.start()
                 child.close()
                 self.pipes.append(parent)
                 stack.callback(proc.join)
                 stack.callback(parent.close)
+            self.worker_torch = [p.recv() for p in self.pipes]
+            for status in self.worker_torch:
+                if isinstance(status, Exception):
+                    raise status
             self.cleanup = stack.pop_all()
 
     def dispatch(self, cmd, args):

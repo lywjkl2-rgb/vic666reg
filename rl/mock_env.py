@@ -10,7 +10,10 @@ import json
 import numpy as np
 from gymnasium.spaces import Discrete
 
+from .relay import HORIZONS
 from .rewards import terminal
+
+TIER_SLOTS = (63, 64, 66, 67)
 
 DEFAULT_CONFIG = {
     "stage": "ancient",
@@ -35,9 +38,10 @@ class MockEnv:
         self.config = DEFAULT_CONFIG | (config or {})
         if stage is not None:
             self.config["stage"] = stage
-        self.classical = self.config["stage"] == "classical"
-        if self.classical and "max_turns" not in (config or {}):
-            self.config["max_turns"] = 55
+        self.medieval = self.config["stage"] == "medieval"
+        self.classical = self.medieval or self.config["stage"] == "classical"
+        if "max_turns" not in (config or {}):
+            self.config["max_turns"] = HORIZONS[self.config["stage"]]
         self.max_turns = self.config["max_turns"]
         self.limit = self.config["max_turns"]
         self.action_space = Discrete(96)
@@ -72,6 +76,8 @@ class MockEnv:
                     iron=10,
                     army_cost=0,
                 )
+            if self.medieval:
+                self.s.update(researched=(), walls=0, upgraded=False, iron=20)
         return self.obs(), self.info()
 
     def export_snapshot(self):
@@ -83,6 +89,14 @@ class MockEnv:
         ).hexdigest()
 
     def phase(self):
+        # One research choice per cycle after automatic classical prerequisites.
+        if (
+            self.medieval
+            and self.s["t"] >= 30
+            and self.s["t"] % 6 == 1
+            and len(self.s["researched"]) < 4
+        ):
+            return 0
         return 5 if self.classical and self.s["t"] % 3 else 4
 
     def mask(self):
@@ -92,9 +106,17 @@ class MockEnv:
         if s["t"] >= self.limit or s.get("won"):
             return m
         if self.classical:
-            if self.phase() == 4:
+            if self.phase() == 0:
+                for slot in TIER_SLOTS:
+                    m[slot] = slot not in s["researched"]
+            elif self.phase() == 4:
                 m[30] = True
                 m[31] = s["u"] < 22 and (s["t"] < 30 or s["iron"] >= 10)
+                if self.medieval:
+                    m[[31, 36, 38, 39]] = s["u"] < 22
+                    m[43] = s["walls"] == 0 or (
+                        s["walls"] == 1 and 67 in s["researched"]
+                    )
                 m[40] = s["t"] >= 30 and not s["bath"]
                 m[93] = not s["war"]
                 m[94] = s["war"] and s["enemy"]
@@ -102,6 +124,13 @@ class MockEnv:
                 m[[26, 92]] = not s["improvement"]
             else:
                 m[95] = s["t"] >= 30 and s["iron"] >= 10 and s["g"] >= 10
+                if self.medieval and 64 in s["researched"]:
+                    m[95] = bool(
+                        s["legions"]
+                        and not s["upgraded"]
+                        and s["g"] >= 55
+                        and s["iron"] >= 10
+                    )
                 m[1] = s["war"]
             return m
         m[30] = True
@@ -144,16 +173,27 @@ class MockEnv:
             g[1] = (turn - 31) / 25 if late else (turn - 1) / 30
             g[26:] = [late, 0, late, s["iron"] / 40, 0, s["won"] / 3]
             tech[[27, 29, 31]] = late
+            if self.medieval:
+                if turn >= 56:
+                    g[1], g[26] = (turn - 56) / 25, 2
+                for slot in TIER_SLOTS:
+                    # Synthetic eurekas halfway through each research tier.
+                    tech[slot - 37] = (
+                        1
+                        if slot in s["researched"]
+                        else sum(turn >= t for t in (16, 31, 56)) / 4
+                    )
             unit = self.phase() == 5
-            g[15:17] = [not unit, unit]
+            g[11:17] = 0
+            g[11 + self.phase()] = 1
             g[19] = 1 / 7
             g[24] = s["war"] / 7
-            cities[0, 0] = not unit
+            cities[0, 0] = self.phase() == 4
             cities[0, 9] = 1
             patch[8, 8, 3] = 1
             units[u, [1, 3, 11, 14]] = [1, 1, 1, 0 if s["improvement"] else 0.2]
             if s["legions"]:
-                units[0, 13] = 0.8
+                units[0, 13] = 0.9 if s.get("upgraded") else 0.8
             if unit:
                 active = u if s["t"] % 3 == 1 else 0
                 units[active, [0, 12]] = [1, 0.5]
@@ -277,7 +317,11 @@ class MockEnv:
 
     def classical_action(self, action):
         s = self.s
-        if action in (26, 92):
+        if action in TIER_SLOTS:
+            s["researched"] += (action,)
+        elif action == 43:
+            s["walls"] += 1
+        elif action in (26, 92):
             s["improvement"] = action
         elif action == 93:
             s["war"] = True
@@ -286,17 +330,30 @@ class MockEnv:
         elif action == 40:
             s["bath"] = True
             s["spent"] += 13.5
-        elif action in (31, 95):
-            cost = 10 if action == 95 else (55 if s["t"] >= 30 else 20)
+        elif action in (31, 36, 38, 39, 95):
+            techs = s.get("researched", ())
+            iron = s["iron"] >= 10 and s["t"] >= 30
+            if action == 95:
+                cost = 55 if 64 in techs else 10
+                s["g"] -= cost
+            else:
+                s["u"] += 1
+                cost = {
+                    31: (80 if 64 in techs else 55) if iron else 20,
+                    36: 90 if 66 in techs else 30,
+                    38: 110 if 63 in techs and iron else 32.5,
+                    39: 50 if s["t"] >= 30 else 32.5,
+                }[action]
             s["spent"] += cost
             s["army_cost"] += cost
-            if action == 31:
-                s["u"] += 1
-            else:
-                s["g"] -= cost
-            if s["t"] >= 30:
+            if iron and action in (31, 95):
                 s["iron"] -= 10
-                s["legions"] += 1
+                if 64 in techs:
+                    s["upgraded"] = True
+                else:
+                    s["legions"] += 1
+            if iron and action == 38 and 63 in techs:
+                s["iron"] -= 10
         elif action == 1:
             if s["enemy"]:
                 s["enemy"] = False
