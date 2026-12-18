@@ -9,6 +9,7 @@ import numpy as np
 def advance(env, action, next_seed=None):
     obs, r, term, trunc, info = env.step(int(action))
     if term or trunc:
+        info = {**info, "final_obs": {k: v.copy() for k, v in obs.items()}}
         obs, _ = env.reset(seed=next_seed)
     return obs, r, term, trunc, info
 
