@@ -1,6 +1,6 @@
-# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.3.2 — Stage 4 시대 릴레이 & 중세 시대)
+# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.3.3 — Stage 4 시대 릴레이 & 중세 시대)
 
-> **문서 상태**: 확정 (`v0.3.2` · `H07` 통합 감사 및 `S06.md §6` 문명 6 공식 포위·지원 레이어 규칙 확정 · Stage 4 `T1~T80` 기준)  
+> **문서 상태**: 확정 (`v0.3.3` · `H14` 통합 감사 및 `S13 §7` `max_known_hp` 단계식 역방향 커리큘럼·승격 기준 확정 · Stage 4 `T1~T80` 기준)  
 > **하위 호환성**:
 > - `config["stage"] = "ancient"` (`max_turns=30`) → `CONTRACT v0.1.1`과 100% 동일.
 > - `config["stage"] = "classical"` (`max_turns=55`) → `CONTRACT v0.2.1`과 100% 동일.
@@ -110,8 +110,12 @@
      - 기존 시대 릴레이(`T31`/`T56`) 스냅샷 풀은 `relay_mode` 생략 또는 `"era"`로 간주하며 기존 동작과 100% 호환됩니다.
      - 희소 보상(`+1.0` 수도 정복) 초기 탐색 장벽을 **인간 정석 보상 주입 없이** 돌파하기 위해, 학습 시드(`1,000,000+`)에서 합법적으로 도달 가능한 **실제 전선 접촉 상태(`relay_mode = "siege_contact"`)** 스냅샷 풀을 허용합니다:
        - 조건(플레이어 공개 정보 기준): 주요 AI 문명과 전쟁 중 AND 플레이어 군사 유닛 ≥ 2기가 플레이어가 이미 알고 있는(`known_cities`) 해당 적 AI 수도의 헥스 거리 ≤ 3 이내에 위치한 첫 턴의 도달 가능 스냅샷.
-       - 스냅샷 메타데이터: 기존 `seed`, `config`, `turn`, `state`를 그대로 유지하고 최상위 선택 키 `"relay_mode": "siege_contact"`를 기록합니다.
-       - `rl/relay.py` `validate()`는 `relay_mode == "siege_contact"` 풀에 대해 고정 단일 턴(`31`/`56`) 제약을 완화하되 `seed >= 1_000_000`, `1 <= turn < max_turns`, `stage`·`difficulty` 일치 검증(`SnapshotPool.load(..., difficulty=...)` + `check_env()`)은 동일하게 강제합니다.
+       - **선택 공개 임계값 `max_known_hp: float | None = None` (`v0.3.3` · `S13 §7.1` 확정)**: `S13` 실측에서 기본 접촉(`None`)은 점령까지 중앙값 480결정 거리라 무작위 `+1.0`이 `0/300`이었으나, 플레이어가 마지막으로 관측·기억한 공개 수도 HP(`known_cities[cid]["hp"]`, 도시+성벽 합산) 상한을 걸면 **`max_known_hp=25`에서 `35.3%` (`106/300`)**, **`max_known_hp=50`에서 `19.7%` (`59/300`)**로 무작위 정책도 즉각 `+1.0` 신호를 획득합니다(숨은 실제 도시 상태 미열람 — Zero Information Leakage 100% 준수).
+       - **공식 역방향 커리큘럼 단계 (`v0.3.3`)**: `prince (max_known_hp=25)` → `prince (max_known_hp=50)` → `[선택: max_known_hp=100 → 기본 접촉]` → `prince (T56)` → `prince (T1)` → `king (T1)` → `emperor (T1)` → `deity (T1, 공식)`.
+       - **단일 패스 다중 임계값 헬퍼 (`S14` 선택 추가 API)**: `sim/snapshot_pool.py`는 동일 학습 시드 주행 1회로 여러 `max_known_hp` 임계값(`None, 100, 50, 25`) 스냅샷을 동시에 추출하는 `play_to_siege_ladder(...)`를 제공할 수 있으며, 반환되는 각 스냅샷은 기존 `siege_contact` 스키마와 100% 동일합니다.
+       - 스냅샷 메타데이터: 기존 `seed`, `config`, `turn`, `state`를 그대로 유지하고 최상위 선택 키 `"relay_mode": "siege_contact"`만 기록합니다. 풀 생성 정책·`max_known_hp`·시드 범위는 생성 로그 및 제출 보고서에 함께 기록합니다(`S13 §7.4` 확정).
+       - `rl/relay.py` `validate()`는 `relay_mode == "siege_contact"` 풀에 대해 고정 단일 턴(`31`/`56`) 제약을 완화하되 `seed >= 1_000_000`, `1 <= turn < max_turns`, `stage`·`difficulty` 일치 검증(`SnapshotPool.load(..., difficulty=..., relay_mode=...)` + `check_env()`)은 동일하게 강제합니다. 풀 생성 시 `max_turn = max_turns - 1`을 전달해 마지막 턴(`T80`) 폐기 낭비를 방지합니다.
+       - **황제→신 승격 판정 기준 (`S13 §7.3` 확정)**: 60시드 기준 고정 정책의 수도 정복이 황제(`1/60`)와 신(`1/60`)에서 동률이므로, `emperor → deity` 단계 승격 및 비교는 수도 정복률 단독이 아니라 **평균 sparse 보상 + 생존율**(또는 60시드 이상 평가)을 함께 사용해 판정합니다.
        - **공식 평가 불변**: `siege_contact` 풀은 오직 학습 초기 상태 커리큘럼(`--relay-pool`)으로만 사용하며, 공식 held-out 평가(`rl/eval_compare.py`, `eval/discovery_report.py --require-official`)는 반드시 `T1` 시작 · `difficulty="deity"` · 순수 `sparse` `+1/0/-1`을 유지합니다.
 
 
