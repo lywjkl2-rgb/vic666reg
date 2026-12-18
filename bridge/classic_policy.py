@@ -90,7 +90,7 @@ class VICClassicPolicy:
         elif phase == 1:
             action = self._choose_priority(mask, ACT_CIVIC_START, self.config.civic_priority)
         elif phase == 2:
-            action = self._choose_priority(mask, ACT_POLICY_START, self.config.policy_priority)
+            action = self._choose_policy_action(obs, mask)
         elif phase == 3:
             action = self._choose_priority(mask, ACT_PANTHEON_START, self.config.pantheon_priority)
         elif phase == 4:
@@ -113,21 +113,48 @@ class VICClassicPolicy:
                 return idx
         return None
 
+    def _choose_policy_action(
+        self, obs: Mapping[str, np.ndarray], mask: np.ndarray
+    ) -> int | None:
+        # In CONTRACT v0.1, policy actions toggle slots and ACT_PASS confirms the window.
+        # Only toggle ON desired policies that are not yet equipped (tech_civic[18..25]).
+        tc = np.asarray(obs["tech_civic"], dtype=np.float32)
+        for off in self.config.policy_priority:
+            idx = ACT_POLICY_START + off
+            if 0 <= idx < mask.shape[0] and mask[idx] and tc[18 + off] < 0.5:
+                return idx
+        if mask[ACT_PASS]:
+            return ACT_PASS
+        return None
+
     def _choose_city_action(
         self, obs: Mapping[str, np.ndarray], mask: np.ndarray
     ) -> int | None:
+        # When mask[ACT_PASS] is True, the city already has active production and is
+        # being revisited for an optional gold purchase. Do NOT overwrite production!
+        has_active_prod = bool(mask[ACT_PASS])
+
         # Check if barbarian threat is close (G10 response): prioritize Slinger(2)/Warrior(1)
         if self._has_nearby_barb_threat(obs):
             for emergency_off in (2, 1):
                 buy_idx = ACT_CITY_BUY_START + emergency_off
                 if mask[buy_idx]:
                     return buy_idx
-                prod_idx = ACT_CITY_PROD_START + emergency_off
-                if mask[prod_idx]:
-                    self._prod_picks += 1
-                    return prod_idx
+                if not has_active_prod:
+                    prod_idx = ACT_CITY_PROD_START + emergency_off
+                    if mask[prod_idx]:
+                        self._prod_picks += 1
+                        return prod_idx
 
-        # Conventional opening production sequence
+        if has_active_prod:
+            # Optional gold purchase (Builder=3, Slinger=2, Settler=4); else keep producing
+            for buy_off in (3, 2, 4):
+                idx = ACT_CITY_BUY_START + buy_off
+                if mask[idx]:
+                    return idx
+            return ACT_PASS
+
+        # Production queue is empty: follow conventional opening production sequence
         opening = self.config.early_unit_opening
         if self._prod_picks < len(opening):
             desired = ACT_CITY_PROD_START + opening[self._prod_picks]
@@ -141,14 +168,11 @@ class VICClassicPolicy:
                 self._prod_picks += 1
                 return idx
 
-        # Optional gold purchase (Builder=3, Slinger=2) if production already set
         for buy_off in (3, 2, 4):
             idx = ACT_CITY_BUY_START + buy_off
             if mask[idx]:
                 return idx
 
-        if mask[ACT_PASS]:
-            return ACT_PASS
         return None
 
     def _choose_unit_action(
