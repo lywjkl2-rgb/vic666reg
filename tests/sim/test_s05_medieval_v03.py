@@ -59,7 +59,8 @@ def test_medieval_config_tensors_and_tables(menv: Civ6EraEnv) -> None:
         ("STIRRUPS", 11), ("APPRENTICESHIP", 12), ("MACHINERY", 14), ("CASTLES", 15)]
     assert [it["key"] for it in rm.items[:18]] == [it["key"] for it in rc.items]
     online = {it["key"]: it["cost_standard"] * rm.speed for it in rm.items[18:]}
-    assert online == {"MAN_AT_ARMS": 80, "CROSSBOWMAN": 90, "KNIGHT": 110, "SIEGE_TOWER": 50, "MEDIEVAL_WALLS": 112.5}
+    assert online == {"MAN_AT_ARMS": 80, "CROSSBOWMAN": 90, "KNIGHT": 110, "SIEGE_TOWER": 50, "MEDIEVAL_WALLS": 112.5,
+                      "CATAPULT": 60, "TREBUCHET": 100}  # v0.3.1 adds the bombard units
     w = menv.world
     assert (w.it_combat[w.MAN_AT_ARMS], w.it_combat[w.KNIGHT], w.it_moves[w.KNIGHT]) == (45, 50, 4)
     assert (w.it_ranged[w.CROSSBOWMAN], w.it_combat[w.CROSSBOWMAN], w.it_range[w.CROSSBOWMAN]) == (40, 30, 2)
@@ -263,7 +264,7 @@ def test_rams_do_not_breach_medieval_walls(menv: Civ6EraEnv) -> None:
     assert ai["wall_hp"] == 294  # 40 * 0.15, the ram is ignored
     _support(w, ai, 5, w.TOWER)
     _hit(w, maa, ai)
-    assert (ai["hp"], ai["wall_hp"]) == (200, 254)  # siege tower: 100%
+    assert (ai["hp"], ai["wall_hp"]) == (166, 288)  # v0.3.1 siege tower: 85% city HP / 15% walls
 
 
 def test_siege_tower_also_breaches_ancient_walls(menv: Civ6EraEnv) -> None:
@@ -272,7 +273,7 @@ def test_siege_tower_also_breaches_ancient_walls(menv: Civ6EraEnv) -> None:
     assert ai["wall_hp"] == 94
     _support(w, ai, 5, w.TOWER)
     _hit(w, maa, ai)
-    assert ai["wall_hp"] == 54
+    assert (ai["hp"], ai["wall_hp"]) == (166, 88)  # v0.3.1: 85% city HP / 15% walls
 
 
 def test_ranged_vs_medieval_walls(menv: Civ6EraEnv) -> None:
@@ -286,7 +287,8 @@ def test_ranged_vs_medieval_walls(menv: Civ6EraEnv) -> None:
 
 
 # ---------------------------------------------------------------- T55 -> T56 transition
-@pytest.mark.parametrize("delta,age", [(5, DARK), (6, NORMAL), (13, NORMAL), (14, GOLDEN)])
+# CONTRACT v0.3.1: dark_delta 3 / golden_delta 8 (was 6 / 14 in v0.3)
+@pytest.mark.parametrize("delta,age", [(2, DARK), (3, NORMAL), (7, NORMAL), (8, GOLDEN)])
 def test_t55_medieval_era_judgement(menv: Civ6EraEnv, delta: int, age: int) -> None:
     _settle_capital(menv)
     w = menv.world
@@ -333,10 +335,11 @@ def test_ai_medieval_tier_up(menv: Civ6EraEnv) -> None:
     olds = [uid for uid in w.owner_units(1) if w.units[uid]["type"] in (w.WARRIOR, w.SLINGER)]
     w._ai_medieval_upgrades(1)
     up = [uid for uid in olds if w.units[uid]["type"] in (w.MAN_AT_ARMS, w.CROSSBOWMAN)]
-    assert len(up) == min(2, len(olds))
+    assert len(up) == min(1, len(olds))  # v0.3.1: at most 1 unit per upgrade round
     # a walled AI capital queues and completes Medieval Walls
     ai_cap["prod"] = -1
     ai_cap["prog"][13] = 1000.0
+    w.turn = 62  # v0.3.1: capital Medieval Walls from T62
     w._ai_turn()
     assert "MEDIEVAL_WALLS" in ai_cap["bld"] and ai_cap["walls_hp"] == 300
 
