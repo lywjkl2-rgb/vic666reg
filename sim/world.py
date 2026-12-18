@@ -130,6 +130,13 @@ class World:
         self.ancient_end_turn = int(stage_cfg.get("ancient_end_turn", 10 ** 9))
         self.oligarchy = rules.governments.get("OLIGARCHY", {})
         self.res_by_key = {res["key"]: res["id"] for res in rules.resources}
+        # ---- CONTRACT v0.2.1 (S04) ----
+        self.RAM = rules.item_by_key.get("BATTERING_RAM", -1)
+        self.wall_dmg = dict(c["city"].get("wall_damage", {})) if self.classical else {}
+        era_c = c["era"]
+        thr = era_c.get("stage_thresholds", {}).get(self.stage, {})
+        self.golden_threshold = int(thr.get("golden_threshold", era_c["golden_threshold"]))
+        self.dark_threshold = int(thr.get("dark_threshold", era_c["dark_threshold"]))
         t = c["terrain"]
         f = c["features"]
         self.passable = np.asarray(t["passable_land"] + [False], dtype=bool)  # index -1 -> False
@@ -669,7 +676,7 @@ class World:
     def _melee_city(self, att: dict[str, Any], city: dict[str, Any]) -> None:
         sa = self.unit_strength(att, False, city["owner"])
         sd = self.city_strength(city)
-        city["hp"] = int(round(city["hp"] - self._damage(sa, sd)))
+        self._damage_city(city, self._damage(sa, sd), att["owner"], ranged=False)
         att["hp"] = int(round(att["hp"] - self._damage(sd, sa)))
         att["mp"] = 0
         att["attacked"] = True
@@ -714,7 +721,7 @@ class World:
         elif ca >= 0:
             city = self.cities[ca]
             sd = self.city_strength(city)
-            city["hp"] = max(0, int(round(city["hp"] - 0.5 * self._damage(sa, sd))))
+            self._damage_city(city, self._damage(sa, sd), att["owner"], ranged=True)
             self._gain_xp(att, self._xp_amount(city["owner"], "xp_attack"))
 
     def ranged_targets(self, u: dict[str, Any]) -> list[tuple[int, int, int]]:
@@ -783,6 +790,8 @@ class World:
             "tiles_acq": 0, "bought": False, "visited": False, "routes": [], "founded": self.turn,
             "struck": False, "orig_capital": is_cap,
         }
+        if self.classical:
+            city["wall_hp"] = 0  # CONTRACT v0.2.1: current wall HP pool (max = walls_hp)
         if is_cap:
             pl["capital"] = cid
             city["bld"].append("PALACE")
@@ -825,11 +834,52 @@ class World:
         if not city["walls"]:
             city["walls"] = True
             city["walls_hp"] = int(self.C["city"]["walls_hp"])
-            city["hp"] += city["walls_hp"]
+            if self.classical:
+                city["wall_hp"] = city["walls_hp"]  # separate pool, hit before the city
+            else:
+                city["hp"] += city["walls_hp"]
             city["bld"].append("ANCIENT_WALLS")
 
     def city_max_hp(self, city: dict[str, Any]) -> int:
+        """Max city (garrison) HP; in stage='classical' the walls are a separate pool (``wall_hp``)."""
+        if self.classical:
+            return int(self.C["city"]["hp"])
         return int(self.C["city"]["hp"]) + int(city["walls_hp"])
+
+    def city_total_hp(self, city: dict[str, Any]) -> int:
+        """City HP plus remaining wall HP (public defence figure shown in observations)."""
+        return int(city["hp"]) + int(city.get("wall_hp", 0))
+
+    def ram_adjacent(self, owner: int, city: dict[str, Any]) -> bool:
+        """A BATTERING_RAM of ``owner`` stands within ``ram_radius`` (1) of the city tile."""
+        if self.RAM < 0:
+            return False
+        rad = int(self.wall_dmg.get("ram_radius", 1))
+        r, c = city["r"], city["c"]
+        return any(u["owner"] == owner and u["type"] == self.RAM and hex_dist(u["r"] - r, u["c"] - c) <= rad
+                   for u in self.units.values())
+
+    def _damage_city(self, city: dict[str, Any], dmg: float, attacker: int, ranged: bool) -> None:
+        """Apply ``dmg`` (base combat damage) to a city.
+
+        stage='classical' (CONTRACT v0.2.1): while wall HP remains the walls absorb the hit -- melee x0.15
+        (x1.0 with a friendly battering ram adjacent), ranged x0.5 -- and nothing spills into the city HP.
+        Otherwise (and in the ancient stage, unchanged): melee full damage, ranged x0.5 to the city HP.
+        """
+        if self.classical and city.get("wall_hp", 0) > 0:
+            wd = self.wall_dmg
+            if ranged:
+                mult = float(wd["ranged"])
+            elif self.ram_adjacent(attacker, city):
+                mult = float(wd["melee_with_ram"])
+            else:
+                mult = float(wd["melee"])
+            city["wall_hp"] = max(0, int(round(city["wall_hp"] - mult * dmg)))
+            return
+        if ranged:
+            city["hp"] = max(0, int(round(city["hp"] - 0.5 * dmg)))
+        else:
+            city["hp"] = int(round(city["hp"] - dmg))
 
     def _build_road(self, r0: int, c0: int, r1: int, c1: int) -> None:
         """BFS over passable land; mark the path as road (Rome: All Roads Lead to Rome)."""
@@ -872,6 +922,8 @@ class World:
         self.tile_owner[rows, cols] = new_owner
         city["owner"] = new_owner
         city["hp"] = max(1, self.city_max_hp(city) // 4)
+        if "wall_hp" in city:
+            city["wall_hp"] = 0
         city["pop"] = max(1, city["pop"] - 1)
         city["prod"] = -1
         city["prog"] = [0.0] * 16
@@ -1027,7 +1079,9 @@ class World:
         """Item index produced by CITY_PRODUCE ``slot`` (Rome's unique replacements in stage='classical')."""
         if self.classical and owner == PLAYER:
             rep = self.slot_replacements.get(slot)
-            if rep is not None and self.p["tech_done"][rep[1]]:
+            # CONTRACT v0.2.1: without the strategic stockpile (LEGION: iron < 10) the slot falls back
+            # to the unit it replaces (WARRIOR)
+            if rep is not None and self.p["tech_done"][rep[1]] and self.has_strategic(PLAYER, rep[0]):
                 return rep[0]
         return slot
 
@@ -1584,7 +1638,7 @@ class World:
         for ct in self.cities.values():
             if ct["owner"] != PLAYER and vis[ct["r"], ct["c"]]:
                 self.known_cities[ct["id"]] = {
-                    "owner": ct["owner"], "r": ct["r"], "c": ct["c"], "pop": ct["pop"], "hp": ct["hp"],
+                    "owner": ct["owner"], "r": ct["r"], "c": ct["c"], "pop": ct["pop"], "hp": self.city_total_hp(ct),
                     "walls": ct["walls"], "def": self.city_strength(ct), "capital": ct["capital"],
                 }
         seen_owners = set(np.unique(to).tolist())
@@ -1837,11 +1891,10 @@ class World:
 
     def _enter_classical_era(self) -> None:
         """T30 -> T31 (CONTRACT v0.2 §4): judge the Ancient era score, start the Classical era."""
-        era = self.C["era"]
         score = int(self.p["era_score"])
-        if score >= int(era["golden_threshold"]):
+        if score >= self.golden_threshold:  # classical MVP 14 / 6 (CONTRACT v0.2.1)
             age = 1
-        elif score < int(era["dark_threshold"]):
+        elif score < self.dark_threshold:
             age = -1
         else:
             age = 0
@@ -1854,10 +1907,6 @@ class World:
     def _city_turn(self, city: dict[str, Any], y: dict[str, float]) -> None:
         self._grow(city, y["food"], y["upkeep"])
         slot = city["prod"]
-        if slot >= 0 and city["owner"] == PLAYER and self.classical \
-                and not self.has_strategic(PLAYER, self.slot_item(PLAYER, slot)):
-            # strategic resources ran out: production is suspended (progress kept), city must choose again
-            city["prod"] = slot = -1
         if slot >= 0:
             city["prog"][slot] += y["prod"] * self.prod_multiplier(city["owner"], slot) + city["overflow"]
             city["overflow"] = 0.0
@@ -1871,7 +1920,14 @@ class World:
             city["overflow"] += y["prod"]
         self._border_growth(city, y["cul"])
         mx = self.city_max_hp(city)
-        city["hp"] = min(mx, city["hp"] + int(self.C["city"]["heal_per_turn"]))
+        heal = int(self.C["city"]["heal_per_turn"])
+        if self.classical and city["walls"]:
+            # heal the city first, the remainder repairs the walls
+            used = min(heal, max(0, mx - city["hp"]))
+            city["hp"] += used
+            city["wall_hp"] = min(int(city["walls_hp"]), int(city.get("wall_hp", 0)) + heal - used)
+        else:
+            city["hp"] = min(mx, city["hp"] + heal)
 
     def _units_heal_reset(self, owner: int) -> None:
         heal = self.C["heal"]
@@ -1976,8 +2032,11 @@ class World:
         self._assign_war_raiders(pid)
         return pid
 
-    def upgrade_cost(self, new_item: int) -> float:
-        return float(self.r.upgrades["gold_ratio"]) * float(self.r.items[new_item]["cost_standard"]) * self.speed
+    def upgrade_cost(self, old_item: int, new_item: int) -> float:
+        """Civ6 GS (CONTRACT v0.2.1): (2 * (new_cost_std - old_cost_std) + 10) * speed_multiplier."""
+        up = self.r.upgrades
+        delta = float(self.r.items[new_item]["cost_standard"]) - float(self.r.items[old_item]["cost_standard"])
+        return (float(up["cost_delta_multiplier"]) * delta + float(up["base_std"])) * self.speed
 
     def upgrade_target(self, u: dict[str, Any]) -> int:
         """Action 95: item index the unit can upgrade to right now, or -1."""
@@ -1987,14 +2046,14 @@ class World:
         if path is None or self.tile_owner[u["r"], u["c"]] != PLAYER:
             return -1
         new, tech = path
-        if not self.p["tech_done"][tech] or self.p["gold"] < self.upgrade_cost(new):
+        if not self.p["tech_done"][tech] or self.p["gold"] < self.upgrade_cost(u["type"], new):
             return -1
         return new if self.has_strategic(PLAYER, new) else -1
 
     def upgrade_unit(self, u: dict[str, Any]) -> None:
         new = self.upgrade_target(u)
         assert new >= 0
-        cost = self.upgrade_cost(new)
+        cost = self.upgrade_cost(u["type"], new)
         self.p["gold"] -= cost
         self._consume_strategic(PLAYER, new)
         u["type"] = new

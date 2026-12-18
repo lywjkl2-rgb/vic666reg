@@ -49,6 +49,8 @@
     "strategic.per_tile_per_turn_online",
     "era.classical_moments",
     "era.age_effects",
+    "era.stage_thresholds",
+    "city.wall_damage",
     "ai_behaviour.classical"
   ],
   "game_speed": {
@@ -90,6 +92,10 @@
       "golden": {"all_yields": 0.10},
       "normal": {},
       "dark": {"growth": -0.10, "culture": -0.10}
+    },
+    "stage_thresholds": {
+      "_note": "CONTRACT v0.2.1 (H04): golden_threshold/dark_threshold above stay the full-game public reference (24/12); stage='classical' MVP judges the Ancient era with these adjusted values because wonders, natural wonders, great people and world-first moments are not simulated. Recalibrate once vic666idle logs arrive.",
+      "classical": {"golden_threshold": 14, "dark_threshold": 6}
     }
   },
   "stages": {
@@ -344,6 +350,13 @@
     "strike_needs_walls": true,
     "district_pop_step": 3,
     "trade_route_range": 15,
+    "wall_damage": {
+      "_note": "CONTRACT v0.2.1 §2.3, stage='classical' only: walls are a separate HP pool hit first; while wall HP > 0 melee damage x0.15 (x1.0 with a friendly BATTERING_RAM adjacent to the city), ranged x0.50. Damage beyond the remaining wall HP does not spill over. Heal per turn goes to city HP first, then walls.",
+      "melee": 0.15,
+      "ranged": 0.5,
+      "melee_with_ram": 1.0,
+      "ram_radius": 1
+    },
     "defense": {
       "_formula": "max(min_strength, best_melee_cs_ever - best_melee_offset, garrison_base_cs) + capital_palace + hills + per_district * districts + ancient_walls (+ Deity AI combat bonus for AI majors)",
       "min_strength": 10,

@@ -140,9 +140,10 @@ def test_legion_replaces_warrior_and_consumes_iron(cenv: Civ6EraEnv) -> None:
     cap = _cap(w)
     assert w.slot_item(PLAYER, 1) == w.WARRIOR
     _tech(w, "IRON_WORKING")
-    assert w.slot_item(PLAYER, 1) == w.LEGION and w.slot_item(1, 1) == w.WARRIOR  # Rome only
-    assert not w.can_produce(cap, 1)  # 10 iron required
+    # CONTRACT v0.2.1 (S04): without 10 iron the slot falls back to the Warrior
+    assert w.slot_item(PLAYER, 1) == w.WARRIOR and w.can_produce(cap, 1)
     w.p["iron"] = 12.0
+    assert w.slot_item(PLAYER, 1) == w.LEGION and w.slot_item(1, 1) == w.WARRIOR  # Rome only
     assert w.can_produce(cap, 1)
     assert w.item_cost_for(PLAYER, 1) == pytest.approx(55.0)
     obs = _city_decision(cenv, cap["id"])
@@ -154,7 +155,7 @@ def test_legion_replaces_warrior_and_consumes_iron(cenv: Civ6EraEnv) -> None:
     assert w.p["iron"] == pytest.approx(2.0)
     assert w.p["legions_trained"] == 1
     assert w.p["era_score"] - era0 == 4  # unique unit, first time
-    assert not w.can_produce(cap, 1)  # 2 iron left: the next Legion needs 10 again
+    assert w.slot_item(PLAYER, 1) == w.WARRIOR  # 2 iron left: the next Legion needs 10 again
     w.p["iron"] = 10.0
     assert w._complete_item(cap, 1)
     assert w.p["legions_trained"] == 2 and w.p["era_score"] - era0 == 4  # the moment is a one-off
@@ -177,19 +178,6 @@ def test_strategic_stockpile_accumulates_and_is_observed(cenv: Civ6EraEnv) -> No
     assert w.p["iron"] == 40.0  # +2/turn, capped at 40
     obs = refresh_decision(cenv)
     assert obs["global"][29] == pytest.approx(1.0) and obs["global"][30] == 0.0
-
-
-def test_production_suspends_when_iron_runs_out(cenv: Civ6EraEnv) -> None:
-    _settle_capital(cenv)
-    w = cenv.world
-    cap = _cap(w)
-    _tech(w, "IRON_WORKING")
-    w.p["iron"] = 10.0
-    cap["prod"] = 1
-    cap["prog"][1] = 5.0
-    w.p["iron"] = 0.0
-    w._city_turn(cap, w.city_yields(cap))
-    assert cap["prod"] == -1 and cap["prog"][1] == pytest.approx(5.0)
 
 
 def test_legion_chops_with_its_build_charge(cenv: Civ6EraEnv) -> None:
@@ -231,8 +219,8 @@ def test_unit_upgrade_warrior_to_legion_and_slinger_to_archer(cenv: Civ6EraEnv) 
     assert w.upgrade_target(warrior) == w.LEGION
     obs = _only_unit_decision(cenv, wid)
     assert obs["action_mask"][A_UPGRADE]
-    cost = w.upgrade_cost(w.LEGION)
-    assert cost == pytest.approx(0.5 * 110 * 0.5)
+    cost = w.upgrade_cost(w.WARRIOR, w.LEGION)
+    assert cost == pytest.approx(75.0)  # CONTRACT v0.2.1: (2 * (110 - 40) + 10) * 0.5
     cenv._apply(A_UPGRADE)
     w = cenv.world
     assert w.units[wid]["type"] == w.LEGION and w.units[wid]["charges"] == 1
@@ -243,6 +231,9 @@ def test_unit_upgrade_warrior_to_legion_and_slinger_to_archer(cenv: Civ6EraEnv) 
     sid = w.spawn_unit(PLAYER, w.SLINGER, r2, c2, near=False)
     assert w.upgrade_target(w.units[sid]) == -1
     _tech(w, "ARCHERY")
+    w.p["gold"] = 29.0
+    assert w.upgrade_target(w.units[sid]) == -1  # (2 * (60 - 35) + 10) * 0.5 = 30 gold
+    w.p["gold"] = 30.0
     assert w.upgrade_target(w.units[sid]) == w.ARCHER
     w.tile_owner[r2, c2] = -1
     assert w.upgrade_target(w.units[sid]) == -1
@@ -379,7 +370,8 @@ def test_manual_city_strike_replaces_auto_strike(cenv: Civ6EraEnv) -> None:
 
 
 # ---------------------------------------------------------------- era transition
-@pytest.mark.parametrize("score,age", [(5, DARK), (12, NORMAL), (23, NORMAL), (24, GOLDEN)])
+# classical MVP thresholds dark < 6, golden >= 14 (CONTRACT v0.2.1; the 12 / 24 reference values stay in data)
+@pytest.mark.parametrize("score,age", [(5, DARK), (6, NORMAL), (13, NORMAL), (14, GOLDEN)])
 def test_t30_era_judgement(cenv: Civ6EraEnv, score: int, age: int) -> None:
     _settle_capital(cenv)
     w = cenv.world
