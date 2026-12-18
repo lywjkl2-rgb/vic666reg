@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Large model checkpoints & training artifacts
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+checkpoints/
+runs/
+wandb/
+mlruns/
+
+# Private Civ 6 logs, saves, databases, and raw game assets (NEVER commit)
+*.Civ6Save
+*.db
+*.sqlite
+*.sqlite3
+*.log
+replays/
+private_logs/
+raw_game_assets/
+.env
+*.local.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
