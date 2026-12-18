@@ -1,0 +1,700 @@
+{
+  "_meta": {
+    "schema": "vic666reg/data/game_constants v0.1",
+    "task_id": "S01",
+    "contract": "docs/CONTRACT_v0.1.md",
+    "ruleset": "GATHERING_STORM",
+    "sources": [
+      "Civilization VI in-game Civilopedia (public encyclopedia text)",
+      "https://civilization.fandom.com/wiki/Game_speed_(Civ6)",
+      "https://civilization.fandom.com/wiki/Difficulty_level_(Civ6)",
+      "https://civilization.fandom.com/wiki/Trajan_(Civ6)",
+      "https://civilization.fandom.com/wiki/Rome_(Civ6)",
+      "https://civilization.fandom.com/wiki/Combat_(Civ6)",
+      "https://civilization.fandom.com/wiki/Era_(Civ6)",
+      "https://civilization.fandom.com/wiki/Barbarians_(Civ6)",
+      "https://civilization.fandom.com/wiki/Tribal_Village_(Civ6)",
+      "https://civilization.fandom.com/wiki/Population_(Civ6)",
+      "https://civilization.fandom.com/wiki/Map_(Civ6)",
+      "https://civilization.fandom.com/wiki/Resource_(Civ6)",
+      "https://civilization.fandom.com/wiki/Builder_(Civ6)"
+    ],
+    "notes": "No original game XML/SQLite/DLL content is copied. Values are public encyclopedia/wiki numbers or explicit MVP simplifications. Every key listed in calibration_targets is a ⚠️ 확인 필요 value to be fixed by Gemini H02 L2 calibration against vic666idle summaries."
+  },
+  "calibration_targets": [
+    "pantheon_faith_threshold_online",
+    "barbarians.camp_clear_gold_standard",
+    "era.golden_threshold",
+    "era.dark_threshold",
+    "era.moments",
+    "tribal_village.rewards",
+    "yields.citizen_science",
+    "yields.citizen_culture",
+    "city.defense_base",
+    "city.defense_per_pop",
+    "chop.yield_standard",
+    "border.cost_base_standard",
+    "purchase.tile_cost_standard",
+    "heal",
+    "ai_behaviour",
+    "yields.tile_score_weights"
+  ],
+  "game_speed": {
+    "ONLINE": {
+      "cost_multiplier": 0.5,
+      "total_turns": 250
+    },
+    "STANDARD": {
+      "cost_multiplier": 1.0,
+      "total_turns": 500
+    }
+  },
+  "era": {
+    "ancient_min_turns_online": 20,
+    "ancient_max_turns_online": 30,
+    "golden_threshold": 24,
+    "dark_threshold": 12,
+    "moments": {
+      "meet_civilization": 1,
+      "pantheon_founded": 1,
+      "barbarian_camp_cleared": 1,
+      "first_district": 1,
+      "enemy_city_captured": 3
+    }
+  },
+  "map_presets": {
+    "STANDARD": {
+      "width": 84,
+      "height": 54,
+      "major_civs": 8,
+      "city_states": 12,
+      "land_fraction": 0.36,
+      "mountain_fraction": 0.07,
+      "hills_fraction": 0.22,
+      "woods_fraction": 0.2,
+      "rainforest_fraction": 0.08,
+      "marsh_fraction": 0.03,
+      "river_sources": 16,
+      "bonus_resource_fraction": 0.1,
+      "luxury_resource_fraction": 0.04,
+      "strategic_resource_fraction": 0.035,
+      "tribal_village_per_land_tiles": 55,
+      "major_min_distance": 10,
+      "city_state_min_distance": 6
+    }
+  },
+  "player": {
+    "civ": "ROME_TRAJAN",
+    "start_units": [
+      "SETTLER",
+      "WARRIOR"
+    ],
+    "start_gold": 10.0
+  },
+  "rome_trajan": {
+    "free_monument_on_found": true,
+    "monument_culture": 2.0,
+    "monument_loyalty": 1.0,
+    "auto_road_and_trading_post_range": 15,
+    "trading_post_gold": 1.0
+  },
+  "difficulty": {
+    "DEITY": {
+      "ai_start_settlers_initial": 1,
+      "ai_bonus_settler_on_city_founded": [
+        1,
+        2
+      ],
+      "ai_start_warriors": 5,
+      "ai_start_builders": 2,
+      "ai_production_bonus": 1.0,
+      "ai_gold_bonus": 1.0,
+      "ai_science_bonus": 0.4,
+      "ai_culture_bonus": 0.4,
+      "ai_faith_bonus": 0.4,
+      "ai_combat_bonus": 4,
+      "ai_combat_xp_bonus": 0.5,
+      "ai_free_boosts": 5,
+      "city_state_ancient_walls": true
+    }
+  },
+  "pantheon_faith_threshold_online": 12.0,
+  "pantheon_pool_size": 20,
+  "terrain": {
+    "_ids": "0 ocean, 1 coast/lake, 2 grassland, 3 plains, 4 desert, 5 tundra, 6 snow, 7 mountain",
+    "names": [
+      "OCEAN",
+      "COAST",
+      "GRASSLAND",
+      "PLAINS",
+      "DESERT",
+      "TUNDRA",
+      "SNOW",
+      "MOUNTAIN"
+    ],
+    "food": [
+      1,
+      1,
+      2,
+      1,
+      0,
+      1,
+      0,
+      0
+    ],
+    "production": [
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0
+    ],
+    "gold": [
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "passable_land": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ],
+    "hills_production": 1,
+    "hills_defense": 3,
+    "base_move_cost": 1,
+    "rough_extra_move_cost": 1
+  },
+  "features": {
+    "_ids": "0 none, 1 woods, 2 rainforest, 3 marsh",
+    "names": [
+      "NONE",
+      "WOODS",
+      "RAINFOREST",
+      "MARSH"
+    ],
+    "food": [
+      0,
+      0,
+      1,
+      1
+    ],
+    "production": [
+      0,
+      1,
+      0,
+      0
+    ],
+    "defense": [
+      0,
+      3,
+      3,
+      -2
+    ],
+    "extra_move_cost": [
+      0,
+      1,
+      1,
+      1
+    ]
+  },
+  "yields": {
+    "city_center_min_food": 2,
+    "city_center_min_production": 1,
+    "palace": {
+      "production": 2,
+      "science": 2,
+      "gold": 5,
+      "culture": 1,
+      "housing": 1
+    },
+    "citizen_science": 0.5,
+    "citizen_culture": 0.3,
+    "food_per_citizen": 2,
+    "work_radius": 3,
+    "tile_score_weights": {
+      "food": 1.0,
+      "production": 1.0,
+      "gold": 0.5,
+      "science": 0.75,
+      "culture": 0.75,
+      "faith": 0.5
+    },
+    "tile_score_weights_note": "Citizen governor default (game automation, not an agent decision). Not exposed to the policy as a reward."
+  },
+  "growth": {
+    "_formula": "food_needed_standard = base + per_pop*(pop-1) + (pop-1)**exponent; online = standard*0.5",
+    "base": 15,
+    "per_pop": 8,
+    "exponent": 1.5,
+    "housing_base": 2,
+    "housing_river": 3,
+    "housing_coast": 1,
+    "housing_granary": 2,
+    "housing_growth_multipliers": {
+      "below_minus_1": 1.0,
+      "at_minus_1": 0.5,
+      "at_cap": 0.25,
+      "cap_plus_5": 0.0
+    }
+  },
+  "border": {
+    "_formula": "culture_needed_standard = base + (per_tile*tiles_acquired)**exponent; online = standard*0.5",
+    "cost_base_standard": 10,
+    "per_tile": 6,
+    "exponent": 1.3,
+    "initial_radius": 1,
+    "max_radius": 3
+  },
+  "purchase": {
+    "unit_gold_per_production": 4.0,
+    "tile_cost_standard": 50.0,
+    "tile_cost_per_distance_standard": 10.0,
+    "max_purchases_per_city_per_turn": 1
+  },
+  "chop": {
+    "yield_standard": {
+      "WOODS": 50.0,
+      "RAINFOREST": 50.0,
+      "MARSH": 0.0,
+      "BONUS_RESOURCE": 50.0
+    },
+    "yield_kind": {
+      "WOODS": "production",
+      "RAINFOREST": "production",
+      "MARSH": "food",
+      "BONUS_RESOURCE": "auto"
+    },
+    "required_tech": {
+      "WOODS": "MINING",
+      "RAINFOREST": "BRONZE_WORKING",
+      "MARSH": "IRRIGATION"
+    }
+  },
+  "boost": {
+    "eureka_fraction": 0.5,
+    "inspiration_fraction": 0.5
+  },
+  "city": {
+    "settle_min_distance": 4,
+    "hp": 200,
+    "walls_hp": 100,
+    "heal_per_turn": 20,
+    "defense_base": 15,
+    "defense_per_pop": 2,
+    "walls_defense": 6,
+    "strike_range": 2,
+    "strike_needs_walls": true,
+    "district_pop_step": 3,
+    "trade_route_range": 15
+  },
+  "combat": {
+    "_formula": "damage = base_damage * exp(exponent * (S_att - S_def)) * U(rand_low, rand_high)",
+    "base_damage": 30.0,
+    "exponent": 0.04,
+    "rand_low": 0.8,
+    "rand_high": 1.2,
+    "hp_penalty_per_10_hp_lost": 1,
+    "fortify_bonus": 4,
+    "promotion_strength": 5,
+    "promotion_heal": 50,
+    "xp_attack": 5,
+    "xp_defend": 3,
+    "xp_vs_barbarian": 2,
+    "promotion_xp": [
+      15,
+      45,
+      90
+    ],
+    "discipline_vs_barbarians": 5
+  },
+  "heal": {
+    "enemy": 10,
+    "neutral": 10,
+    "friendly": 15,
+    "city": 20
+  },
+  "vision": {
+    "unit_radius": 2,
+    "scout_radius": 2,
+    "city_radius": 3
+  },
+  "barbarians": {
+    "initial_camps": 4,
+    "new_camp_every_turns": 5,
+    "max_camps": 12,
+    "camp_min_city_distance": 7,
+    "camp_min_unit_distance": 4,
+    "scout_detect_radius": 6,
+    "alert_delay_turns": 3,
+    "raid_spawn_every_turns": 4,
+    "max_raiders_per_camp": 4,
+    "raider_types": [
+      "WARRIOR",
+      "WARRIOR",
+      "SLINGER"
+    ],
+    "camp_clear_gold_standard": 30.0,
+    "ai_clear_chance_per_turn": 0.12,
+    "ai_clear_radius": 5
+  },
+  "tribal_village": {
+    "ai_pop_chance_per_turn": 0.15,
+    "ai_pop_radius": 6,
+    "rewards": [
+      {
+        "kind": "gold",
+        "amount_standard": 60.0,
+        "weight": 1.0
+      },
+      {
+        "kind": "faith",
+        "amount_standard": 20.0,
+        "weight": 1.0
+      },
+      {
+        "kind": "population",
+        "amount": 1,
+        "weight": 0.6
+      },
+      {
+        "kind": "free_unit",
+        "unit": "SCOUT",
+        "weight": 0.6
+      },
+      {
+        "kind": "free_unit",
+        "unit": "BUILDER",
+        "weight": 0.4
+      },
+      {
+        "kind": "eureka",
+        "weight": 1.0
+      },
+      {
+        "kind": "inspiration",
+        "weight": 1.0
+      }
+    ]
+  },
+  "ai_behaviour": {
+    "_note": "Simplified Deity AI loop (S01 MVP). Not exposed to the agent; only affects world dynamics.",
+    "target_cities": 4,
+    "settler_min_pop": 2,
+    "garrison_per_city": 1,
+    "max_units_per_ai": 12,
+    "settle_search_min": 4,
+    "settle_search_max": 8,
+    "explore_radius": 10,
+    "war_min_turn": 12,
+    "war_capital_distance": 18,
+    "war_declare_chance": 0.02,
+    "war_raiders": 3,
+    "city_state_max_warriors": 3,
+    "pantheon_pick_turn_min": 6,
+    "pantheon_pick_turn_max": 20
+  },
+  "gold": {
+    "min_gold": 0.0,
+    "disband_when_broke": true
+  },
+  "improvements": {
+    "_ids": "0 none, 1 farm, 2 mine, 3 pasture, 4 camp, 5 quarry, 6 plantation",
+    "names": [
+      "NONE",
+      "FARM",
+      "MINE",
+      "PASTURE",
+      "CAMP",
+      "QUARRY",
+      "PLANTATION"
+    ],
+    "food": [
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "production": [
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      0
+    ],
+    "gold": [
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      2
+    ],
+    "required_tech": [
+      null,
+      null,
+      "MINING",
+      "ANIMAL_HUSBANDRY",
+      "ANIMAL_HUSBANDRY",
+      "MINING",
+      "IRRIGATION"
+    ],
+    "action_26_rule": "Resource-specific improvement if the tile has a revealed improvable resource; otherwise MINE on hills, FARM on flat grassland/plains. Tile must be owned by the player, have no feature blocking (woods/rainforest/marsh) unless the resource improvement allows it, and no existing improvement."
+  },
+  "resources": [
+    {
+      "id": 0,
+      "key": "WHEAT",
+      "class": "bonus",
+      "terrain": [
+        2,
+        3
+      ],
+      "flat_only": true,
+      "feature": [
+        0
+      ],
+      "food": 1,
+      "production": 0,
+      "gold": 0,
+      "science": 0,
+      "improvement": "FARM",
+      "reveal_tech": null,
+      "harvest_yield": "food",
+      "harvest_tech": "POTTERY"
+    },
+    {
+      "id": 1,
+      "key": "CATTLE",
+      "class": "bonus",
+      "terrain": [
+        2
+      ],
+      "flat_only": true,
+      "feature": [
+        0
+      ],
+      "food": 1,
+      "production": 0,
+      "gold": 0,
+      "science": 0,
+      "improvement": "PASTURE",
+      "reveal_tech": null,
+      "harvest_yield": "food",
+      "harvest_tech": "ANIMAL_HUSBANDRY"
+    },
+    {
+      "id": 2,
+      "key": "SHEEP",
+      "class": "bonus",
+      "terrain": [
+        2,
+        3,
+        4,
+        5
+      ],
+      "flat_only": false,
+      "hills_only": true,
+      "feature": [
+        0
+      ],
+      "food": 1,
+      "production": 0,
+      "gold": 0,
+      "science": 0,
+      "improvement": "PASTURE",
+      "reveal_tech": null,
+      "harvest_yield": "food",
+      "harvest_tech": "ANIMAL_HUSBANDRY"
+    },
+    {
+      "id": 3,
+      "key": "DEER",
+      "class": "bonus",
+      "terrain": [
+        2,
+        3,
+        5
+      ],
+      "flat_only": false,
+      "feature": [
+        1
+      ],
+      "food": 0,
+      "production": 1,
+      "gold": 0,
+      "science": 0,
+      "improvement": "CAMP",
+      "reveal_tech": null,
+      "harvest_yield": "production",
+      "harvest_tech": "ANIMAL_HUSBANDRY"
+    },
+    {
+      "id": 4,
+      "key": "STONE",
+      "class": "bonus",
+      "terrain": [
+        2,
+        3,
+        4
+      ],
+      "flat_only": false,
+      "feature": [
+        0
+      ],
+      "food": 0,
+      "production": 1,
+      "gold": 0,
+      "science": 0,
+      "improvement": "QUARRY",
+      "reveal_tech": null,
+      "harvest_yield": "production",
+      "harvest_tech": "MINING"
+    },
+    {
+      "id": 5,
+      "key": "BANANAS",
+      "class": "bonus",
+      "terrain": [
+        2,
+        3
+      ],
+      "flat_only": true,
+      "feature": [
+        2
+      ],
+      "food": 1,
+      "production": 0,
+      "gold": 0,
+      "science": 0,
+      "improvement": "PLANTATION",
+      "reveal_tech": null,
+      "harvest_yield": "food",
+      "harvest_tech": "IRRIGATION"
+    },
+    {
+      "id": 6,
+      "key": "LUXURY_PLANTATION",
+      "class": "luxury",
+      "terrain": [
+        2,
+        3
+      ],
+      "flat_only": true,
+      "feature": [
+        0,
+        2
+      ],
+      "food": 0,
+      "production": 0,
+      "gold": 1,
+      "science": 0,
+      "improvement": "PLANTATION",
+      "reveal_tech": null,
+      "note": "generic plantation luxury (citrus/cotton/dyes/silk...) — amenities not modeled"
+    },
+    {
+      "id": 7,
+      "key": "LUXURY_MINE",
+      "class": "luxury",
+      "terrain": [
+        2,
+        3,
+        4,
+        5
+      ],
+      "flat_only": false,
+      "hills_only": true,
+      "feature": [
+        0
+      ],
+      "food": 0,
+      "production": 0,
+      "gold": 2,
+      "science": 0,
+      "improvement": "MINE",
+      "reveal_tech": null,
+      "note": "generic mined luxury (diamonds/jade/silver...)"
+    },
+    {
+      "id": 8,
+      "key": "LUXURY_CAMP",
+      "class": "luxury",
+      "terrain": [
+        2,
+        3,
+        5
+      ],
+      "flat_only": false,
+      "feature": [
+        1,
+        2
+      ],
+      "food": 0,
+      "production": 0,
+      "gold": 1,
+      "science": 0,
+      "improvement": "CAMP",
+      "reveal_tech": null,
+      "note": "generic camp luxury (furs/ivory/truffles)"
+    },
+    {
+      "id": 9,
+      "key": "HORSES",
+      "class": "strategic",
+      "terrain": [
+        2,
+        3
+      ],
+      "flat_only": true,
+      "feature": [
+        0
+      ],
+      "food": 1,
+      "production": 1,
+      "gold": 0,
+      "science": 0,
+      "improvement": "PASTURE",
+      "reveal_tech": "ANIMAL_HUSBANDRY"
+    },
+    {
+      "id": 10,
+      "key": "IRON",
+      "class": "strategic",
+      "terrain": [
+        2,
+        3,
+        4,
+        5
+      ],
+      "flat_only": false,
+      "feature": [
+        0
+      ],
+      "food": 0,
+      "production": 0,
+      "gold": 0,
+      "science": 1,
+      "improvement": "MINE",
+      "reveal_tech": "BRONZE_WORKING"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "_meta": {
+    "schema": "vic666reg/data/techs v0.1",
+    "task_id": "S01",
+    "contract": "docs/CONTRACT_v0.1.md §3 SELECT_TECH slots 0..15 (actions 52..67); obs tech_civic[0..10] = ancient slots 0..10",
+    "sources": [
+      "Civilization VI in-game Civilopedia (technology pages, public)",
+      "https://civilization.fandom.com/wiki/Technology_tree_(Civ6)",
+      "https://civilization.fandom.com/wiki/Eureka_(Civ6)"
+    ],
+    "notes": "cost_online = cost_standard * 0.5. eureka.event names are simulator event hooks. Eurekas whose trigger is not modeled in Stage 1 (natural wonders, naval units, sea resources) use event 'not_modeled' and can never fire (⚠️ 확인 필요). Slots 11..15 are classical-entry reserve techs."
+  },
+  "techs": [
+    {"slot": 0, "key": "POTTERY", "name_ko": "도예", "era": "ANCIENT", "cost_standard": 25, "cost_online": 12.5, "prereqs": [], "eureka": null},
+    {"slot": 1, "key": "ANIMAL_HUSBANDRY", "name_ko": "목축", "era": "ANCIENT", "cost_standard": 25, "cost_online": 12.5, "prereqs": [], "eureka": null},
+    {"slot": 2, "key": "MINING", "name_ko": "채광", "era": "ANCIENT", "cost_standard": 25, "cost_online": 12.5, "prereqs": [], "eureka": null},
+    {"slot": 3, "key": "SAILING", "name_ko": "항해술", "era": "ANCIENT", "cost_standard": 50, "cost_online": 25, "prereqs": [], "eureka": {"event": "found_coastal_city", "count": 1, "text": "Found a city on the Coast."}},
+    {"slot": 4, "key": "ASTROLOGY", "name_ko": "점성술", "era": "ANCIENT", "cost_standard": 50, "cost_online": 25, "prereqs": [], "eureka": {"event": "not_modeled", "count": 1, "text": "Find a Natural Wonder."}},
+    {"slot": 5, "key": "IRRIGATION", "name_ko": "관개", "era": "ANCIENT", "cost_standard": 50, "cost_online": 25, "prereqs": ["POTTERY"], "eureka": {"event": "farm_resource", "count": 1, "text": "Farm a resource."}},
+    {"slot": 6, "key": "ARCHERY", "name_ko": "궁술", "era": "ANCIENT", "cost_standard": 50, "cost_online": 25, "prereqs": ["ANIMAL_HUSBANDRY"], "eureka": {"event": "kill_with_slinger", "count": 1, "text": "Kill a unit with a Slinger."}},
+    {"slot": 7, "key": "WRITING", "name_ko": "문자", "era": "ANCIENT", "cost_standard": 50, "cost_online": 25, "prereqs": ["POTTERY"], "eureka": {"event": "meet_civilization", "count": 1, "text": "Meet another civilization."}},
+    {"slot": 8, "key": "MASONRY", "name_ko": "석조 기술", "era": "ANCIENT", "cost_standard": 80, "cost_online": 40, "prereqs": ["MINING"], "eureka": {"event": "build_quarry", "count": 1, "text": "Build a Quarry."}},
+    {"slot": 9, "key": "BRONZE_WORKING", "name_ko": "청동 기술", "era": "ANCIENT", "cost_standard": 80, "cost_online": 40, "prereqs": ["MINING"], "eureka": {"event": "kill_barbarian", "count": 3, "text": "Kill 3 Barbarians."}},
+    {"slot": 10, "key": "THE_WHEEL", "name_ko": "바퀴", "era": "ANCIENT", "cost_standard": 80, "cost_online": 40, "prereqs": ["MINING"], "eureka": {"event": "mine_resource", "count": 1, "text": "Mine a resource."}},
+    {"slot": 11, "key": "HORSEBACK_RIDING", "name_ko": "기마술", "era": "CLASSICAL", "cost_standard": 120, "cost_online": 60, "prereqs": ["ANIMAL_HUSBANDRY"], "eureka": {"event": "build_pasture", "count": 1, "text": "Build a Pasture."}},
+    {"slot": 12, "key": "IRON_WORKING", "name_ko": "철기", "era": "CLASSICAL", "cost_standard": 120, "cost_online": 60, "prereqs": ["BRONZE_WORKING"], "eureka": {"event": "mine_iron", "count": 1, "text": "Build an Iron Mine."}},
+    {"slot": 13, "key": "CURRENCY", "name_ko": "화폐", "era": "CLASSICAL", "cost_standard": 120, "cost_online": 60, "prereqs": ["WRITING"], "eureka": {"event": "trade_route", "count": 1, "text": "Make a Trade Route."}},
+    {"slot": 14, "key": "CELESTIAL_NAVIGATION", "name_ko": "천문 항법", "era": "CLASSICAL", "cost_standard": 120, "cost_online": 60, "prereqs": ["SAILING", "ASTROLOGY"], "eureka": {"event": "not_modeled", "count": 2, "text": "Improve 2 Sea resources."}},
+    {"slot": 15, "key": "SHIPBUILDING", "name_ko": "조선술", "era": "CLASSICAL", "cost_standard": 200, "cost_online": 100, "prereqs": ["SAILING"], "eureka": {"event": "not_modeled", "count": 2, "text": "Own 2 Galleys."}}
+  ]
+}

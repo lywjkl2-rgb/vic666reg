@@ -1,0 +1,32 @@
+{
+  "_meta": {
+    "schema": "vic666reg/data/policies_pantheons v0.1",
+    "task_id": "S01",
+    "contract": "docs/CONTRACT_v0.1.md §3 SELECT_POLICY slots 0..7 (actions 78..85), SELECT_PANTHEON slots 0..5 (actions 86..91)",
+    "sources": [
+      "Civilization VI in-game Civilopedia (policy card / pantheon belief pages, public)",
+      "https://civilization.fandom.com/wiki/Policy_cards_(Civ6)",
+      "https://civilization.fandom.com/wiki/Pantheon_(Civ6)"
+    ],
+    "notes": "The contract text names data/policies.json + data/pantheons.json for slots; S01 merges both into this single file as listed in CONTRACT §6. Effects are encoded as simulator effect hooks. DIVINE_SPARK has no Stage-1 effect because Great People are not modeled (⚠️ 확인 필요). AI civilizations draw pantheons from a pool of 20 (pantheon_pool_size); picks that land on slots 0..5 make those slots unavailable to the player (public info in-game)."
+  },
+  "policies": [
+    {"slot": 0, "key": "DISCIPLINE", "name_ko": "규율", "type": "military", "unlocked_by": "CODE_OF_LAWS", "effect": {"combat_vs_barbarians": 5}},
+    {"slot": 1, "key": "SURVEY", "name_ko": "측량", "type": "military", "unlocked_by": "CODE_OF_LAWS", "effect": {"recon_xp_multiplier": 2.0}},
+    {"slot": 2, "key": "GOD_KING", "name_ko": "신왕", "type": "economic", "unlocked_by": "CODE_OF_LAWS", "effect": {"capital_faith": 1, "capital_gold": 1}},
+    {"slot": 3, "key": "URBAN_PLANNING", "name_ko": "도시 계획", "type": "economic", "unlocked_by": "CODE_OF_LAWS", "effect": {"city_production": 1}},
+    {"slot": 4, "key": "AGOGE", "name_ko": "아고게", "type": "military", "unlocked_by": "CRAFTSMANSHIP", "effect": {"production_bonus_tag": "agoge", "production_bonus": 0.5}},
+    {"slot": 5, "key": "ILKUM", "name_ko": "일쿰", "type": "economic", "unlocked_by": "CRAFTSMANSHIP", "effect": {"production_bonus_unit": "BUILDER", "production_bonus": 0.3}},
+    {"slot": 6, "key": "MARITIME_INDUSTRIES", "name_ko": "해양 산업", "type": "military", "unlocked_by": "FOREIGN_TRADE", "effect": {"production_bonus_tag": "naval", "production_bonus": 1.0}},
+    {"slot": 7, "key": "COLONIZATION", "name_ko": "식민지화", "type": "economic", "unlocked_by": "EARLY_EMPIRE", "effect": {"production_bonus_unit": "SETTLER", "production_bonus": 0.5}}
+  ],
+  "policy_window_max_toggles": 4,
+  "pantheons": [
+    {"slot": 0, "key": "RELIGIOUS_SETTLEMENTS", "name_ko": "종교 정착지", "effect": {"border_growth_bonus": 0.15}},
+    {"slot": 1, "key": "FERTILITY_RITES", "name_ko": "다산 의식", "effect": {"growth_bonus": 0.1, "free_builder_in_capital": 1}},
+    {"slot": 2, "key": "GOD_OF_THE_FORGE", "name_ko": "대장장이의 신", "effect": {"production_bonus_military": 0.25}},
+    {"slot": 3, "key": "DIVINE_SPARK", "name_ko": "신성한 불꽃", "effect": {"great_person_points": 1}},
+    {"slot": 4, "key": "GODDESS_OF_THE_HUNT", "name_ko": "사냥의 여신", "effect": {"improvement_yield": {"CAMP": {"food": 1, "production": 1}}}},
+    {"slot": 5, "key": "GOD_OF_THE_OPEN_SKY", "name_ko": "열린 하늘의 신", "effect": {"improvement_yield": {"PASTURE": {"culture": 1}}}}
+  ]
+}
