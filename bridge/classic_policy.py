@@ -446,12 +446,13 @@ class VICClassicConquestPolicy(VICClassicPolicy):
             if ram_cnt == 0 and combat_cnt >= 2 and mask[ACT_CITY_PROD_START + 9]:
                 self._prod_picks += 1
                 return ACT_CITY_PROD_START + 9
-            if combat_cnt < 6 and mask[ACT_CITY_PROD_START + 1] and self._prod_picks >= 4:
+            if combat_cnt < 5 and mask[ACT_CITY_PROD_START + 1] and self._prod_picks >= 4:
                 self._prod_picks += 1
                 return ACT_CITY_PROD_START + 1
             if self._prod_picks >= len(self.config.early_unit_opening):
-                # Sustained mid-game conquest production loop (Legion/MAA -> Catapult/Treb -> Archer/Xbow -> Ram/Tower -> Builder)
-                for off in (1, 2, 6, 8, 9, 4, 3):
+                # Alternate bombard/siege (slot 2 Catapult/Trebuchet, slot 9 Ram/Tower) with melee/ranged
+                order = (2, 9, 1, 6, 8, 4, 3) if (self._prod_picks % 3 == 0) else (1, 2, 6, 8, 9, 4, 3)
+                for off in order:
                     idx = ACT_CITY_PROD_START + off
                     if mask[idx]:
                         self._prod_picks += 1
