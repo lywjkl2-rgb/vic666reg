@@ -2,8 +2,10 @@
 
 import argparse
 import json
+from contextlib import nullcontext
 from functools import wraps
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import psutil
@@ -12,7 +14,7 @@ from .map_elites import Archive
 from .mock_env import MockEnv
 from .relay import HORIZONS, TRAIN_SEED_MIN, pool_digest
 from .rewards import terminal
-from .vec_env import SubprocVecEnv, stack
+from .vec_env import EvaluationPool, SubprocVecEnv, stack
 
 MINIBATCH_SIZE = 64
 
@@ -299,48 +301,66 @@ class PPO:
 
     @inference
     def episodes(
-        self, factory, config, seeds, random=False, *, greedy=True, temperature=1.0
+        self,
+        factory,
+        config,
+        seeds,
+        random=False,
+        *,
+        greedy=True,
+        temperature=1.0,
+        eval_jobs=1,
+        pool=None,
+        action_traces=None,
     ):
         """Batch only unfinished games, retaining seed order and terminal metrics."""
         import torch
 
         if not np.isfinite(temperature) or temperature <= 0:
             raise ValueError("temperature must be positive")
-        generator = torch.Generator().manual_seed(7)
-        envs = [factory(config) for _ in seeds]
-        active = {
-            i: env.reset(seed=seed)[0]
-            for i, (env, seed) in enumerate(zip(envs, seeds, strict=True))
-        }
-        rng = np.random.default_rng(7)
-        results = [None] * len(envs)
-        while active:
-            indices = list(active)
-            obs = stack(list(active.values()))
-            if random:
-                actions = [rng.choice(np.flatnonzero(m)) for m in obs["action_mask"]]
-            else:
-                logits = self.forward(tensors(obs, self.device))[0]
-                if greedy:
-                    actions = logits.argmax(-1).cpu().numpy()
+        seeds = list(seeds)
+        rngs = [
+            np.random.default_rng(int(seed) if random else [7, int(seed)])
+            for seed in seeds
+        ]
+        results = [None] * len(seeds)
+        context = (
+            nullcontext(pool)
+            if pool is not None
+            else EvaluationPool(factory, config, min(eval_jobs, len(seeds)))
+        )
+        with context as games:
+            active = games.exchange(enumerate(seeds), reset=True)
+            while active:
+                obs = stack([row[0] for row in active.values()])
+                if random:
+                    actions = [
+                        rngs[i].choice(np.flatnonzero(m))
+                        for i, m in zip(active, obs["action_mask"], strict=True)
+                    ]
                 else:
-                    scaled = (logits - logits.amax(-1, keepdim=True)) / temperature
-                    probs = scaled.masked_fill(
-                        ~torch.as_tensor(obs["action_mask"], device=self.device),
-                        -torch.inf,
-                    ).softmax(-1)
-                    actions = (
-                        torch.multinomial(probs.cpu(), 1, generator=generator)
-                        .flatten()
-                        .numpy()
-                    )
-            for i, a in zip(indices, actions, strict=True):
-                state, _, term, trunc, info = envs[i].step(int(a))
-                if term or trunc:
-                    results[i] = info
-                    del active[i]
-                else:
-                    active[i] = state
+                    logits = self.forward(tensors(obs, self.device))[0]
+                    if greedy:
+                        actions = logits.argmax(-1).cpu().numpy()
+                    else:
+                        scaled = (logits - logits.amax(-1, keepdim=True)) / temperature
+                        probs = scaled.masked_fill(
+                            ~torch.as_tensor(obs["action_mask"], device=self.device),
+                            -torch.inf,
+                        ).softmax(-1)
+                        cdf = np.cumsum(probs.cpu().numpy(), axis=1, dtype=np.float64)
+                        draws = np.array([rngs[i].random() for i in active])
+                        actions = (cdf <= (draws * cdf[:, -1])[:, None]).sum(axis=1)
+                items = list(zip(active, map(int, actions), strict=True))
+                if action_traces is not None:
+                    for i, action in items:
+                        action_traces[i].append(action)
+                active = {}
+                for i, row in games.exchange(items).items():
+                    if row[1] is None:
+                        active[i] = row
+                    else:
+                        results[i] = row[1]
         return results
 
     def evaluate(
@@ -353,6 +373,8 @@ class PPO:
         greedy=True,
         temperature=1.0,
         progress=0.0,
+        eval_jobs=1,
+        pool=None,
     ):
         if not 1 <= seeds <= 100000:
             raise ValueError("validation seeds must stay below the held-out range")
@@ -365,6 +387,8 @@ class PPO:
                     config,
                     block,
                     random,
+                    eval_jobs=eval_jobs,
+                    pool=pool,
                     greedy=greedy,
                     temperature=temperature,
                 )
@@ -454,8 +478,16 @@ def train(
     eval_seeds=8,
     resume=False,
     amp=False,
+    relay_ratio=1.0,
+    eval_jobs=1,
+    eval_interval=1,
 ):
     import torch
+
+    if not 0 <= relay_ratio <= 1:
+        raise ValueError("relay_ratio must be in [0,1]")
+    if min(eval_jobs, eval_interval) < 1:
+        raise ValueError("eval_jobs and eval_interval must be positive")
 
     if relay_pool and factory is MockEnv:
         raise ValueError("Relay pools require the simulator")
@@ -530,19 +562,23 @@ def train(
             previous.get("environment") != factory.__name__
             or previous.get("stage", "ancient") != stage
             or previous.get("relay_sha256") != pool_hash
+            or (relay_pool and previous.get("relay_ratio", 1.0) != relay_ratio)
             or (classical and previous.get("mode") != mode)
             or previous.get("eval_policy", "greedy") != eval_policy
             or previous.get("temperature", 1.0) != temperature
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
-                "Resume with matching stage, classical reward mode and evaluation settings"
+                "Resume with matching stage, relay ratio, classical reward mode and evaluation settings"
             )
         best_tie = previous.get("best_tie", 0.0)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
+        if best_score is None:
+            best_score = -float("inf")
         agent.restore(out / "latest.pt")
-        archive = Archive.load(path)
-    elif path.exists():
+        if np.isfinite(best_score):
+            archive = Archive.load(path)
+    elif path.exists() or (out / "train.jsonl").exists():
         raise FileExistsError("Use --resume or another --out")
     if init_weights:
         agent.restore(init_weights, weights_only=True)
@@ -563,9 +599,15 @@ def train(
         "stage": stage,
         "max_turns": HORIZONS[stage],
     }
-    with SubprocVecEnv(factory, config, workers, relay_pool=relay_pool) as env:
+    best_iteration = previous.get("best_iteration")
+    with (
+        SubprocVecEnv(
+            factory, config, workers, relay_pool=relay_pool, relay_ratio=relay_ratio
+        ) as env,
+        EvaluationPool(factory, config, min(eval_jobs, eval_seeds, 128)) as validation,
+    ):
         obs = env.reset(first_seed)
-        for _ in range(updates):
+        for local_iteration in range(1, updates + 1):
             progress = min(1.0, agent.iteration / 100)
             obs, batch, targets, scores = agent.collect(
                 env,
@@ -580,39 +622,50 @@ def train(
             entropy = entropy_schedule(progress)
             agent.opt.param_groups[0]["lr"] = lr
             loss = agent.update(batch, targets, entropy, target_kl=target_kl)
-            # Evaluate a frozen policy on whole episodes, independent of rollout boundaries.
-            score, bd = agent.evaluate(
-                factory,
-                config,
-                eval_seeds,
-                greedy=eval_policy == "greedy",
-                temperature=temperature,
-                progress=progress,
+            evaluated = (
+                agent.iteration % eval_interval == 0 or local_iteration == updates
             )
-            tie = selection_tie(mode, agent.eval_metrics)
-            ckpt = out / f"elite-{agent.iteration}.pt"
-            if archive.insert(bd, score, ckpt, tie):
-                agent.save(ckpt)
-            archive.save(path)
-            # Keep PPO selection independent of mutated MAP-Elites candidates.
-            # Rejected proposals remain visible in the log and the archive.
-            # On a classical tie prefer the latest equally ranked candidate.
-            improved = score > best_score or (
-                classical and score == best_score and tie >= best_tie
-            )
-            if improved:
-                best_tie = tie
-                best_score = score
-                agent.save(out / "best_ppo.pt")
-            below_threshold = (
-                max_score_drop is not None and best_score - score > max_score_drop
-            )
-            drop_streak = drop_streak + 1 if below_threshold else 0
-            rollback = drop_streak >= rollback_patience
-            if rollback:
-                iteration = agent.iteration
-                agent.restore(out / "best_ppo.pt")
-                agent.iteration = iteration
+            improved = rollback = False
+            agent.eval_metrics = {}
+            score = bd = None
+            start = perf_counter()
+            if evaluated:
+                # Evaluate a frozen policy on whole episodes, independent of rollout boundaries.
+                score, bd = agent.evaluate(
+                    factory,
+                    config,
+                    eval_seeds,
+                    pool=validation,
+                    greedy=eval_policy == "greedy",
+                    temperature=temperature,
+                    progress=progress,
+                )
+                tie = selection_tie(mode, agent.eval_metrics)
+                ckpt = out / f"elite-{agent.iteration}.pt"
+                if archive.insert(bd, score, ckpt, tie):
+                    agent.save(ckpt)
+                archive.save(path)
+                # Keep PPO selection independent of mutated MAP-Elites candidates.
+                # Rejected proposals remain visible in the log and the archive.
+                # On a classical tie prefer the latest equally ranked candidate.
+                improved = score > best_score or (
+                    classical and score == best_score and tie >= best_tie
+                )
+                if improved:
+                    best_iteration = agent.iteration
+                    best_tie = tie
+                    best_score = score
+                    agent.save(out / "best_ppo.pt")
+                below_threshold = (
+                    max_score_drop is not None and best_score - score > max_score_drop
+                )
+                drop_streak = drop_streak + 1 if below_threshold else 0
+                rollback = drop_streak >= rollback_patience
+                if rollback:
+                    iteration = agent.iteration
+                    agent.restore(out / "best_ppo.pt")
+                    agent.iteration = iteration
+            eval_seconds = perf_counter() - start if evaluated else 0.0
             kl_stops += int(agent.kl_stopped)
             fraction = agent.kl_batches_completed / agent.kl_batches_total
             next_lr = lr
@@ -639,7 +692,13 @@ def train(
                 iteration=agent.iteration,
                 rolled_back=rollback,
                 retained_fitness=best_score if rollback else score,
-                best_ppo_fitness=best_score,
+                best_ppo_fitness=best_score if np.isfinite(best_score) else None,
+                best_iteration=best_iteration,
+                evaluated=evaluated,
+                eval_interval=eval_interval,
+                eval_jobs=eval_jobs,
+                eval_seconds=eval_seconds,
+                relay_ratio=relay_ratio if relay_pool else 0.0,
                 best_tie=best_tie,
                 best_updated=improved,
                 completed_episodes=len(scores),
@@ -667,7 +726,7 @@ def train(
                 eval_seeds=eval_seeds,
                 environment=factory.__name__,
                 progress=progress,
-                bd=bd.tolist(),
+                bd=bd.tolist() if evaluated else None,
                 loss=loss,
                 fitness=score,
                 reward=float(np.mean(scores)) if scores else None,
@@ -695,6 +754,24 @@ if __name__ == "__main__":
     parser.add_argument("--stage", choices=HORIZONS, default="ancient")
     parser.add_argument(
         "--bootstrap-on-truncation", action=argparse.BooleanOptionalAction
+    )
+    parser.add_argument(
+        "--relay-ratio",
+        type=float,
+        default=1.0,
+        help="Probability of restoring a snapshot on each training reset with --relay-pool",
+    )
+    parser.add_argument(
+        "--eval-jobs",
+        type=int,
+        default=1,
+        help="Parallel simulator processes for validation (1 runs locally)",
+    )
+    parser.add_argument(
+        "--eval-interval",
+        type=int,
+        default=1,
+        help="Validate every N updates and on the last update",
     )
     parser.add_argument("--relay-pool", type=Path)
     parser.add_argument("--init-weights", type=Path)

@@ -81,16 +81,42 @@ def summarize(infos, rows, classical):
     }
 
 
-def evaluate_group(task, *, factory, config, seeds, temperature):
+def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
     name, path, policy = task
     torch.set_num_threads(1)
     if path is None:
         return [baseline(s, name, config, factory) for s in seeds]
     agent = PPO()
     agent.restore(path, weights_only=True)
-    return agent.episodes(
-        factory, config, seeds, greedy=policy == "greedy", temperature=temperature
+    traces = [[] for _ in seeds] if record else None
+    infos = agent.episodes(
+        factory,
+        config,
+        seeds,
+        greedy=policy == "greedy",
+        temperature=temperature,
+        action_traces=traces,
     )
+    if record:
+        for info, actions in zip(infos, traces, strict=True):
+            info["actions"] = actions
+    return infos
+
+
+def write_card(path, config, name, seed, info):
+    from sim.replay_inspector import format_strategy_card, record_episode_trace
+
+    actions = iter(info["actions"])
+    trace = record_episode_trace(
+        Civ6EraEnv(config), lambda obs: next(actions), seed, policy_name=name
+    )
+    if next(actions, None) is not None or not np.array_equal(
+        trace["outcome"]["behavior_descriptor"], info["behavior_descriptor"]
+    ):
+        raise ValueError("Replay diverged from the evaluated episode")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(format_strategy_card(trace), encoding="utf-8")
+    return {"policy": name, "seed": seed, "path": str(path)}
 
 
 BD_AXES = (
@@ -133,7 +159,11 @@ def compare(
     seed_start=200000,
     factory=Civ6EraEnv,
     jobs=1,
+    strategy_card_out=None,
 ):
+    if strategy_card_out and factory is not Civ6EraEnv:
+        raise ValueError("Strategy cards require --env sim")
+    candidate = None
     seeds = range(seed_start, seed_start + 30)
     if seed_start < 200000 or seeds.stop > 300000:
         raise ValueError("Expected held-out seeds in [200000, 300000)")
@@ -165,6 +195,7 @@ def compare(
         factory=factory,
         config=config,
         seeds=seeds,
+        record=strategy_card_out is not None,
         temperature=temperature,
     )
     # Keep complete policy batches together for reproducible stochastic actions.
@@ -202,6 +233,15 @@ def compare(
             summaries[name] = summarize(infos, rows, classical)
 
             if name not in baselines:
+                if strategy_card_out:
+                    # Rank only learned policies. Replay a game nearest their mean score.
+                    mean = summaries[name]["score"]
+                    rank = (mean, summaries[name]["survival_rate"])
+                    if candidate is None or rank > candidate[0]:
+                        i = min(
+                            range(len(rows)), key=lambda i: abs(rows[i].score - mean)
+                        )
+                        candidate = (rank, name, seeds[i], infos[i])
                 for ref in baselines:
                     comparisons.append(
                         asdict(compare_strategies(name, rows, ref, groups[ref]))
@@ -216,7 +256,13 @@ def compare(
                 comparisons.append(
                     asdict(compare_strategies(a, groups[a], b, groups[b]))
                 )
+    extra = {}
+    if strategy_card_out:
+        if candidate is None:
+            raise ValueError("Strategy cards require a learned policy")
+        extra["strategy_card"] = write_card(strategy_card_out, config, *candidate[1:])
     return {
+        **extra,
         "metrics": details,
         "stage": stage,
         "environment": factory.__name__,
@@ -231,6 +277,7 @@ def compare(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("runs", nargs="+", type=Path)
+    parser.add_argument("--strategy-card-out", type=Path)
     parser.add_argument("--output", type=Path, default=Path("runs/comparison.json"))
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
     parser.add_argument("--stage", choices=HORIZONS, default="ancient")
@@ -252,6 +299,7 @@ if __name__ == "__main__":
                 args.seed_start,
                 MockEnv if args.env == "mock" else Civ6EraEnv,
                 jobs=args.jobs,
+                strategy_card_out=args.strategy_card_out,
             ),
             allow_nan=False,
             indent=2,
