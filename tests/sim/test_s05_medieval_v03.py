@@ -377,7 +377,8 @@ def test_t56_relay_snapshot_restores_bit_for_bit(menv: Civ6EraEnv, seed: int, tm
 
 
 def test_t56_snapshot_keeps_medieval_state(menv: Civ6EraEnv) -> None:
-    snap = play_to_era_relay(menv, VICRandomPolicy(1).select_action, 1, target_era=2)
+    snap = play_to_era_relay(menv, VICRandomPolicy(0).select_action, 0, target_era=2)
+    # S07: seed 1 -> 0 (CONTRACT v0.3.2 changed the random medieval trajectory; seed 1 no longer reaches T56)
     assert snap is not None
     w = menv.world
     w.p["tech_done"][w.r.tech_by_key["CASTLES"]] = True

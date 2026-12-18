@@ -278,7 +278,7 @@ def _hash_run(env: Civ6EraEnv, obs: dict, n: int, seed: int) -> list[str]:
     return out
 
 
-@pytest.mark.parametrize("seed", [2, 4])
+@pytest.mark.parametrize("seed", [3, 4])  # S07: seed 2 -> 3 (seed 2 no longer reaches T56 under v0.3.2)
 def test_t56_snapshot_with_catapults_is_deterministic(menv: Civ6EraEnv, seed: int) -> None:
     snap = play_to_era_relay(menv, VICRandomPolicy(seed).select_action, seed, target_era=2)
     assert snap is not None
