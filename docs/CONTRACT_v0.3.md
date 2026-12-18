@@ -1,6 +1,6 @@
-# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.3 — Stage 4 시대 릴레이 & 중세 시대)
+# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.3.1 — Stage 4 시대 릴레이 & 중세 시대)
 
-> **문서 상태**: 확정 (`v0.3` · Stage 4 시대 릴레이 커리큘럼 + 중세 정복전 `T1~T80` 기준)  
+> **문서 상태**: 확정 (`v0.3.1` · `H06` 통합 감사 및 `S05.md §7` 중세 공성·밸런스 결정 반영 · Stage 4 `T1~T80` 기준)  
 > **하위 호환성**:
 > - `config["stage"] = "ancient"` (`max_turns=30`) → `CONTRACT v0.1.1`과 100% 동일.
 > - `config["stage"] = "classical"` (`max_turns=55`) → `CONTRACT v0.2.1`과 100% 동일.
@@ -10,13 +10,13 @@
 
 ## 1. Stage 4 확장 범위 (`stage="medieval"` & 시대 릴레이 커리큘럼)
 
-| 항목 | Stage 3 (`v0.2.1`, `"classical"`) | **Stage 4 (`v0.3`, `"medieval"` + 릴레이)** |
+| 항목 | Stage 3 (`v0.2.1`, `"classical"`) | **Stage 4 (`v0.3.1`, `"medieval"` + 릴레이)** |
 |---|---|---|
 | `stage` / `max_turns` | `"classical"` / `55` | **`"medieval"` / `80`** (`T1~T30` 고대 + `T31~T55` 고전 + **`T56~T80` 중세**) |
 | 시대 릴레이 시작 (`Era Relay`) | `T31` 스냅샷 풀 (`sim/snapshot_pool.py`) | **`T31` 고전 릴레이(`T31~T55`)** + **`T56` 중세 릴레이(`T56~T80`)** 공식 지원 (`reset(options={"snapshot": ...})`) |
-| 핵심 목표 (승패 사건) | 주요 AI 수도 1곳 이상 점령 (`+1.0`) vs 수도 함락 (`-1.0`) | 동일 (단, 중세 방어선: 중세 성벽·석궁병·기사·공성탑 공방까지 확장) |
-| 시대 전환 | `T30 → T31` (고대→고전) | + **`T55 → T56` (고전→중세 시대 전환)**: `era_score` 판정 및 중세 시대 효과 적용 |
-| 중세 핵심 유닛/건물 | 군단병·목욕탕·공성추·고대 성벽 | **무장병(`MAN_AT_ARMS`) · 석궁병(`CROSSBOWMAN`) · 기사(`KNIGHT`) · 공성탑(`SIEGE_TOWER`) · 중세 성벽(`MEDIEVAL_WALLS`)** |
+| 핵심 목표 (승패 사건) | 주요 AI 수도 1곳 이상 점령 (`+1.0`) vs 수도 함락 (`-1.0`) | 동일 (중세 방어선: 중세 성벽·석궁병·기사·공성탑·**투석기/트레뷰셋** 공방까지 확장) |
+| 시대 전환 | `T30 → T31` (고대→고전) | + **`T55 → T56` (고전→중세 시대 전환)**: 고전 구간 `era_score` 증분 판정 및 중세 시대 효과 적용 |
+| 중세 핵심 유닛/건물 | 군단병·목욕탕·공성추·고대 성벽 | **무장병(`MAN_AT_ARMS`) · 석궁병(`CROSSBOWMAN`) · 기사(`KNIGHT`) · 투석기(`CATAPULT`) · 트레뷰셋(`TREBUCHET`) · 공성탑(`SIEGE_TOWER`) · 중세 성벽(`MEDIEVAL_WALLS`)** |
 
 ---
 
@@ -24,57 +24,60 @@
 
 ### 2.1 점진적 생산 슬롯 승급 (`CITY_PRODUCE 30..45` & `UNIT_UPGRADE 95`)
 
-`stage="medieval"`에서는 기존 생산 슬롯 인덱스를 유지하되, 상위 중세 기술이 완료되면 문명 6 공식 유닛 교체 규칙에 따라 해당 슬롯이 중세 유닛/성벽으로 자동 승급됩니다(전략 자원 부족 시 하위 유닛 폴백 규칙 유지).
+`stage="medieval"`에서는 기존 생산 슬롯 인덱스를 유지하되, 상위 기술 완료 시 문명 6 공식 유닛 교체 규칙에 따라 해당 슬롯이 승급됩니다(전략 자원 부족 시 하위 유닛 폴백 유지).
 
-| 슬롯 (행동) | 고전 (`v0.2.1`) | **중세 (`v0.3`, 해금 기술)** | 주요 스펙 (온라인 `0.5x`, 출처: Civ 6 GS 공개 위키) | 업그레이드 경로 (`action 95`) |
+| 슬롯 (행동) | 고전 (`v0.2.1`) | **중세 (`v0.3.1`, 해금 기술)** | 주요 스펙 (온라인 `0.5x`, 출처: Civ 6 GS 공개 위키) | 업그레이드 경로 (`action 95`) |
 |---|---|---|---|---|
-| `slot 1 (31)` | `LEGION` (철 10) / 폴백 `WARRIOR` | **`MAN_AT_ARMS`** (`APPRENTICESHIP`) | CS `45`, 표준 비용 `160` (온라인 `80`), 온라인 철 `10` (부족 시 `WARRIOR` 폴백) | `LEGION(110) → MAN_AT_ARMS(160)` (`55G` + 철 10) |
+| `slot 1 (31)` | `LEGION` (철 10) / 폴백 `WARRIOR` | **`MAN_AT_ARMS`** (`APPRENTICESHIP`) | CS `45`, 표준 `160` (온라인 `80`), 온라인 철 `10` (부족 시 `WARRIOR` 폴백) | `LEGION(110) → MAN_AT_ARMS(160)` (`55G` + 철 10) |
+| `slot 2 (32)` | `SLINGER` | **`CATAPULT`** (`ENGINEERING`) → **`TREBUCHET`** (`MACHINERY`) [`v0.3.1` 신규] | **공성 원거리(Bombard, 사거리 2, 모든 성벽에 100% 피해)**: `CATAPULT` (방어 CS `23` / 포격 `35`, 표준 `120` 온라인 `60`), `TREBUCHET` (방어 CS `35` / 포격 `45`, 표준 `200` 온라인 `100`) | `CATAPULT(120) → TREBUCHET(200)` (`85G`) |
 | `slot 6 (36)` | `ARCHER` | **`CROSSBOWMAN`** (`MACHINERY`) | 원거리 CS `40` / 방어 CS `30`, 표준 `180` (온라인 `90`) | `ARCHER(60) → CROSSBOWMAN(180)` (`125G`) |
 | `slot 8 (38)` | `HEAVY_CHARIOT` | **`KNIGHT`** (`STIRRUPS`) | CS `50`, 이동 `4`, 표준 `220` (온라인 `110`), 온라인 철 `10` (부족 시 `HEAVY_CHARIOT` 폴백) | `HEAVY_CHARIOT(65) → KNIGHT(220)` (`160G` + 철 10) |
-| `slot 9 (39)` | `BATTERING_RAM` | **`SIEGE_TOWER`** (`CONSTRUCTION`) | 지원 유닛, 표준 `100` (온라인 `50`) — **고대·중세 성벽 모두 인접 시 근접 100% 관통** | 업그레이드 없음 |
+| `slot 9 (39)` | `BATTERING_RAM` | **`SIEGE_TOWER`** (`CONSTRUCTION`) [`H06` 확정: 고대·중세 성벽 모두 커버하므로 단종 허용] | 지원 유닛, 표준 `100` (온라인 `50`) — **성벽 관통(도시 HP 직접 85% 피해)** | 업그레이드 없음 |
 | `slot 13 (43)` | `ANCIENT_WALLS` (`wall_hp=100`) | **`MEDIEVAL_WALLS`** (`CASTLES`, 고대 성벽 보유 도시 한정) | 추가 방벽 `wall_hp +200` (최대 `300`), 도시 CS `+3` 추가(누적 `+6`), 표준 `225` (온라인 `112.5`) | — |
 
 - **업그레이드 골드 공식 (`v0.2.1` 동일)**: `(2 × (new_cost_std − old_cost_std) + 10) × speed_mult`.
-- **중세 성벽 vs 공성추/공성탑 규칙 (`v0.3`)**:
-  - `ANCIENT_WALLS` (`wall_level == 1`): 공성추(`BATTERING_RAM`) 또는 공성탑(`SIEGE_TOWER`) 인접 시 근접 `100%` 피해 (미인접 시 근접 `×0.15`, 원거리 `×0.50`).
-  - `MEDIEVAL_WALLS` (`wall_level == 2`): **공성추 무효**(근접 `×0.15` 유지), **공성탑(`SIEGE_TOWER`) 인접 시에만 근접 `100%` 피해** (원거리 `×0.50`, 문명 6 GS 공식 규칙).
+- **성벽 vs 공성추 / 공성탑 / 공성 원거리(Bombard) 규칙 (`v0.3.1` 개정 — `S05` 중세 수도 점령 불가 해결)**:
+  - **일반 근접 유닛 (지원 없음)**: `wall_hp > 0` 도시 공격 시 성벽에 `×0.15` 피해.
+  - **일반 원거리 유닛 (`ARCHER`, `CROSSBOWMAN` 등)**: `wall_hp > 0` 도시 공격 시 성벽에 `×0.50` 피해.
+  - **공성 원거리 유닛 (`CATAPULT`, `TREBUCHET`, `bombard=true`)**: 사거리 2에서 반격 없이 성벽(`wall_hp`) 및 도시 HP에 **`×1.00` 정상 피해** (성벽 파괴 및 도시 HP 압박의 핵심 수단).
+  - **공성추 (`BATTERING_RAM`)**: `ANCIENT_WALLS` (`wall_level == 1`) 인접 시 근접 `×1.00`을 성벽(`wall_hp`)에 적용. `MEDIEVAL_WALLS` (`wall_level == 2`)에는 무효(`×0.15` 유지).
+  - **공성탑 (`SIEGE_TOWER`) — 문명 6 GS 공식 성벽 관통 규칙 (`v0.3.1`)**: `ANCIENT_WALLS` 또는 `MEDIEVAL_WALLS` 보유 도시에 인접(거리 1)한 아군 공성탑이 존재하면, 근접 공격은 성벽을 우회해 **피해의 `85%`를 도시 본체 HP(`city.hp`, 최대 200)에 직접 가하고 `15%`를 성벽(`wall_hp`)에 가합니다** (`city.hp <= 0` 도달 시 성벽 잔여 여부와 무관하게 점령 가능 — 문명 6 GS 공식 메커니즘).
 
 ### 2.2 중세 기술 티어-2 슬롯 승급 (`SELECT_TECH 52..67`, `stage="medieval"` 전용)
-
-`Discrete(96)` 차원을 늘리지 않고 중세 핵심 4기술을 연구할 수 있도록, `stage="medieval"`에서만 선행 고전 기술이 완료된 4개 슬롯이 자동으로 대응 중세 기술로 승급됩니다.
 
 | 기술 슬롯 (행동) | 1차 고전 기술 | **2차 중세 기술 (선행 완료 시 자동 승급)** | 해금 효과 |
 |---|---|---|---|
 | `slot 11 (63)` | `HORSEBACK_RIDING` | **`STIRRUPS`** (등자) | `KNIGHT` 해금 |
 | `slot 12 (64)` | `IRON_WORKING` | **`APPRENTICESHIP`** (도제 제도) | `MAN_AT_ARMS` 해금, 모든 광산 생산 `+1` |
-| `slot 14 (66)` | `ENGINEERING` | **`MACHINERY`** (기계공학) | `CROSSBOWMAN` 해금 |
+| `slot 14 (66)` | `ENGINEERING` | **`MACHINERY`** (기계공학) | `CROSSBOWMAN` · **`TREBUCHET`** 해금 (`ENGINEERING` 완료 시 `CATAPULT` 선행 해금) |
 | `slot 15 (67)` | `CONSTRUCTION` | **`CASTLES`** (성곽) | `MEDIEVAL_WALLS` 해금 |
 
 ### 2.3 관측 텐서 확장 의미 (`shape`/`dtype` 100% 동일)
 
 - `global[1]`: 현재 세계 시대 내 진행도 `(turn - era_start) / era_len` (`T1~30`, `T31~55`, `T56~80`).
 - `global[26]`: `current_era` (`0.0` = 고대, `1.0` = 고전, **`2.0` = 중세**).
-- `tech_civic[26..30]`: `stage="ancient"`/`"classical"`에서는 기존과 동일(`0.0 / 0.5 / 1.0`). `stage="medieval"`에서는 승급 가능 4슬롯(`11, 12, 14, 15`)이 `0.0`(미연구) → `0.25`(고전 유레카) → `0.5`(고전 완료) → `0.75`(중세 유레카) → `1.0`(중세 완료)로 표현됩니다.
+- `tech_civic[26..30]`: `stage="ancient"`/`"classical"`에서는 `0.0 / 0.5 / 1.0`. `stage="medieval"`에서는 승급 4슬롯(`11, 12, 14, 15`)이 `0.0`(미연구) → `0.25`(고전 유레카) → `0.5`(고전 완료) → `0.75`(중세 유레카) → `1.0`(중세 완료).
 
 ---
 
 ## 3. 시대 릴레이 커리큘럼 (`Era Relay`) 계약 (`sim/snapshot_pool.py` ↔ `rl/ppo.py`)
 
-`A04` 분석 결과 `T1`부터 시작하면 전체 스텝의 ~60%가 고대 시대에 소모되어 고전·중세 정복전 샘플 효율이 낮아집니다. Stage 4부터 다음 릴레이 인터페이스를 표준화합니다.
-
-1. **스냅샷 풀 형식**: `sim/snapshot_pool.py`의 JSONL 파일(한 줄 = `export_snapshot()` 1건).
-   - `play_to_era_relay(env, policy, seed, target_era=1)` (`target_era=1`: `T31` 고전 시작, `target_era=2`: `T56` 중세 시작).
-2. **환경 복원 계약**:
-   - `env.load_snapshot(snap)` 또는 `env.reset(options={"snapshot": snap})`으로 즉시 해당 시대 첫 결정에서 에피소드를 시작합니다.
-   - `stage`가 다른 스냅샷 전달 시 `ValueError`를 발생시킵니다.
-3. **학습기 커리큘럼 (`rl/ppo.py`)**:
-   - `--relay-pool <path.jsonl>` 옵션 지정 시, 워커가 에피소드 초기화마다 풀에서 스냅샷을 무작위 샘플링해 `T31~T55`(고전 정복 집중) 또는 `T56~T80`(중세 정복 집중)을 고속 학습합니다.
-   - 릴레이 학습으로 획득한 가중치는 `--init-weights`로 **전체 `T1~T55` / `T1~T80` End-to-End 파인튜닝**에 전이하며, 공식 평가(`rl/eval_compare.py`)는 **반드시 `T1` 시작 미학습 시드**로 수행합니다(평가 편향 차단).
+1. **스냅샷 풀 형식**: `sim/snapshot_pool.py` JSONL (`play_to_era_relay(env, policy, seed, target_era=1|2)`).
+2. **환경 복원**: `env.load_snapshot(snap)` / `env.reset(options={"snapshot": snap})`, 단계 불일치 시 `ValueError`.
+3. **학습기 연동**: `--relay-pool <path.jsonl>`로 학습 시드 `1000000+` 대역 스냅샷만 샘플링하며, 공식 held-out 평가(`rl/eval_compare.py`)는 반드시 `T1` 시작 미학습 시드(`200000+`)와 순수 `sparse` 점수로 수행합니다.
 
 ---
 
-## 4. `T55 → T56` 중세 시대 전환 & Deity AI 중세 강화 (`calibration_targets`)
+## 4. `T55 → T56` 중세 전환 · Deity AI 중세 완만화 · `behavior_descriptor` (`v0.3.1`)
 
-- `T55` 종료 시 고전 동안 누적한 시대 점수 증가분으로 중세 황금기/평범기/암흑기를 판정합니다(초기 MVP 기준 `dark_delta < 6`, `golden_delta >= 14`, `calibration_targets` 기록).
-- Deity AI 중세 강화(단순화 MVP, `calibration_targets` 기록): `T56`부터 AI 수도가 `MEDIEVAL_WALLS`를 보강하고, AI 공격대/방어대가 `MAN_AT_ARMS` / `CROSSBOWMAN`으로 순차 업그레이드됩니다.
-- `behavior_descriptor` (`[0, 1]^4`)와 `episode_metrics`(19키)는 `v0.2.1` 스키마를 그대로 유지합니다.
+- **`T55` 고전→중세 MVP 시대 판정 임계값 (`v0.3.1` · `🔄 의도된 변경` · `calibration_targets`)**:
+  - `S05` 실측에서 고전 구간 증분 중앙값이 `2~3`점(암흑기 `73~87%`)에 머물렀으므로, 불가사의·위인 미구현 MVP 구간에서는 **`dark_delta = 3` (`delta < 3` 암흑기), `golden_delta = 8` (`delta >= 8` 황금기)**로 조정합니다(실기 로그 도착 시 L2 재보정).
+- **Deity AI 중세 강화 완만화 (`v0.3.1` · `🔄 의도된 변경` · `calibration_targets`)**:
+  - `S05`의 `T56` 즉시 중세 성벽 + 턴당 2기 무료 업그레이드는 `T60` 수도를 공략 불가능한 `CS 58+` 벙커로 만들었습니다.
+  - **`v0.3.1` 기준**: Deity AI 수도 `MEDIEVAL_WALLS` 보강은 **`T62`**부터 적용(고전 성벽 `T35`와 동일한 +5~6턴 유예), AI 무료 중세 업그레이드는 **2턴당 최대 1기**(`turn >= 56 and turn % 2 == 0`)로 완화합니다.
+- **`behavior_descriptor` (`[0, 1]^4`, `stage="medieval"` `T80` 스케일 공식 확정 — `S05 §7.4`)**:
+  - `[0]` `bd_expansion`: `clip((cities_count - 1) / 6.0, 0, 1)`
+  - `[1]` `bd_military_share`: 군사 투자 비용 ÷ 총 투자 비용
+  - `[2]` `bd_chop_aggression`: `clip(chops_performed / 10.0, 0, 1)`
+  - `[3]` `bd_exploration_ratio`: `clip(explored_tiles / 550.0, 0, 1)`
+- `episode_metrics`(19키) 스키마는 `v0.2.1`과 동일하게 유지합니다.
