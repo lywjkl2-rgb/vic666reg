@@ -154,7 +154,8 @@ def test_builder_improve_and_chop_are_both_free_choices(env: Civ6EraEnv) -> None
     food0, prog0, ovf0 = city["food"], list(city["prog"]), city["overflow"]
     w.chop(u)  # harvest WHEAT -> food burst into the owning city
     assert w.p["chops"] == 1
-    assert city["food"] == pytest.approx(food0 + 50.0 * 0.5)
+    expected = 25.0 * (1.0 + 9.0 * w.chop_progress()) * 0.5  # GS harvest formula, ONLINE speed
+    assert city["food"] == pytest.approx(food0 + expected)
     assert city["prog"] == prog0 and city["overflow"] == ovf0
     assert w.resource[u["r"], u["c"]] == -1
 

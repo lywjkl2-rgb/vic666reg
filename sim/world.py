@@ -171,6 +171,7 @@ class World:
                 "builders_trained": 0,
                 "pantheon_turn": int(self.rng.integers(int(ab["pantheon_pick_turn_min"]), int(ab["pantheon_pick_turn_max"]) + 1)),
                 "pantheon_done": False,
+                "best_melee": 0,
             })
 
         # player economy & research
@@ -357,6 +358,9 @@ class World:
             "attacked": False, "done": False, "role": role, "tr": -1, "tc": -1, "home": -1, "stuck": 0,
         }
         self.units[uid] = u
+        if self.it_class[ut] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY):
+            pl = self.players[owner]
+            pl["best_melee"] = max(int(pl.get("best_melee", 0)), self.it_combat[ut])
         if self.it_military[ut]:
             self.mil[pos] = uid
         else:
@@ -473,6 +477,7 @@ class World:
         self.village[r, c] = 0
         if u["owner"] != PLAYER:
             return
+        self._moment("tribal_village")
         tv = self.C["tribal_village"]["rewards"]
         w = np.asarray([x["weight"] for x in tv], dtype=np.float64)
         k = int(self.rng.choice(len(tv), p=w / w.sum()))
@@ -526,12 +531,24 @@ class World:
         return s
 
     def city_strength(self, city: dict[str, Any]) -> float:
-        cc = self.C["city"]
-        s = float(cc["defense_base"]) + float(cc["defense_per_pop"]) * city["pop"]
+        """City combat (Civ6): max(10, best melee CS ever - 10, garrison CS) + palace/hills/districts/walls."""
+        d = self.C["city"]["defense"]
+        owner = city["owner"]
+        r, c = city["r"], city["c"]
+        base = max(float(d["min_strength"]),
+                   float(self.players[owner].get("best_melee", 0)) - float(d["best_melee_offset"]))
+        gid = int(self.mil[r, c])
+        if gid >= 0 and self.units[gid]["owner"] == owner:
+            base = max(base, float(self.it_combat[self.units[gid]["type"]]))
+        s = base
+        if "PALACE" in city["bld"]:
+            s += float(d["capital_palace"])
+        if self.hills[r, c]:
+            s += float(d["hills"])
+        s += float(d["per_district"]) * sum(1 for b in city["bld"] if b in ("HOLY_SITE", "CAMPUS"))
         if city["walls"]:
-            s += float(cc["walls_defense"])
-        s += self.C["terrain"]["hills_defense"] * int(self.hills[city["r"], city["c"]])
-        if 1 <= city["owner"] < self.n_major:
+            s += float(d["ancient_walls"])
+        if 1 <= owner < self.n_major:
             s += float(self.diff["ai_combat_bonus"])
         return s
 
@@ -1285,6 +1302,22 @@ class World:
                 return "BONUS_RESOURCE"
         return None
 
+    def chop_progress(self) -> float:
+        ch = self.C["chop"]
+        return max(sum(self.p["tech_done"]) / float(ch["total_techs"]),
+                   sum(self.p["civic_done"]) / float(ch["total_civics"]))
+
+    def chop_yields(self, kind: str, r: int, c: int) -> dict[str, float]:
+        """GS harvest formula: base * (1 + 9 * progress) * speed, per yield type."""
+        ch = self.C["chop"]
+        mult = (1.0 + float(ch["progress_scale"]) * self.chop_progress()) * self.speed
+        out: dict[str, float] = {}
+        for ykind, base in ch["base_yields"][kind].items():
+            if ykind == "auto":
+                ykind = self.r.resources[int(self.resource[r, c])].get("harvest_yield", "food")
+            out[ykind] = out.get(ykind, 0.0) + float(base) * mult
+        return out
+
     def builder_can_act(self, u: dict[str, Any]) -> tuple[bool, bool]:
         """(can_improve, can_chop) for a player builder on its current tile."""
         if self.it_class[u["type"]] != UNIT_CLASS_BUILDER or u["charges"] <= 0 or u["mp"] <= 0:
@@ -1325,23 +1358,24 @@ class World:
         r, c = u["r"], u["c"]
         kind = self.chop_kind(r, c)
         assert kind is not None
-        ch = self.C["chop"]
-        amount = float(ch["yield_standard"][kind]) * self.speed
-        ykind = ch["yield_kind"][kind]
+        gains = self.chop_yields(kind, r, c)
         if kind == "BONUS_RESOURCE":
-            ykind = self.r.resources[int(self.resource[r, c])].get("harvest_yield", "food")
             self.resource[r, c] = -1
         else:
             self.feature[r, c] = F_NONE
         city = self.cities[int(self.tile_city[r, c])]
-        if ykind == "production":
+        prod = gains.get("production", 0.0)
+        if prod > 0:
             if city["prod"] >= 0:
-                city["prog"][city["prod"]] += amount
+                city["prog"][city["prod"]] += prod
             else:
-                city["overflow"] += amount
-            self.p["cum_production"] += amount
-        elif amount > 0:
-            city["food"] += amount
+                city["overflow"] += prod
+            self.p["cum_production"] += prod
+        if gains.get("food", 0.0) > 0:
+            city["food"] += gains["food"]
+        if gains.get("gold", 0.0) > 0:
+            self.p["gold"] += gains["gold"]
+            self.p["cum_gold"] += gains["gold"]
         if u["owner"] == PLAYER:
             self.p["chops"] += 1
         self._use_charge(u)
@@ -1396,6 +1430,7 @@ class World:
                     self._moment("meet_civilization")
                 else:
                     self._event("meet_city_state", self.known_cs())
+                    self._moment("meet_city_state")
 
     def known_civs(self) -> int:
         return sum(1 for pid in range(1, self.n_major) if self.players[pid]["met"])
@@ -1456,7 +1491,10 @@ class World:
             self.p["gold"] += float(self.C["barbarians"]["camp_clear_gold_standard"]) * self.speed
             self.p["camps_cleared"] += 1
             self._event("clear_camp")
-            self._moment("barbarian_camp_cleared")
+            mo = self.C["era"]["moments"]
+            near = any(hex_dist(ct["r"] - cp["r"], ct["c"] - cp["c"]) <= int(mo["barbarian_camp_near_radius"])
+                       for ct in self.cities.values() if ct["owner"] == PLAYER)
+            self._moment("barbarian_camp_cleared_near" if near else "barbarian_camp_cleared_far")
         for u in list(self.units.values()):
             if u["owner"] == self.BARB and u["home"] == cid:
                 u["home"] = -1
@@ -1479,6 +1517,14 @@ class World:
                 continue
             best, best_d = (nr, nc, k), d
         if best is None:
+            # blocked (own units / terrain): try a sideways move that keeps the distance
+            cur = hex_dist(tr - r, tc - c)
+            for d in self.rng.permutation(6).tolist():
+                dr, dc = DIRS[d]
+                nr, nc = r + dr, c + dc
+                if hex_dist(tr - nr, tc - nc) == cur and self.move_kind(u, nr, nc) == MK_MOVE:
+                    self.do_move(u, nr, nc, MK_MOVE)
+                    return False
             return False
         self.do_move(u, best[0], best[1], best[2])
         return True
@@ -1725,6 +1771,11 @@ class World:
                     else:
                         self._random_step(u, cap_pos, 4, stay_owner=pid)
                     continue
+                if u["role"] == "war" and u["hp"] < int(ab["war_retreat_hp"]):
+                    # wounded attackers fall back toward their capital to heal
+                    if hex_dist(u["r"] - cap_pos[0], u["c"] - cap_pos[1]) > 1:
+                        self._step_toward(u, cap_pos[0], cap_pos[1], allow_attack=False)
+                    continue
                 if threat[u["r"], u["c"]] and self._adjacent_attack(u):
                     continue
                 ca = self.city_at[u["r"], u["c"]]
@@ -1753,6 +1804,8 @@ class World:
                     self._random_step(u, cap_pos, int(ab["explore_radius"]))
             if not is_cs:
                 self._ai_war_check(pid, cap_pos)
+                if pl["at_war"]:
+                    self._assign_war_raiders(pid)
                 if not pl["pantheon_done"] and self.turn >= pl["pantheon_turn"]:
                     pl["pantheon_done"] = True
                     k = int(self.rng.integers(int(self.C["pantheon_pool_size"])))
@@ -1841,15 +1894,32 @@ class World:
         target = self._nearest_player_city(cap_pos[0], cap_pos[1])
         if target is None or hex_dist(target[0] - cap_pos[0], target[1] - cap_pos[1]) > int(ab["war_capital_distance"]):
             return
-        if self.rng.random() < float(ab["war_declare_chance"]):
+        ai_mil = self.owner_military_strength(pid)
+        superior = ai_mil >= float(ab["war_superiority_ratio"]) * self.military_strength()
+        chance = float(ab["war_declare_chance_superior"] if superior else ab["war_declare_chance"])
+        if self.rng.random() < chance:
             pl["at_war"] = True
-            n = 0
-            for uid in self.owner_units(pid):
-                u = self.units[uid]
-                if self.it_military[u["type"]] and self.it_combat[u["type"]] > 0 and n < int(ab["war_raiders"]) \
-                        and self.city_at[u["r"], u["c"]] < 0:
-                    u["role"] = "war"
-                    n += 1
+            self._assign_war_raiders(pid)
+
+    def owner_military_strength(self, pid: int) -> float:
+        """Sum of base strengths of an AI's military units (incl. Deity combat bonus)."""
+        bonus = float(self.diff["ai_combat_bonus"]) if 1 <= pid < self.n_major else 0.0
+        return float(sum(max(self.it_combat[u["type"]], self.it_ranged[u["type"]]) + bonus
+                         for u in self.units.values() if u["owner"] == pid and self.it_military[u["type"]]))
+
+    def _assign_war_raiders(self, pid: int) -> None:
+        """Keep up to ``war_raiders`` non-garrison melee units marching on the player."""
+        want = int(self.C["ai_behaviour"]["war_raiders"])
+        uids = self.owner_units(pid)
+        have = sum(1 for uid in uids if self.units[uid]["role"] == "war")
+        for uid in uids:
+            if have >= want:
+                break
+            u = self.units[uid]
+            if u["role"] != "war" and self.it_military[u["type"]] and self.it_combat[u["type"]] > 0 \
+                    and self.it_ranged[u["type"]] == 0 and self.city_at[u["r"], u["c"]] < 0:
+                u["role"] = "war"
+                have += 1
 
     def _ai_world_events(self, pid: int, cities: list[int]) -> None:
         """Abstracted AI scouting: villages/camps near AI cities get popped/cleared."""
