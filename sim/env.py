@@ -96,6 +96,9 @@ _ARRAY_FIELDS = (
     "explored", "visible", "mem_owner", "mem_village", "mem_camp",
 )
 _SNAPSHOT_VERSION = 1
+# S08: value v in 0..3 -> one-hot of (v == 1, v == 2, v == 3); any other int8 value -> all zeros
+_ONEHOT3 = np.zeros((256, 3), dtype=np.float32)
+_ONEHOT3[1, 0] = _ONEHOT3[2, 1] = _ONEHOT3[3, 2] = 1.0
 _MEDIEVAL_ARRAY_FIELDS = ("sup",)  # CONTRACT v0.3.2 escort layer (stage='medieval' snapshots only)
 
 
@@ -294,6 +297,7 @@ class Civ6EraEnv:
         w.known_cities = _int_keys(snap["known_cities"])
         for name in _ARRAY_FIELDS:
             setattr(w, name, _dec(snap["arrays"][name]))
+        w.reindex()
         # CONTRACT v0.3.2 escort layer (medieval only; pre-v0.3.2 snapshots carry none)
         w.sup = _dec(snap["arrays"]["sup"]) if w.medieval and "sup" in snap["arrays"] else np.full_like(w.mil, -1)
         w._pyield_cache = None
@@ -390,7 +394,7 @@ class Civ6EraEnv:
         lost = w.p["capital_lost"]
         if not lost:
             has_city = bool(w.owner_alive_cities(PLAYER))
-            has_settler = any(u["owner"] == PLAYER and u["type"] == w.SETTLER for u in w.units.values())
+            has_settler = any(u["type"] == w.SETTLER for u in w.units_of(PLAYER).values())
             lost = not has_city and not has_settler
         if lost:
             self.done = True
@@ -615,7 +619,7 @@ class Civ6EraEnv:
     def _obs_global(self) -> np.ndarray:
         w = self._w()
         p = w.p
-        g = np.zeros(32, dtype=np.float32)
+        g: list[Any] = [0.0] * 32  # S08: filled as a list, converted once (identical float32 casts)
         tot = w.player_yields()["tot"]
         era = self.rules.const["era"]
         turn = min(w.turn, self.max_turns)
@@ -633,7 +637,7 @@ class Civ6EraEnv:
         if not self.done and 0 <= self.phase <= 5:
             g[11 + self.phase] = 1.0
         g[17] = len(w.owner_alive_cities(PLAYER)) / 8.0
-        g[18] = sum(1 for u in w.units.values() if u["owner"] == PLAYER) / 24.0
+        g[18] = len(w.units_of(PLAYER)) / 24.0
         g[19] = w.known_civs() / 7.0
         g[20] = w.known_cs() / 12.0
         if p["cur_tech"] >= 0:
@@ -656,7 +660,7 @@ class Civ6EraEnv:
             g[29] = p["iron"] / cap
             g[30] = p["horses"] / cap
             g[31] = p["captured_ai_capitals"] / 3.0
-        return g
+        return np.array(g, dtype=np.float32)
 
     def _obs_local(self, cr: int, cc: int) -> np.ndarray:
         w = self._w()
@@ -668,15 +672,9 @@ class Civ6EraEnv:
         assert self._t_terrain_norm is not None
         out[:, :, 2] = self._t_terrain_norm[sl]
         out[:, :, 3] = w.hills[sl]
-        feat = w.feature[sl]
-        out[:, :, 4] = feat == 1
-        out[:, :, 5] = feat == 2
-        out[:, :, 6] = feat == 3
+        out[:, :, 4:7] = _ONEHOT3[w.feature[sl]]  # (feat == 1, feat == 2, feat == 3) as 0.0 / 1.0
         out[:, :, 7] = w.river[sl]
-        rc = w.res_vis_class[sl]
-        out[:, :, 8] = rc == 1
-        out[:, :, 9] = rc == 2
-        out[:, :, 10] = rc == 3
+        out[:, :, 8:11] = _ONEHOT3[w.res_vis_class[sl]]  # (class == 1, class == 2, class == 3)
         out[:, :, 11] = w.mem_owner[sl]
         out[:, :, 12] = w.mem_village[sl]
         out[:, :, 13] = w.mem_camp[sl]
@@ -735,54 +733,58 @@ class Civ6EraEnv:
         msk = np.zeros(self.MAX_UNITS, dtype=np.bool_)
         own: list[dict[str, Any]] = []
         foreign: list[tuple[int, int, dict[str, Any]]] = []
-        vis = w.visible
-        for uid in sorted(w.units):
+        own = list(w.units_of(PLAYER).values())
+        seen = w.visible.astype(bool) & ((w.mil >= 0) | (w.civ >= 0) | (w.sup >= 0))
+        for uid in w.visible_unit_ids(np.flatnonzero(seen)):
             u = w.units[uid]
-            if u["owner"] == PLAYER:
-                own.append(u)
-            elif vis[u["r"], u["c"]]:
+            if u["owner"] != PLAYER:
                 d = abs(u["r"] - cr) + abs(u["c"] - cc) + abs(u["r"] - cr + u["c"] - cc)
                 foreign.append((d, uid, u))
         active = self.active_unit if self.phase == PH_UNIT else -1
         own.sort(key=lambda u: (0 if u["id"] == active else 1, u["id"]))
         foreign.sort(key=lambda x: (x[0], x[1]))
-        i = 0
+        # S08: rows are assembled as Python lists and written once (same float64 -> float32 casts per element)
+        rows: list[list[float]] = []
+        it_class, it_combat, it_ranged = w.it_class, w.it_combat, w.it_ranged
         for u in own:
-            if i >= self.MAX_UNITS:
+            if len(rows) >= self.MAX_UNITS:
                 break
             ut = u["type"]
-            row = arr[i]
+            row = [0.0] * 16
             row[0] = 1.0 if u["id"] == active else 0.0
             row[1] = 1.0
-            row[2 + w.it_class[ut]] = 1.0
+            row[2 + it_class[ut]] = 1.0
             row[9] = (u["r"] - cr) / 16.0
             row[10] = (u["c"] - cc) / 16.0
             row[11] = u["hp"] / 100.0
             row[12] = u["mp"] / 4.0
-            row[13] = max(w.it_combat[ut], w.it_ranged[ut]) / 50.0
+            row[13] = max(it_combat[ut], it_ranged[ut]) / 50.0
             row[14] = u["charges"] / 5.0
             row[15] = 1.0 if w.can_promote(u) else 0.0
-            msk[i] = True
-            i += 1
+            rows.append(row)
+        barb = w.BARB
         for _, _, u in foreign:
-            if i >= self.MAX_UNITS:
+            if len(rows) >= self.MAX_UNITS:
                 break
             ut = u["type"]
-            row = arr[i]
-            row[1] = -1.0 if u["owner"] == w.BARB else -0.5
-            row[2 + w.it_class[ut]] = 1.0
+            row = [0.0] * 16
+            row[1] = -1.0 if u["owner"] == barb else -0.5
+            row[2 + it_class[ut]] = 1.0
             row[9] = (u["r"] - cr) / 16.0
             row[10] = (u["c"] - cc) / 16.0
             row[11] = u["hp"] / 100.0
-            row[13] = max(w.it_combat[ut], w.it_ranged[ut]) / 50.0  # public base strength only
-            msk[i] = True
-            i += 1
+            row[13] = max(it_combat[ut], it_ranged[ut]) / 50.0  # public base strength only
+            rows.append(row)
+        n = len(rows)
+        if n:
+            arr[:n] = rows
+            msk[:n] = True
         return arr, msk
 
     def _obs_tech_civic(self) -> np.ndarray:
         w = self._w()
         p = w.p
-        t = np.zeros(32, dtype=np.float32)
+        t = [0.0] * 32  # S08: filled as a list, converted once (identical float32 casts)
         for i in range(11):
             t[i] = 1.0 if p["tech_done"][i] else (0.5 if p["tech_boost"][i] else 0.0)
         for i in range(7):
@@ -803,7 +805,7 @@ class Civ6EraEnv:
                     else:
                         t[26 + k] = 0.25 if p["tech_boost"][i] else 0.0
             t[31] = 1.0 if p["civic_done"][8] else (0.5 if p["civic_boost"][8] else 0.0)
-        return t
+        return np.array(t, dtype=np.float32)
 
     # ================================================================ info
     def episode_metrics(self) -> dict[str, Any]:

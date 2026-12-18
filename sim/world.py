@@ -56,6 +56,33 @@ from sim.rules import (
 )
 
 PLAYER = 0
+_EMPTY: dict[int, dict[str, Any]] = {}
+# remembered owner on visible tiles: tile_owner -1 -> 0 (none), 0 -> 1 (player), other -> -1 (foreign)
+_MEM_OWNER_LUT = np.array([0, 1] + [-1] * 62, dtype=np.int8)
+_RING_ORDER: dict[int, list[tuple[int, int]]] = {}
+
+
+def _outer_ring_order(radius: int) -> list[tuple[int, int]]:
+    """Offsets at hex distance 2..radius sorted by (distance, dr, dc) (memoised, S08)."""
+    ring = _RING_ORDER.get(radius)
+    if ring is None:
+        off = DISKS[radius]
+        ring = [(dr, dc) for _, dr, dc in sorted(
+            (hex_dist(int(dr), int(dc)), int(dr), int(dc)) for dr, dc in off if hex_dist(int(dr), int(dc)) > 1)]
+        _RING_ORDER[radius] = ring
+    return ring
+
+
+_GRIDS: dict[tuple[int, int], Grid] = {}
+
+
+def _grid(width: int, height: int) -> Grid:
+    """S08: map geometry is static -- share one Grid (and its disk cache) per map size."""
+    g = _GRIDS.get((width, height))
+    if g is None:
+        g = _GRIDS[(width, height)] = Grid(width, height)
+    return g
+
 NEVER_DAMAGED = -99  # CONTRACT v0.3.2: city["last_damaged_turn"] of a city never hit
 
 # move_kind() results
@@ -96,7 +123,7 @@ class World:
     def __init__(self, rules: Rules, max_turns: int) -> None:
         self.r = rules
         pre = rules.map_preset
-        self.grid = Grid(int(pre["width"]), int(pre["height"]))
+        self.grid = _grid(int(pre["width"]), int(pre["height"]))
         self.max_turns = int(max_turns)
         self.n_major = int(pre["major_civs"])
         self.n_cs = int(pre["city_states"])
@@ -227,6 +254,7 @@ class World:
 
         self.turn = 1
         self.units: dict[int, dict[str, Any]] = {}
+        self._init_caches()
         self.cities: dict[int, dict[str, Any]] = {}
         self.camps: dict[int, dict[str, Any]] = {}
         self.next_uid = 0
@@ -364,11 +392,16 @@ class World:
         tf = np.asarray(t["food"] + [0], np.float32)
         tp = np.asarray(t["production"] + [0], np.float32)
         tg = np.asarray(t["gold"] + [0], np.float32)
+        ff = np.asarray(f["food"], np.float32)
+        fp = np.asarray(f["production"], np.float32)
+        imf = np.asarray(imp["food"], np.float32)
+        imp_ = np.asarray(imp["production"], np.float32)
+        img = np.asarray(imp["gold"], np.float32)
+        hp = float(t["hills_production"])
         ter, feat, res_, im = self.terrain, self.feature, self.resource, self.improvement
-        self.y_food = tf[ter] + np.asarray(f["food"], np.float32)[feat] + rf[res_] + np.asarray(imp["food"], np.float32)[im]
-        self.y_prod = (tp[ter] + np.asarray(f["production"], np.float32)[feat] + rp[res_]
-                       + np.asarray(imp["production"], np.float32)[im] + self.hills.astype(np.float32) * float(t["hills_production"]))
-        self.y_gold = tg[ter] + rg[res_] + np.asarray(imp["gold"], np.float32)[im]
+        self.y_food = tf[ter] + ff[feat] + rf[res_] + imf[im]
+        self.y_prod = tp[ter] + fp[feat] + rp[res_] + imp_[im] + self.hills.astype(np.float32) * hp
+        self.y_gold = tg[ter] + rg[res_] + img[im]
         self.y_sci = rs[res_].copy()
         # visible resource class for observation (strategic only once revealed)
         cls = np.zeros(nres + 1, np.int8)
@@ -378,6 +411,32 @@ class World:
                 continue
             cls[res["id"]] = {"bonus": 1, "luxury": 2, "strategic": 3}[res["class"]]
         self.res_vis_class = cls[res_]
+        self.yields_dirty = True
+        self._yver += 1
+        # S08: lookup tables of this tech state, for the per-tile refresh below
+        self._ylut = (tf, tp, tg, ff, fp, rf, rp, rg, rs, imf, imp_, img, hp, cls)
+        self._ytiles_dirty: set[tuple[int, int]] = set()
+
+    def _tile_changed(self, r: int, c: int) -> None:
+        """A tile's terrain/feature/resource/improvement changed (yields refreshed at the next recompute)."""
+        self._ytiles_dirty.add((r, c))
+
+    def _refresh_tile_yields(self) -> None:
+        """S08: same values as ``_recompute_tile_yields`` when only the tiles marked by ``_tile_changed``
+        differ since the last full recompute (no tech state change): element-wise float32 arithmetic in the
+        same operation order."""
+        tf, tp, tg, ff, fp, rf, rp, rg, rs, imf, imp_, img, hp, cls = self._ylut
+        for r, c in sorted(self._ytiles_dirty):
+            ter, feat, res_, im = self.terrain[r, c], self.feature[r, c], self.resource[r, c], self.improvement[r, c]
+            self.y_food[r, c] = tf[ter] + ff[feat] + rf[res_] + imf[im]
+            self.y_prod[r, c] = tp[ter] + fp[feat] + rp[res_] + imp_[im] + np.float32(self.hills[r, c]) * hp
+            self.y_gold[r, c] = tg[ter] + rg[res_] + img[im]
+            self.y_sci[r, c] = rs[res_]
+            self.res_vis_class[r, c] = cls[res_]
+            owner_city = int(self.tile_city[r, c])
+            if owner_city >= 0:  # only that city's worked-tile memo depends on this tile
+                self._ycity_ver[owner_city] = self._ycity_ver.get(owner_city, 0) + 1
+        self._ytiles_dirty = set()
         self.yields_dirty = True
 
     # ================================================================ helpers
@@ -404,19 +463,50 @@ class World:
         return self.it_military[u["type"]]
 
     def owner_alive_cities(self, pid: int) -> list[int]:
-        return sorted(cid for cid, ct in self.cities.items() if ct["owner"] == pid)
+        cache = self._city_owner_cache
+        if cache is None:
+            cache = {}
+            for cid in sorted(self.cities):
+                cache.setdefault(self.cities[cid]["owner"], []).append(cid)
+            self._city_owner_cache = cache
+        return list(cache.get(pid, ()))
 
     def owner_units(self, pid: int) -> list[int]:
-        return sorted(uid for uid, u in self.units.items() if u["owner"] == pid)
+        return sorted(self.uidx.get(pid, ()))
+
+    def units_of(self, pid: int) -> dict[int, dict[str, Any]]:
+        """Units of ``pid`` in ascending uid order (the same order as filtering ``self.units``). Read-only."""
+        return self.uidx.get(pid, _EMPTY)
+
+    def _init_caches(self) -> None:
+        """S08 derived-state caches (never part of a snapshot or of ``state_hash``)."""
+        # per-owner unit index (uid -> unit, ascending uid like ``self.units``) and per-owner city list
+        self.uidx: dict[int, dict[int, dict[str, Any]]] = {}
+        self._city_owner_cache: dict[int, list[int]] | None = None
+        # city id -> version, bumped whenever one of the city's tile_city entries changes (work-tile cache key)
+        self._tc_ver: dict[int, int] = {}
+        self._work_cache: dict[int, tuple[int, np.ndarray, np.ndarray]] = {}
+        self._wsum_cache: dict[int, tuple[Any, ...]] = {}
+        self._yver = 0  # bumped by every full tile-yield recompute
+        self._ycity_ver: dict[int, int] = {}  # bumped when a city's own tile yields are refreshed
+        self._ytiles_dirty: set[tuple[int, int]] = set()
+        self._coastal: dict[tuple[int, int], bool] = {}
+        self._nearest_camp_memo: dict[tuple[int, int, int], tuple[int, int] | None] = {}
+        self._vis_fp: dict[tuple[int, int, int], np.ndarray] = self.grid.__dict__.setdefault("_vis_fp", {})
+
+    def reindex(self) -> None:
+        """Rebuild the S08 caches after ``units`` / ``cities`` / arrays were replaced (snapshot restore)."""
+        self._init_caches()
+        for uid in sorted(self.units):
+            u = self.units[uid]
+            self.uidx.setdefault(u["owner"], {})[uid] = u
 
     # ================================================================= units
     def _free_tile_for(self, owner: int, ut: int, r: int, c: int, radius: int = 1) -> tuple[int, int] | None:
         mil = self.it_military[ut]
         cand = [(r, c)] + [(r + dr, c + dc) for dr, dc in DIRS]
         if radius > 1:
-            off = DISKS[radius]
-            ring = sorted(((hex_dist(int(dr), int(dc)), int(dr), int(dc)) for dr, dc in off if hex_dist(int(dr), int(dc)) > 1))
-            cand += [(r + dr, c + dc) for _, dr, dc in ring]
+            cand += [(r + dr, c + dc) for dr, dc in _outer_ring_order(radius)]
         for nr, nc in cand:
             if not (0 <= nr < self.grid.rows and 0 <= nc < self.grid.cols):
                 continue
@@ -499,6 +589,7 @@ class World:
             "attacked": False, "done": False, "role": role, "tr": -1, "tc": -1, "home": -1, "stuck": 0,
         }
         self.units[uid] = u
+        self.uidx.setdefault(owner, {})[uid] = u
         if self.it_class[ut] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY):
             pl = self.players[owner]
             pl["best_melee"] = max(int(pl.get("best_melee", 0)), self.it_combat[ut])
@@ -510,6 +601,7 @@ class World:
 
     def remove_unit(self, uid: int) -> None:
         u = self.units.pop(uid)
+        del self.uidx[u["owner"]][uid]
         if u["owner"] == PLAYER:
             self.yields_dirty = True
         self._vacate(uid, u["r"], u["c"])
@@ -524,16 +616,22 @@ class World:
         if not self.grid.onmap[nr, nc] or not self.passable[self.terrain[nr, nc]]:
             return MK_ILLEGAL
         ut = u["type"]
-        cost = self.move_cost(nr, nc)
         mp = u["mp"]
-        if mp <= 0 or (mp < cost and mp < self.it_moves[ut]):
+        if mp <= 0:
             return MK_ILLEGAL
+        if mp < self.it_moves[ut]:  # S08: the move cost only matters below full movement points
+            if self.road[nr, nc]:
+                cost = 1
+            else:
+                cost = 1 + int(self.hills[nr, nc]) + self.feat_move[int(self.feature[nr, nc])]
+            if mp < cost:
+                return MK_ILLEGAL
         owner = u["owner"]
         mil_unit = self.it_military[ut]
         ucls = self.it_class[ut]
         can_melee = mil_unit and self.it_combat[ut] > 0 and self.it_ranged[ut] == 0
-        ca = self.city_at[nr, nc]
-        mid = self.mil[nr, nc]
+        ca = int(self.city_at[nr, nc])
+        mid = int(self.mil[nr, nc])
         if ca >= 0 and self.cities[ca]["owner"] != owner:
             city = self.cities[ca]
             if not self.hostile(owner, city["owner"]) or not can_melee:
@@ -547,7 +645,7 @@ class World:
             if can_melee and not u["attacked"] and self.hostile(owner, self.units[mid]["owner"]):
                 return MK_ATTACK_UNIT
             return MK_ILLEGAL
-        cvid = self.civ[nr, nc]
+        cvid = int(self.civ[nr, nc])
         if cvid >= 0 and self.units[cvid]["owner"] != owner:
             if can_melee and self.hostile(owner, self.units[cvid]["owner"]):
                 return MK_CAPTURE_CIV
@@ -852,12 +950,23 @@ class World:
         cc = np.clip(off[:, 1] + c, 0, self.grid.cols - 1)
         np.add.at(self.settle_block, (rr, cc), delta)
 
+    def _tc_touch(self, old_ids: np.ndarray, new_id: int) -> None:
+        """Invalidate the work-tile cache of every city whose tile_city entries are about to change."""
+        for cid in set(old_ids.tolist()) | {new_id}:
+            if cid >= 0:
+                self._tc_ver[cid] = self._tc_ver.get(cid, 0) + 1
+
     def _is_coastal(self, r: int, c: int) -> bool:
-        for dr, dc in DIRS:
-            t = self.terrain[r + dr, c + dc]
-            if t == T_COAST or t == T_OCEAN:
-                return True
-        return False
+        hit = self._coastal.get((r, c))  # terrain is static during a game
+        if hit is None:
+            hit = False
+            for dr, dc in DIRS:
+                t = self.terrain[r + dr, c + dc]
+                if t == T_COAST or t == T_OCEAN:
+                    hit = True
+                    break
+            self._coastal[(r, c)] = hit
+        return hit
 
     def found_city(self, owner: int, r: int, c: int) -> int:
         cid = self.next_cid
@@ -879,17 +988,21 @@ class World:
             pl["capital"] = cid
             city["bld"].append("PALACE")
         self.cities[cid] = city
+        self._city_owner_cache = None
         self.city_at[r, c] = cid
         self._mark_settle_block(r, c, 1)
         self.improvement[r, c] = IMP_NONE
         if self.feature[r, c] == F_MARSH:
             self.feature[r, c] = F_NONE
+        self._tile_changed(r, c)
         self.village[r, c] = 0
         rows, cols = self.grid.disk(r, c, int(self.C["border"]["initial_radius"]))
         free = self.tile_owner[rows, cols] < 0
         self.tile_owner[rows[free], cols[free]] = owner
+        self._tc_touch(self.tile_city[rows[free], cols[free]], cid)
         self.tile_city[rows[free], cols[free]] = cid
         self.tile_owner[r, c] = owner
+        self._tc_touch(self.tile_city[r:r + 1, c], cid)
         self.tile_city[r, c] = cid
         pl["cities_founded"] += 1
         if owner == PLAYER:
@@ -1085,6 +1198,7 @@ class World:
         rows, cols = np.nonzero(self.tile_city == city["id"])
         self.tile_owner[rows, cols] = new_owner
         city["owner"] = new_owner
+        self._city_owner_cache = None
         city["hp"] = max(1, self.city_max_hp(city) // 4)
         if "wall_hp" in city:
             city["wall_hp"] = 0
@@ -1105,6 +1219,7 @@ class World:
     def _destroy_city(self, city: dict[str, Any]) -> None:
         rows, cols = np.nonzero(self.tile_city == city["id"])
         self.tile_owner[rows, cols] = -1
+        self._tc_touch(self.tile_city[rows, cols], -1)
         self.tile_city[rows, cols] = -1
         self.city_at[city["r"], city["c"]] = -1
         self._mark_settle_block(city["r"], city["c"], -1)
@@ -1112,6 +1227,7 @@ class World:
         if city["capital"]:
             self.players[old]["capital"] = -1
         del self.cities[city["id"]]
+        self._city_owner_cache = None
         self.known_cities.pop(city["id"], None)
         if old == PLAYER:
             self.yields_dirty = True
@@ -1137,29 +1253,44 @@ class World:
         """Per-turn yields of a city (with owner-specific modifiers)."""
         y = self.C["yields"]
         r, c = city["r"], city["c"]
-        rows, cols = self.grid.disk(r, c, int(y["work_radius"]))
-        sel = (self.tile_city[rows, cols] == city["id"]) & ~((rows == r) & (cols == c))
-        rows, cols = rows[sel], cols[sel]
-        f = self.y_food[rows, cols]
-        p = self.y_prod[rows, cols]
-        if self.medieval and city["owner"] == PLAYER and self.mine_bonus_tech >= 0 \
-                and self.p["tech_done"][self.mine_bonus_tech]:
-            # APPRENTICESHIP: +1 production on every mine (CONTRACT v0.3 §2.2)
-            p = p + float(self.r.techs[self.mine_bonus_tech]["effect"]["mine_production"]) * (
-                self.improvement[rows, cols] == IMP_MINE)
-        g = self.y_gold[rows, cols]
-        s = self.y_sci[rows, cols]
-        w = y["tile_score_weights"]
-        score = f * w["food"] + p * w["production"] + g * w["gold"] + s * w["science"]
-        n = min(int(city["pop"]), len(score))
+        ver = self._tc_ver.get(city["id"], 0)
+        ent = self._work_cache.get(city["id"])
+        if ent is None or ent[0] != ver:
+            rows, cols = self.grid.disk(r, c, int(y["work_radius"]))
+            sel = (self.tile_city[rows, cols] == city["id"]) & ~((rows == r) & (cols == c))
+            ent = (ver, rows[sel], cols[sel])
+            self._work_cache[city["id"]] = ent
+        rows, cols = ent[1], ent[2]
+        mine_bonus = self.medieval and city["owner"] == PLAYER and self.mine_bonus_tech >= 0 \
+            and self.p["tech_done"][self.mine_bonus_tech]
+        # S08: worked-tile choice and sums depend only on (work tiles, tile yields, pop) -> memoised per city
+        wkey = (ver, self._yver, self._ycity_ver.get(city["id"], 0))
+        wc = None if mine_bonus else self._wsum_cache.get(city["id"])
+        if wc is None or wc[0] != wkey:
+            f = self.y_food[rows, cols]
+            p = self.y_prod[rows, cols]
+            if mine_bonus:
+                # APPRENTICESHIP: +1 production on every mine (CONTRACT v0.3 §2.2)
+                p = p + float(self.r.techs[self.mine_bonus_tech]["effect"]["mine_production"]) * (
+                    self.improvement[rows, cols] == IMP_MINE)
+            g = self.y_gold[rows, cols]
+            s = self.y_sci[rows, cols]
+            w = y["tile_score_weights"]
+            score = f * w["food"] + p * w["production"] + g * w["gold"] + s * w["science"]
+            wc = (wkey, np.lexsort((np.arange(len(score)), -score)), f, p, g, s, {})
+            if not mine_bonus:
+                self._wsum_cache[city["id"]] = wc
+        full_order, f, p, g, s, sums = wc[1], wc[2], wc[3], wc[4], wc[5], wc[6]
+        n = min(int(city["pop"]), len(full_order))
         owner = city["owner"]
         culture_tiles = 0.0
         if n > 0:
-            order = np.lexsort((np.arange(len(score)), -score))[:n]
-            food = float(f[order].sum())
-            prod = float(p[order].sum())
-            gold = float(g[order].sum())
-            sci = float(s[order].sum())
+            order = full_order[:n]
+            tot4 = sums.get(n)
+            if tot4 is None:
+                tot4 = sums[n] = (float(f[order].sum()), float(p[order].sum()),
+                                  float(g[order].sum()), float(s[order].sum()))
+            food, prod, gold, sci = tot4
             if owner == PLAYER and self.p["pantheon"] >= 0:
                 imps = self.improvement[rows[order], cols[order]]
                 eff = self.r.pantheons[self.p["pantheon"]]["effect"].get("improvement_yield", {})
@@ -1237,7 +1368,7 @@ class World:
             per[cid] = y
             for k in tot:
                 tot[k] += y[k]
-        maint = sum(self.it_maint[u["type"]] for u in self.units.values() if u["owner"] == PLAYER)
+        maint = sum(self.it_maint[u["type"]] for u in self.units_of(PLAYER).values())
         tot["gold_net"] = tot["gold"] - maint
         self._pyield_cache = {"per": per, "tot": tot}
         self.yields_dirty = False
@@ -1455,6 +1586,7 @@ class World:
 
     def _acquire_tile(self, city: dict[str, Any], r: int, c: int) -> None:
         self.tile_owner[r, c] = city["owner"]
+        self._tc_touch(self.tile_city[r:r + 1, c], city["id"])
         self.tile_city[r, c] = city["id"]
         if city["owner"] == PLAYER:
             self.yields_dirty = True
@@ -1576,7 +1708,7 @@ class World:
 
     def _count_archers_event(self) -> None:
         if self.medieval:
-            n = sum(1 for u in self.units.values() if u["owner"] == PLAYER and u["type"] == self.ARCHER)
+            n = sum(1 for u in self.units_of(PLAYER).values() if u["type"] == self.ARCHER)
             self._event("own_archers", n)
 
     def _unit_firsts(self, item: int) -> None:
@@ -1739,10 +1871,11 @@ class World:
     def build_farm_hills(self, u: dict[str, Any]) -> None:
         r, c = u["r"], u["c"]
         self.improvement[r, c] = IMP_FARM
+        self._tile_changed(r, c)
         if u["owner"] == PLAYER:
             self._event("improve_tile")
         self._use_charge(u)
-        self._recompute_tile_yields()
+        self._refresh_tile_yields()
 
     def _use_charge(self, u: dict[str, Any]) -> None:
         u["charges"] -= 1
@@ -1755,6 +1888,7 @@ class World:
         r, c = u["r"], u["c"]
         imp = self.improvement_for(r, c)
         self.improvement[r, c] = imp
+        self._tile_changed(r, c)
         res = int(self.resource[r, c])
         if u["owner"] == PLAYER:
             self._event("improve_tile")
@@ -1773,7 +1907,7 @@ class World:
             if res >= 0:
                 self._first_moment(f"improve_resource_{self.r.resources[res]['key']}", "resource_type_first_improved")
         self._use_charge(u)
-        self._recompute_tile_yields()
+        self._refresh_tile_yields()
 
     def chop(self, u: dict[str, Any]) -> None:
         r, c = u["r"], u["c"]
@@ -1784,6 +1918,7 @@ class World:
             self.resource[r, c] = -1
         else:
             self.feature[r, c] = F_NONE
+        self._tile_changed(r, c)
         city = self.cities[int(self.tile_city[r, c])]
         prod = gains.get("production", 0.0)
         if prod > 0:
@@ -1800,49 +1935,47 @@ class World:
         if u["owner"] == PLAYER:
             self.p["chops"] += 1
         self._use_charge(u)
-        self._recompute_tile_yields()
+        self._refresh_tile_yields()
 
     # ============================================================== vision
     def refresh_vision(self) -> None:
         vis = np.zeros(self.grid.shape, dtype=np.uint8)
-        g = self.grid
-        srcs_r: list[np.ndarray] = []
-        srcs_c: list[np.ndarray] = []
-        for u in self.units.values():
-            if u["owner"] == PLAYER:
-                off = DISKS[self.unit_vision]
-                srcs_r.append(off[:, 0] + u["r"])
-                srcs_c.append(off[:, 1] + u["c"])
-        for ct in self.cities.values():
-            if ct["owner"] == PLAYER:
-                off = DISKS[self.city_vision]
-                srcs_r.append(off[:, 0] + ct["r"])
-                srcs_c.append(off[:, 1] + ct["c"])
-        if srcs_r:
-            rr = np.clip(np.concatenate(srcs_r), 0, g.rows - 1)
-            cc = np.clip(np.concatenate(srcs_c), 0, g.cols - 1)
-            vis[rr, cc] = 1
+        fp = self._vision_footprint
+        uv, cv = self.unit_vision, self.city_vision
+        srcs = [fp(u["r"], u["c"], uv) for u in self.units_of(PLAYER).values()]
+        cities = self.cities
+        srcs += [fp(cities[cid]["r"], cities[cid]["c"], cv) for cid in self.owner_alive_cities(PLAYER)]
+        if srcs:
+            vis.reshape(-1)[np.concatenate(srcs)] = 1
         # player-owned territory is always visible
         vis[self.tile_owner == PLAYER] = 1
         vis &= self._onmap_u8
         self.visible = vis
         self.explored |= vis
         vm = vis.astype(bool)
-        to = self.tile_owner[vm]
-        self.mem_owner[vm] = np.where(to < 0, 0, np.where(to == PLAYER, 1, -1)).astype(np.int8)
-        self.mem_village[vm] = self.village[vm]
-        self.mem_camp[vm] = (self.camp[vm] >= 0).astype(np.uint8)
+        idx = np.flatnonzero(vm)
+        to = self.tile_owner.take(idx)
+        np.put(self.mem_owner, idx, _MEM_OWNER_LUT[to + 1])
+        np.put(self.mem_village, idx, self.village.take(idx))
+        np.put(self.mem_camp, idx, (self.camp.take(idx) >= 0).astype(np.uint8))
         # meet civilizations / city-states, remember foreign cities
-        for ct in self.cities.values():
-            if ct["owner"] != PLAYER and vis[ct["r"], ct["c"]]:
+        seen_cities = self.city_at.take(idx)
+        for cid in sorted(seen_cities[seen_cities >= 0].tolist()):
+            ct = self.cities[cid]
+            if ct["owner"] != PLAYER:
                 self.known_cities[ct["id"]] = {
                     "owner": ct["owner"], "r": ct["r"], "c": ct["c"], "pop": ct["pop"], "hp": self.city_total_hp(ct),
                     "walls": ct["walls"], "def": self.city_strength(ct), "capital": ct["capital"],
                 }
-        seen_owners = set(np.unique(to).tolist())
-        for u in self.units.values():
-            if u["owner"] != PLAYER and vis[u["r"], u["c"]]:
-                seen_owners.add(u["owner"])
+        players = self.players
+        if all(players[pid]["met"] for pid in range(1, self.BARB)):
+            return  # S08: nobody left to meet -- the scan below could not change anything
+        seen_owners = set(to.tolist())
+        units = self.units
+        for uid in self.visible_unit_ids(idx):
+            o = units[uid]["owner"]
+            if o != PLAYER:
+                seen_owners.add(o)
         for pid in sorted(seen_owners):
             if 1 <= pid < self.BARB and not self.players[pid]["met"]:
                 self.players[pid]["met"] = True
@@ -1852,6 +1985,23 @@ class World:
                 else:
                     self._event("meet_city_state", self.known_cs())
                     self._moment("meet_city_state")
+
+    def _vision_footprint(self, r: int, c: int, radius: int) -> np.ndarray:
+        """Flat indices of the (array-clipped) vision disk around (r, c); memoised."""
+        key = (r, c, radius)
+        idx = self._vis_fp.get(key)
+        if idx is None:
+            g = self.grid
+            off = DISKS[radius]
+            rr = np.clip(off[:, 0] + r, 0, g.rows - 1)
+            cc = np.clip(off[:, 1] + c, 0, g.cols - 1)
+            idx = self._vis_fp[key] = rr * g.cols + cc
+        return idx
+
+    def visible_unit_ids(self, idx: np.ndarray) -> list[int]:
+        """Ids of every unit standing on the tiles of flat indices ``idx`` (occupancy layers mil/civ/sup)."""
+        ids = np.concatenate((self.mil.take(idx), self.civ.take(idx), self.sup.take(idx)))
+        return ids[ids >= 0].tolist()
 
     def known_civs(self) -> int:
         return sum(1 for pid in range(1, self.n_major) if self.players[pid]["met"])
@@ -1869,27 +2019,25 @@ class World:
         ok &= (self.mil < 0) & (self.civ < 0) & (self.village == 0) & (self.camp < 0)
         if not initial:
             ok &= self.visible == 0
-        rr, cc = np.nonzero(ok)
-        if len(rr) == 0:
+        if not ok.any():
             return
         anchors = [(ct["r"], ct["c"]) for ct in self.cities.values()]
         anchors += [tuple(p["start"]) for p in self.players if p["kind"] in ("player", "major", "cs") and p["start"][0] >= 0]
-        units_pos = [(u["r"], u["c"]) for u in self.units.values() if u["owner"] != self.BARB]
         mdc = int(b["camp_min_city_distance"])
         mdu = int(b["camp_min_unit_distance"])
-        ar = np.asarray([a[0] for a in anchors] or [-999])
-        ac = np.asarray([a[1] for a in anchors] or [-999])
-        drr = rr[:, None] - ar[None, :]
-        dcc = cc[:, None] - ac[None, :]
-        dmin = ((np.abs(drr) + np.abs(dcc) + np.abs(drr + dcc)) // 2).min(axis=1)
-        good = dmin >= mdc
-        if units_pos:
-            ur = np.asarray([p[0] for p in units_pos])
-            uc = np.asarray([p[1] for p in units_pos])
-            drr = rr[:, None] - ur[None, :]
-            dcc = cc[:, None] - uc[None, :]
-            good &= ((np.abs(drr) + np.abs(dcc) + np.abs(drr + dcc)) // 2).min(axis=1) >= mdu
-        idx = np.flatnonzero(good)
+        # S08: tiles closer than the minimum distances are stamped out with (memoised) disks instead of
+        # building candidate x anchor distance matrices -- same candidate set, same row-major order
+        near = np.zeros(g.shape, dtype=bool)
+        if mdc > 0:
+            for ar, ac in anchors:
+                near[g.disk(int(ar), int(ac), mdc - 1)] = True
+        if mdu > 0:
+            for pid, us in self.uidx.items():
+                if pid != self.BARB:
+                    for u in us.values():
+                        near[g.disk(u["r"], u["c"], mdu - 1)] = True
+        rr, cc = np.nonzero(ok & ~near)
+        idx = np.arange(len(rr))
         if len(idx) == 0:
             return
         k = int(idx[int(self.rng.integers(len(idx)))])
@@ -1897,6 +2045,7 @@ class World:
         cid = self.next_camp
         self.next_camp += 1
         self.camps[cid] = {"id": cid, "r": r, "c": c, "alert_turn": -1, "target": -1, "last_spawn": self.turn}
+        self._nearest_camp_memo = {}
         self.camp[r, c] = cid
         gid = self.spawn_unit(self.BARB, self.WARRIOR, r, c, near=False, role="garrison")
         if gid >= 0:
@@ -1907,6 +2056,7 @@ class World:
 
     def _clear_camp(self, cid: int, by_owner: int) -> None:
         cp = self.camps.pop(cid)
+        self._nearest_camp_memo = {}
         self.camp[cp["r"], cp["c"]] = -1
         if by_owner == PLAYER:
             self.p["gold"] += float(self.C["barbarians"]["camp_clear_gold_standard"]) * self.speed
@@ -1930,7 +2080,8 @@ class World:
         best_d = hex_dist(tr - r, tc - c)
         for dr, dc in DIRS:
             nr, nc = r + dr, c + dc
-            d = hex_dist(tr - nr, tc - nc)
+            ddr, ddc = tr - nr, tc - nc
+            d = (abs(ddr) + abs(ddc) + abs(ddr + ddc)) // 2  # hex_dist, inlined (S08)
             if d >= best_d:
                 continue
             k = self.move_kind(u, nr, nc)
@@ -1957,8 +2108,10 @@ class World:
         for d in dirs.tolist():
             dr, dc = DIRS[d]
             nr, nc = r + dr, c + dc
-            if anchor is not None and hex_dist(nr - anchor[0], nc - anchor[1]) > radius:
-                continue
+            if anchor is not None:
+                ddr, ddc = nr - anchor[0], nc - anchor[1]
+                if (abs(ddr) + abs(ddc) + abs(ddr + ddc)) // 2 > radius:  # hex_dist, inlined (S08)
+                    continue
             if stay_owner is not None and self.tile_owner[nr, nc] != stay_owner:
                 continue
             if self.move_kind(u, nr, nc) == MK_MOVE:
@@ -2046,7 +2199,7 @@ class World:
         if p["gold"] < 0.0:
             # bankrupt: clamp to zero and disband one maintenance-costing unit (game rule)
             p["gold"] = 0.0
-            costly = [u for u in self.units.values() if u["owner"] == PLAYER and self.it_maint[u["type"]] > 0]
+            costly = [u for u in self.units_of(PLAYER).values() if self.it_maint[u["type"]] > 0]
             if costly:
                 self.remove_unit(sorted(costly, key=lambda x: x["id"])[-1]["id"])
         total_pop = sum(self.cities[c]["pop"] for c in self.owner_alive_cities(PLAYER))
@@ -2139,9 +2292,7 @@ class World:
 
     def _units_heal_reset(self, owner: int) -> None:
         heal = self.C["heal"]
-        for u in self.units.values():
-            if u["owner"] != owner:
-                continue
+        for u in self.units_of(owner).values():
             if not u["acted"] and u["hp"] < 100:
                 r, c = u["r"], u["c"]
                 ca = self.city_at[r, c]
@@ -2165,7 +2316,8 @@ class World:
         heal = int(self.C["city"]["heal_per_turn"])
         if self.medieval:
             # CONTRACT v0.3.2: no city-HP regen while under siege; wall repair only after 3 undamaged turns
-            used = 0 if self.under_siege(city) else min(heal, max(0, mx - city["hp"]))
+            # (under_siege() has no side effects: skip it when there is nothing to heal anyway)
+            used = 0 if city["hp"] >= mx or self.under_siege(city) else min(heal, max(0, mx - city["hp"]))
             city["hp"] += used
             if city["walls"] and self.wall_repair_ready(city):
                 city["wall_hp"] = min(int(city["walls_hp"]), int(city.get("wall_hp", 0)) + heal - used)
@@ -2382,11 +2534,12 @@ class World:
                             and self.feature[r, c] == F_NONE and self.terrain[r, c] in (T_GRASS, T_PLAINS) \
                             and self.rng.random() < 0.5:
                         self.improvement[r, c] = IMP_MINE if self.hills[r, c] else IMP_FARM
+                        self._tile_changed(r, c)
                         u["charges"] -= 1
                         if u["charges"] <= 0:
                             self.remove_unit(uid)
                             continue
-                        self._recompute_tile_yields()
+                        self._refresh_tile_yields()
                     else:
                         self._random_step(u, cap_pos, 4, stay_owner=pid)
                     continue
@@ -2496,11 +2649,21 @@ class World:
         return best
 
     def _nearest_camp(self, pos: tuple[int, int], radius: int) -> tuple[int, int] | None:
+        # S08: memoised until a camp is created or cleared (camp positions never change otherwise)
+        key = (pos[0], pos[1], radius)
+        memo = self._nearest_camp_memo
+        if key in memo:
+            return memo[key]
+        memo[key] = best = self._nearest_camp_scan(pos, radius)
+        return best
+
+    def _nearest_camp_scan(self, pos: tuple[int, int], radius: int) -> tuple[int, int] | None:
         best = None
         bd = radius + 1
-        for cid in sorted(self.camps):
-            cp = self.camps[cid]
-            d = hex_dist(cp["r"] - pos[0], cp["c"] - pos[1])
+        pr, pc = pos
+        for cp in self.camps.values():  # insertion order == ascending camp id
+            dr, dc = cp["r"] - pr, cp["c"] - pc
+            d = (abs(dr) + abs(dc) + abs(dr + dc)) // 2
             if d < bd:
                 bd, best = d, (cp["r"], cp["c"])
         return best
@@ -2624,9 +2787,9 @@ class World:
     def _city_within(self, r: int, c: int, radius: int) -> int | None:
         best = None
         bd = radius + 1
-        for cid in sorted(self.cities):
-            ct = self.cities[cid]
-            d = hex_dist(ct["r"] - r, ct["c"] - c)
+        for cid, ct in self.cities.items():  # insertion order == ascending city id
+            dr, dc = ct["r"] - r, ct["c"] - c
+            d = (abs(dr) + abs(dc) + abs(dr + dc)) // 2
             if d < bd:
                 bd, best = d, cid
         return best
@@ -2634,8 +2797,8 @@ class World:
     # ============================================================ reporting
     def military_strength(self) -> int:
         s = 0
-        for u in self.units.values():
-            if u["owner"] == PLAYER and self.it_military[u["type"]]:
+        for u in self.units_of(PLAYER).values():
+            if self.it_military[u["type"]]:
                 s += max(self.it_combat[u["type"]], self.it_ranged[u["type"]])
         return int(s)
 

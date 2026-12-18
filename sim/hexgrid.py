@@ -73,6 +73,7 @@ class Grid:
         self.height = int(height)
         self.q_shift = (self.height - 1) // 2
         self.axial_width = self.width + self.q_shift + 1
+        self._disk_cache: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}
         self.rows = self.height + 2 * PAD
         self.cols = self.axial_width + 2 * PAD
         onmap = np.zeros((self.rows, self.cols), dtype=bool)
@@ -101,14 +102,28 @@ class Grid:
         return [(r + dr, c + dc) for dr, dc in DIRS if self.in_bounds(r + dr, c + dc)]
 
     def disk(self, r: int, c: int, radius: int) -> tuple[np.ndarray, np.ndarray]:
-        """Row/col index arrays of on-map tiles within ``radius`` (clipped to array)."""
+        """Row/col index arrays of on-map tiles within ``radius`` (clipped to array).
+
+        S08: memoised per (r, c, radius); the returned arrays are shared and read-only.
+        """
+        key = (r, c, radius)
+        hit = self._disk_cache.get(key)
+        if hit is None:
+            hit = self._disk(r, c, radius)
+            self._disk_cache[key] = hit
+        return hit
+
+    def _disk(self, r: int, c: int, radius: int) -> tuple[np.ndarray, np.ndarray]:
         off = DISKS[radius]
         rows = off[:, 0] + r
         cols = off[:, 1] + c
         ok = (rows >= 0) & (rows < self.rows) & (cols >= 0) & (cols < self.cols)
         rows, cols = rows[ok], cols[ok]
         keep = self.onmap[rows, cols]
-        return rows[keep], cols[keep]
+        rows, cols = rows[keep], cols[keep]
+        rows.flags.writeable = False
+        cols.flags.writeable = False
+        return rows, cols
 
 
 def dist(r1: int, c1: int, r2: int, c2: int) -> int:
