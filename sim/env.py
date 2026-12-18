@@ -13,7 +13,7 @@ STANDARD (84x54, 8 civs, 12 city-states), Deity, Online speed.
 Interface (docs/CONTRACT_v0.1.md):
 - ``reset(seed=..., options={"snapshot": ...})`` -> ``(obs, info)``
 - ``step(action)`` -> ``(obs, reward, terminated, truncated, info)``
-- ``export_snapshot()`` -> JSON-serialisable dict; ``state_hash()`` -> SHA-256
+- ``export_snapshot()`` -> JSON-serialisable dict; ``load_snapshot(snap)`` restores it; ``state_hash()`` -> SHA-256
 
 Public-information principle: every observation tensor is built from the
 player's own knowledge layers (``explored``/``visible``/remembered owner,
@@ -227,6 +227,15 @@ class Civ6EraEnv:
         }
         return state
 
+    def load_snapshot(self, snap: dict[str, Any]) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+        """Restore a state produced by :meth:`export_snapshot` (alias of ``reset(options={"snapshot": snap})``).
+
+        Accepts the dict itself or its JSON text; the stage/config must match this env.
+        """
+        if isinstance(snap, (str, bytes)):
+            snap = json.loads(snap)
+        return self.reset(options={"snapshot": snap})
+
     def state_hash(self) -> str:
         snap = self.export_snapshot()
         blob = json.dumps(snap, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
@@ -260,6 +269,8 @@ class Civ6EraEnv:
         for ct in w.cities.values():
             ct.setdefault("struck", False)
             ct.setdefault("orig_capital", bool(ct["capital"]))
+            if w.classical:  # pre-v0.2.1 snapshots: walls were folded into the city HP
+                ct.setdefault("wall_hp", 0)
         w.camps = {int(c["id"]): c for c in snap["camps"]}
         w.known_cities = _int_keys(snap["known_cities"])
         for name in _ARRAY_FIELDS:
@@ -596,8 +607,8 @@ class Civ6EraEnv:
         g[6] = p["faith"] / 200.0
         g[7] = tot["faith"] / 30.0
         g[8] = p["era_score"] / 40.0
-        g[9] = float(era["golden_threshold"]) / 40.0
-        g[10] = float(era["dark_threshold"]) / 40.0
+        g[9] = float(w.golden_threshold) / 40.0  # stage thresholds (classical MVP 14 / 6, CONTRACT v0.2.1)
+        g[10] = float(w.dark_threshold) / 40.0
         if not self.done and 0 <= self.phase <= 5:
             g[11 + self.phase] = 1.0
         g[17] = len(w.owner_alive_cities(PLAYER)) / 8.0
@@ -666,7 +677,7 @@ class Civ6EraEnv:
                 1.0 if (self.phase == PH_CITY and cid == self.active_city) else 0.0,
                 1.0, 0.0, 1.0 if ct["capital"] else 0.0,
                 (ct["r"] - cr) / 16.0, (ct["c"] - cc) / 16.0,
-                ct["pop"] / 15.0, ct["hp"] / 200.0, w.city_strength(ct) / 50.0,
+                ct["pop"] / 15.0, w.city_total_hp(ct) / 200.0, w.city_strength(ct) / 50.0,
                 1.0 if ct["walls"] else 0.0,
                 y["food"] / 20.0, y["prod"] / 20.0, y["sci"] / 20.0, y["cul"] / 20.0,
                 prog, 1.0 if "MONUMENT" in ct["bld"] else 0.0,
@@ -765,12 +776,11 @@ class Civ6EraEnv:
     def episode_metrics(self) -> dict[str, Any]:
         w = self._w()
         p = w.p
-        era = self.rules.const["era"]
         cities = w.owner_alive_cities(PLAYER)
         survived = not p["capital_lost"] and (not self.terminated or self.won)
         era_score = int(p["era_score"])
-        golden = era_score >= int(era["golden_threshold"])
-        dark = era_score < int(era["dark_threshold"])
+        golden = era_score >= w.golden_threshold
+        dark = era_score < w.dark_threshold
         if p["era"] >= 1:  # classical stage after the T30 judgement
             era_score += int(p["ancient_era_score"])
             golden, dark = p["age"] > 0, p["age"] < 0

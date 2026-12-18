@@ -13,7 +13,8 @@
       "https://civilization.fandom.com/wiki/Strategic_resources_(Civ6)"
     ],
     "notes": "cost_standard is the Standard-speed production cost; cost_online = cost_standard * 0.5 (ONLINE speed). Settler/Builder cost increments per previously trained unit and flat district yields are MVP simplifications (⚠️ 확인 필요, L2 calibration target). unit_class indexes CONTRACT obs units one-hot: 0 Settler, 1 Builder, 2 Scout, 3 Melee, 4 Ranged, 5 Cavalry, 6 Other.",
-    "notes_s03": "CONTRACT v0.2 §2.2 (stage='classical', player Rome only): LEGION replaces WARRIOR in slot 1 once IRON_WORKING is researched (Civ6 unique-unit replacement); BATH occupies slot 10 once ENGINEERING is researched (Rome's MONUMENT is free, so slot 10 was otherwise unused). Unique entries have no slot of their own and never change CITY_PRODUCE indices. BATH placement follows the Aqueduct rule (fresh water: river at the centre or an adjacent mountain/lake; lakes are not distinguished from coast in the generator, so only river/mountain count — ⚠️ 확인 필요). Upgrade gold = gold_ratio x new unit standard cost x speed (⚠️ 확인 필요, L2 calibration target)."
+    "notes_s03": "CONTRACT v0.2 §2.2 (stage='classical', player Rome only): LEGION replaces WARRIOR in slot 1 once IRON_WORKING is researched (Civ6 unique-unit replacement); BATH occupies slot 10 once ENGINEERING is researched (Rome's MONUMENT is free, so slot 10 was otherwise unused). Unique entries have no slot of their own and never change CITY_PRODUCE indices. BATH placement follows the Aqueduct rule (fresh water: river at the centre or an adjacent mountain/lake; lakes are not distinguished from coast in the generator, so only river/mountain count — ⚠️ 확인 필요). Upgrade gold = gold_ratio x new unit standard cost x speed (⚠️ 확인 필요, L2 calibration target).",
+    "notes_s04": "S04 / CONTRACT v0.2.1: upgrade gold follows the GS formula (cost_delta_multiplier * (new_cost_std - old_cost_std) + base_std) * speed (online: Slinger->Archer 30, Warrior->Legion 75). A unique unit that lacks its strategic resource falls back to the unit it replaces (LEGION -> WARRIOR while iron < 10). BATTERING_RAM adjacent to a walled city lets melee attacks hit the walls at full strength."
   },
   "unit_classes": ["SETTLER", "BUILDER", "SCOUT", "MELEE", "RANGED", "CAVALRY", "OTHER"],
   "gold_buy_slots": {
@@ -31,7 +32,7 @@
     {"slot": 6, "key": "ARCHER", "name_ko": "궁수", "kind": "unit", "unit_class": 4, "military": true, "cost_standard": 60, "cost_online": 30, "combat": 15, "ranged": 25, "range": 2, "moves": 2, "maintenance": 1, "prereq_tech": "ARCHERY", "prereq_civic": null, "agoge": true},
     {"slot": 7, "key": "SPEARMAN", "name_ko": "창병", "kind": "unit", "unit_class": 3, "military": true, "cost_standard": 65, "cost_online": 32.5, "combat": 25, "ranged": 0, "range": 0, "moves": 2, "maintenance": 1, "prereq_tech": "BRONZE_WORKING", "prereq_civic": null, "agoge": true},
     {"slot": 8, "key": "HEAVY_CHARIOT", "name_ko": "중전차", "kind": "unit", "unit_class": 5, "military": true, "cost_standard": 65, "cost_online": 32.5, "combat": 28, "ranged": 0, "range": 0, "moves": 2, "maintenance": 1, "prereq_tech": "THE_WHEEL", "prereq_civic": null},
-    {"slot": 9, "key": "BATTERING_RAM", "name_ko": "공성 망치", "kind": "unit", "unit_class": 6, "military": true, "support": true, "cost_standard": 65, "cost_online": 32.5, "combat": 0, "ranged": 0, "range": 0, "moves": 2, "maintenance": 1, "prereq_tech": "BRONZE_WORKING", "prereq_civic": null},
+    {"slot": 9, "key": "BATTERING_RAM", "name_ko": "공성 망치", "kind": "unit", "unit_class": 6, "military": true, "support": true, "cost_standard": 65, "cost_online": 32.5, "combat": 0, "ranged": 0, "range": 0, "moves": 2, "maintenance": 1, "prereq_tech": "BRONZE_WORKING", "prereq_civic": null, "siege_support": true},
     {"slot": 10, "key": "MONUMENT", "name_ko": "기념비", "kind": "building", "cost_standard": 60, "cost_online": 30, "yields": {"culture": 2}, "prereq_tech": null, "prereq_civic": null},
     {"slot": 11, "key": "GRANARY", "name_ko": "곡물 창고", "kind": "building", "cost_standard": 65, "cost_online": 32.5, "yields": {"food": 1}, "housing": 2, "prereq_tech": "POTTERY", "prereq_civic": null},
     {"slot": 12, "key": "WATER_MILL", "name_ko": "물레방아", "kind": "building", "cost_standard": 80, "cost_online": 40, "yields": {"food": 1, "production": 1}, "requires_river": true, "prereq_tech": "THE_WHEEL", "prereq_civic": null},
@@ -40,12 +41,14 @@
     {"slot": 15, "key": "CAMPUS", "name_ko": "캠퍼스", "kind": "district", "cost_standard": 54, "cost_online": 27, "yields": {"science": 2}, "prereq_tech": "WRITING", "prereq_civic": null}
   ],
   "unique_items": [
-    {"key": "LEGION", "name_ko": "군단병", "kind": "unit", "civ": "ROME_TRAJAN", "stage": "classical", "replaces_slot": 1, "replaces": "WARRIOR", "unit_class": 3, "military": true, "cost_standard": 110, "cost_online": 55, "combat": 40, "ranged": 0, "range": 0, "moves": 2, "maintenance": 2, "charges": 1, "chop_with_charges": true, "strategic_cost": {"IRON": 10}, "prereq_tech": "IRON_WORKING", "prereq_civic": null, "agoge": true},
+    {"key": "LEGION", "name_ko": "군단병", "kind": "unit", "civ": "ROME_TRAJAN", "stage": "classical", "replaces_slot": 1, "replaces": "WARRIOR", "unit_class": 3, "military": true, "cost_standard": 110, "cost_online": 55, "combat": 40, "ranged": 0, "range": 0, "moves": 2, "maintenance": 2, "charges": 1, "chop_with_charges": true, "strategic_cost": {"IRON": 10}, "fallback_without_strategic": "WARRIOR", "prereq_tech": "IRON_WORKING", "prereq_civic": null, "agoge": true},
     {"key": "BATH", "name_ko": "목욕탕", "kind": "unique_district", "civ": "ROME_TRAJAN", "stage": "classical", "replaces_slot": 10, "replaces": "AQUEDUCT", "cost_standard": 27, "cost_online": 13.5, "housing": 2, "growth_bonus": 0.1, "requires_fresh_water_or_mountain": true, "counts_toward_district_limit": false, "prereq_tech": "ENGINEERING", "prereq_civic": null}
   ],
   "upgrades": {
     "_contract": "CONTRACT v0.2 action 95 (stage='classical'): unit in own territory, target unlocked, gold (+ strategic) paid; ends the unit's turn",
-    "gold_ratio": 0.5,
+    "_formula": "(cost_delta_multiplier * (new_cost_std - old_cost_std) + base_std) * speed_multiplier (Civ6 GS, CONTRACT v0.2.1)",
+    "cost_delta_multiplier": 2.0,
+    "base_std": 10.0,
     "paths": {
       "WARRIOR": {"to": "LEGION", "tech": "IRON_WORKING"},
       "SLINGER": {"to": "ARCHER", "tech": "ARCHERY"}
