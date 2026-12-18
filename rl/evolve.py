@@ -10,7 +10,7 @@ from sim.env import Civ6EraEnv
 
 from .map_elites import Archive
 from .ppo import PPO, entropy_schedule, rollout_steps, selection_tie
-from .relay import env_config, pool_digest
+from .relay import DIFFICULTIES, env_config, pool_digest
 from .vec_env import SubprocVecEnv
 
 MUTATION_LAYERS = ("bias", "actor", "last", "all")
@@ -56,7 +56,13 @@ def perturb(model, std, layers="bias"):
 
 
 def evolve(
-    out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias", eval_seeds=None
+    out,
+    rounds=4,
+    seed=73,
+    mutation_std=0.15,
+    mutation_layers="bias",
+    eval_seeds=None,
+    difficulty=None,
 ):
     import torch
 
@@ -78,7 +84,10 @@ def evolve(
         raise ValueError("Relay pool has changed since training")
     agent = PPO("cuda" if torch.cuda.is_available() else "cpu")
     stage = settings.get("stage", "ancient")
-    config = env_config(Civ6EraEnv, stage, settings.get("difficulty", "deity"))
+    trained_difficulty = settings.get("difficulty", "deity")
+    if difficulty is not None and difficulty != trained_difficulty:
+        raise ValueError("Use the training difficulty for this archive")
+    config = env_config(Civ6EraEnv, stage, trained_difficulty)
 
     def mutate(parent):
         agent.restore(parent)
@@ -95,6 +104,7 @@ def evolve(
             obs,
             steps=rollout_steps(stage, settings.get("steps")),
             mode=settings["mode"],
+            draw_penalty=settings.get("draw_penalty", -0.25),
             gamma=settings.get("gamma", 0.99),
             gae_lambda=settings.get("gae_lambda", 0.95),
             progress=settings["progress"],
@@ -157,6 +167,7 @@ def evolve(
                 {
                     "eval_seeds": eval_seeds,
                     "initial_cells": initial_cells,
+                    "difficulty": trained_difficulty,
                     "child": str(path),
                     "round": i + 1,
                     "seed": seed,
@@ -177,6 +188,11 @@ def evolve(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--difficulty",
+        choices=DIFFICULTIES,
+        help="Check the archive training difficulty",
+    )
     parser.add_argument("out", type=Path)
     parser.add_argument("--eval-seeds", type=int)
     parser.add_argument("--rounds", type=int, default=4)

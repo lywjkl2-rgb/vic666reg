@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sim.snapshot_pool import SnapshotPool, play_to_era_relay
 
-DIFFICULTIES = ("prince", "emperor", "deity")
+DIFFICULTIES = ("prince", "king", "emperor", "deity")
 TRAIN_SEED_MIN = 1_000_000
 HORIZONS = {"ancient": 30, "classical": 55, "medieval": 80}
 
@@ -23,13 +23,14 @@ def env_config(factory, stage, difficulty):
         "difficulty": difficulty,
     }
     if factory is Civ6EraEnv:
-        # S10 accepts only the uppercase DEITY key. S11 accepts contract names.
+        from sim.rules import normalize_difficulty
+
         try:
-            factory(config)
+            normalize_difficulty(difficulty)
         except ValueError as exc:
-            if difficulty != "deity" or str(exc) != "Unknown difficulty 'deity'":
-                raise
-            config["difficulty"] = "DEITY"
+            raise ValueError(
+                f"Simulator does not support difficulty {difficulty!r}. Update sim (king requires S12) or use --env mock for PPO tests."
+            ) from exc
     return config
 
 
@@ -73,7 +74,7 @@ def validate(pool, stage, difficulty=None):
 
 
 def load_pool(path, stage, difficulty=None):
-    return validate(SnapshotPool.load(path), stage, difficulty)
+    return validate(SnapshotPool.load(path, difficulty=difficulty), stage, difficulty)
 
 
 def checkpoint_policy(path):

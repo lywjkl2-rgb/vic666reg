@@ -1,7 +1,14 @@
 """Era terminal rewards. No action or build-order features."""
 
 
-def terminal(metrics, mode="sparse", progress=0.0):
+def validate_draw_penalty(value):
+    if not -0.9 <= value <= 0:
+        raise ValueError("draw_penalty must be in [-0.9, 0]")
+    return value
+
+
+def terminal(metrics, mode="sparse", progress=0.0, *, draw_penalty=-0.25):
+    validate_draw_penalty(draw_penalty)
     if mode not in (
         "sparse",
         "stage1_neutral_end",
@@ -17,7 +24,7 @@ def terminal(metrics, mode="sparse", progress=0.0):
     if not metrics["survived"]:
         return -1.0
     if mode == "conquest_draw_penalty":
-        return -0.25
+        return draw_penalty
     if mode == "sparse":
         return 0.0
     scale = (
