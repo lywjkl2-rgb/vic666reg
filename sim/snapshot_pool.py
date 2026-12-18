@@ -1,4 +1,6 @@
-"""Stage 4 era-relay snapshots (sim/snapshot_pool.py, S04 / CONTRACT v0.2.1).
+"""Stage 4 era-relay snapshots (sim/snapshot_pool.py, S04 / CONTRACT v0.2.1, S05 / CONTRACT v0.3 §3).
+
+``target_era=2`` (stage='medieval') gives the T56 Medieval relay start; everything below applies to it too.
 
 A *relay snapshot* is the full ``Civ6EraEnv.export_snapshot()`` state taken at
 the first decision after the T30 -> T31 Ancient -> Classical transition of a
@@ -37,21 +39,26 @@ def read_snapshot(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="ascii"))
 
 
-def play_to_era_relay(env: Any, policy: Policy, seed: int) -> Optional[dict[str, Any]]:
-    """Play ``env`` (stage='classical') from ``seed`` until the Classical era starts.
+def play_to_era_relay(env: Any, policy: Policy, seed: int, target_era: int = 1) -> Optional[dict[str, Any]]:
+    """Play ``env`` from ``seed`` until era ``target_era`` starts and return the snapshot there.
 
-    Returns the snapshot at the first decision of T31 (after the T30 era judgement), or ``None``
-    if the episode ended before the transition (e.g. capital lost).
+    ``target_era=1``: first decision of T31 (Classical, after the T30 judgement; stage 'classical' or 'medieval').
+    ``target_era=2``: first decision of T56 (Medieval, after the T55 judgement; stage 'medieval' only).
+    Returns ``None`` if the episode ended before the transition (e.g. capital lost or a conquest win).
     """
-    if getattr(env, "stage", "ancient") != "classical":
-        raise ValueError("era-relay snapshots need a stage='classical' env")
+    stage = getattr(env, "stage", "ancient")
+    allowed = {1: ("classical", "medieval"), 2: ("medieval",)}
+    if target_era not in allowed:
+        raise ValueError(f"target_era must be 1 or 2, got {target_era!r}")
+    if stage not in allowed[target_era]:
+        raise ValueError(f"target_era={target_era} needs a stage in {allowed[target_era]}, got {stage!r}")
     obs, _ = env.reset(seed=seed)
     w = env.world
-    while int(w.p["era"]) < 1:
+    while int(w.p["era"]) < target_era:
         if env.done:
             return None
         obs, _, terminated, truncated, _ = env.step(int(policy(obs)))
-        if (terminated or truncated) and int(w.p["era"]) < 1:
+        if (terminated or truncated) and int(w.p["era"]) < target_era:
             return None
     return env.export_snapshot()
 
@@ -77,10 +84,10 @@ class SnapshotPool:
         return self.snaps[int(rng.integers(len(self.snaps)))]
 
     @classmethod
-    def collect(cls, env: Any, policy: Policy, seeds: Iterable[int]) -> "SnapshotPool":
+    def collect(cls, env: Any, policy: Policy, seeds: Iterable[int], target_era: int = 1) -> "SnapshotPool":
         pool = cls()
         for s in seeds:
-            snap = play_to_era_relay(env, policy, int(s))
+            snap = play_to_era_relay(env, policy, int(s), target_era)
             if snap is not None:
                 pool.add(snap)
         return pool

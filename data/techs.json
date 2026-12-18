@@ -10,7 +10,7 @@
     ],
     "notes": "cost_online = cost_standard * 0.5. eureka.event names are simulator event hooks. Eurekas whose trigger is not modeled in Stage 1 (natural wonders, naval units, sea resources) use event 'not_modeled' and can never fire (⚠️ 확인 필요). Slots 11..15 are classical-entry reserve techs.",
     "contract_v02": "docs/CONTRACT_v0.2.md §2.2: with stage='classical' slots 14/15 are ENGINEERING/CONSTRUCTION (Pangaea land-war set). stage='ancient' keeps the v0.1.1 table above unchanged (100% backward compatible).",
-    "notes_s03": "S03: classical costs are public Civilopedia values (Engineering/Construction 200 standard). S04 / CONTRACT v0.2.1: ENGINEERING prereq corrected to THE_WHEEL (public GS tech tree, H04 decision)."
+    "notes_s03": "S03: classical costs are public Civilopedia values (Engineering/Construction 200 standard). S04 / CONTRACT v0.2.1: ENGINEERING prereq corrected to THE_WHEEL (public GS tech tree, H04 decision).", "notes_s05": "S05 / CONTRACT v0.3: stage='medieval' reuses the classical overrides (\"medieval\": \"classical\") and adds the four tier-2 techs in tier2_techs.medieval. Medieval costs are public Civilopedia values (Stirrups/Castles 390, Apprenticeship/Machinery 275 standard)."
   },
   "techs": [
     {"slot": 0, "key": "POTTERY", "name_ko": "도예", "era": "ANCIENT", "cost_standard": 25, "cost_online": 12.5, "prereqs": [], "eureka": null},
@@ -34,6 +34,16 @@
     "classical": [
       {"slot": 14, "key": "ENGINEERING", "name_ko": "공학", "era": "CLASSICAL", "cost_standard": 200, "cost_online": 100, "prereqs": ["THE_WHEEL"], "eureka": {"event": "build_ancient_walls", "count": 1, "text": "Build Ancient Walls."}},
       {"slot": 15, "key": "CONSTRUCTION", "name_ko": "건설", "era": "CLASSICAL", "cost_standard": 200, "cost_online": 100, "prereqs": ["MASONRY", "HORSEBACK_RIDING"], "eureka": {"event": "build_water_mill", "count": 1, "text": "Build a Water Mill."}}
+    ],
+    "medieval": "classical"
+  },
+  "tier2_techs": {
+    "_contract": "docs/CONTRACT_v0.3.md §2.2 (stage='medieval' only): once the tier-1 tech of the slot is researched, SELECT_TECH slot 11/12/14/15 selects the tier-2 tech below. Tier-2 techs are appended after the 16 slot techs (indices 16..19), so slot indices never move. 'prereqs' lists the tier-1 slot tech first, then the public GS prerequisites that exist in the 16-slot tree (⚠️ 확인 필요: the Feudalism / Military Tactics links are outside the simulated tree).",
+    "medieval": [
+      {"slot": 11, "tier": 2, "key": "STIRRUPS", "name_ko": "등자", "era": "MEDIEVAL", "cost_standard": 390, "cost_online": 195, "prereqs": ["HORSEBACK_RIDING"], "eureka": {"event": "not_modeled", "count": 1, "text": "Research the Feudalism civic."}},
+      {"slot": 12, "tier": 2, "key": "APPRENTICESHIP", "name_ko": "도제 제도", "era": "MEDIEVAL", "cost_standard": 275, "cost_online": 137.5, "prereqs": ["IRON_WORKING", "CURRENCY", "MINING"], "eureka": {"event": "build_mine", "count": 3, "text": "Build 3 Mines."}, "effect": {"mine_production": 1}},
+      {"slot": 14, "tier": 2, "key": "MACHINERY", "name_ko": "기계", "era": "MEDIEVAL", "cost_standard": 275, "cost_online": 137.5, "prereqs": ["ENGINEERING", "ARCHERY", "IRON_WORKING"], "eureka": {"event": "own_archers", "count": 3, "text": "Own 3 Archers."}},
+      {"slot": 15, "tier": 2, "key": "CASTLES", "name_ko": "성", "era": "MEDIEVAL", "cost_standard": 390, "cost_online": 195, "prereqs": ["CONSTRUCTION"], "eureka": {"event": "not_modeled", "count": 1, "text": "Have a government with 6 policy slots."}}
     ]
   }
 }

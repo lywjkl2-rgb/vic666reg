@@ -4,6 +4,10 @@ Headless Civilization VI (Gathering Storm) simulator: Rome/Trajan, Pangaea
 STANDARD (84x54, 8 civs, 12 city-states), Deity, Online speed.
 
 - ``stage="ancient"`` (default): T1..T30, CONTRACT v0.1.1 (slots 92..95 always False).
+- ``stage="medieval"``: T1..T80, CONTRACT v0.3: every classical rule plus the tier-2
+  tech slots (STIRRUPS/APPRENTICESHIP/MACHINERY/CASTLES), medieval production tier
+  (Man-at-Arms, Crossbowman, Knight, Siege Tower, Medieval Walls), the T55 -> T56
+  era judgement and the Deity AI medieval tier-up. Tensors and Discrete(96) unchanged.
 - ``stage="classical"``: T1..T55, CONTRACT v0.2 (Ancient + Classical, early conquest):
   slots 92..95 active, Legion/Bath, strategic stockpiles, Oligarchy, T30 era
   judgement, and the objective outcome: capturing a major AI's original capital
@@ -34,7 +38,7 @@ import numpy as np
 
 from sim.hexgrid import DIRS, HALF, PATCH, RANGED_OFFSETS
 from sim.rules import UNIT_CLASS_BUILDER, UNIT_CLASS_SETTLER, load_rules
-from sim.world import MK_ILLEGAL, P_DEFAULTS_V02, PLAYER, World
+from sim.world import MK_ILLEGAL, P_DEFAULTS_V02, P_DEFAULTS_V03, PLAYER, World
 
 # ---- CONTRACT v0.1 action indices ----
 A_PASS = 0
@@ -121,15 +125,18 @@ class Civ6EraEnv:
             cfg.update(config)
         if cfg["player_civ"] != "ROME_TRAJAN" or cfg["map_type"] != "PANGAEA":
             raise ValueError("only player_civ=ROME_TRAJAN, map_type=PANGAEA are supported")
-        if cfg["stage"] not in ("ancient", "classical"):
-            raise ValueError(f"Unknown stage {cfg['stage']!r} (expected 'ancient' or 'classical')")
+        if cfg["stage"] not in ("ancient", "classical", "medieval"):
+            raise ValueError(f"Unknown stage {cfg['stage']!r} (expected 'ancient', 'classical' or 'medieval')")
         if cfg["stage"] == "classical" and not (config and "max_turns" in config):
             cfg["max_turns"] = 55  # CONTRACT v0.2 §1
+        if cfg["stage"] == "medieval" and not (config and "max_turns" in config):
+            cfg["max_turns"] = 80  # CONTRACT v0.3 §1
         if cfg["reward_mode"] not in REWARD_MODES:
             raise ValueError(f"Unknown reward_mode {cfg['reward_mode']!r}")
         self.config = cfg
         self.stage = cfg["stage"]
-        self.classical = self.stage == "classical"
+        self.classical = self.stage in ("classical", "medieval")  # medieval runs every classical rule
+        self.medieval = self.stage == "medieval"
         self.rules = load_rules(cfg["data_dir"], cfg["game_speed"], cfg["difficulty"], cfg["map_size"], self.stage)
         self.max_turns = int(cfg["max_turns"])
         # Optional hook (not part of the JSON config): terminal reward for
@@ -271,6 +278,9 @@ class Civ6EraEnv:
             ct.setdefault("orig_capital", bool(ct["capital"]))
             if w.classical:  # pre-v0.2.1 snapshots: walls were folded into the city HP
                 ct.setdefault("wall_hp", 0)
+        if w.medieval:
+            for k, v in P_DEFAULTS_V03.items():
+                w.p.setdefault(k, v)
         w.camps = {int(c["id"]): c for c in snap["camps"]}
         w.known_cities = _int_keys(snap["known_cities"])
         for name in _ARRAY_FIELDS:
@@ -302,7 +312,7 @@ class Civ6EraEnv:
     def _find_decision(self) -> bool:
         w = self._w()
         p = w.p
-        if p["cur_tech"] < 0 and any(w.tech_available(i) for i in range(len(self.rules.techs))):
+        if p["cur_tech"] < 0 and any(w.tech_available(w.tech_for_slot(s)) for s in range(16)):
             self.phase, self.active_city, self.active_unit = PH_TECH, -1, -1
             return True
         if p["cur_civic"] < 0 and any(w.civic_available(i) for i in range(len(self.rules.civics))):
@@ -387,7 +397,7 @@ class Civ6EraEnv:
             return m
         gold = w.p["gold"]
         for k, slot in enumerate(self.rules.buy_units):
-            if w.can_produce(city, slot) and gold >= w.buy_cost(PLAYER, slot) \
+            if w.can_produce(city, slot) and gold >= w.buy_cost(PLAYER, slot, city) \
                     and w._free_tile_for(PLAYER, slot, city["r"], city["c"]) is not None:
                 m[k] = True
         tp = w.tile_purchase(city)
@@ -400,8 +410,8 @@ class Civ6EraEnv:
         m = np.zeros(96, dtype=np.bool_)
         ph = self.phase
         if ph == PH_TECH:
-            for i in range(len(self.rules.techs)):
-                m[A_TECH + i] = w.tech_available(i)
+            for s in range(16):  # CONTRACT v0.3 §2.2: a slot selects its tier-2 tech once tier 1 is done
+                m[A_TECH + s] = w.tech_available(w.tech_for_slot(s))
         elif ph == PH_CIVIC:
             for i in range(len(self.rules.civics)):
                 m[A_CIVIC + i] = w.civic_available(i)
@@ -458,7 +468,7 @@ class Civ6EraEnv:
         p = w.p
         ph = self.phase
         if ph == PH_TECH:
-            i = a - A_TECH
+            i = w.tech_for_slot(a - A_TECH)
             p["cur_tech"] = i
             p["tech_prog"][i] += p["sci_overflow"]
             p["sci_overflow"] = 0.0
@@ -502,7 +512,7 @@ class Civ6EraEnv:
                     w._acquire_tile(ct, r, c)
                 else:
                     slot = self.rules.buy_units[k]
-                    cost = w.buy_cost(PLAYER, slot)
+                    cost = w.buy_cost(PLAYER, slot, ct)
                     p["gold"] -= cost
                     w._complete_item(ct, slot)
                 p["gold"] = max(0.0, p["gold"])
@@ -623,8 +633,11 @@ class Civ6EraEnv:
         g[24] = sum(1 for pl in w.players[1:w.n_major] if pl["at_war"]) / 7.0
         g[25] = w.military_strength() / 300.0
         if self.classical:  # CONTRACT v0.2 §3 (v0.1.1 reserved slots stay 0.0 in stage="ancient")
-            if p["era"] >= 1:
-                g[1] = min(1.0, max(0.0, (turn - w.ancient_end_turn) / float(self.max_turns - w.ancient_end_turn)))
+            if p["era"] >= 2:  # CONTRACT v0.3 §2.3: T56~T80
+                g[1] = min(1.0, max(0.0, (turn - w.classical_end_turn) / float(self.max_turns - w.classical_end_turn)))
+            elif p["era"] >= 1:
+                end = w.classical_end_turn if self.medieval else self.max_turns
+                g[1] = min(1.0, max(0.0, (turn - w.ancient_end_turn) / float(end - w.ancient_end_turn)))
             g[26] = float(p["era"])
             g[27] = float(p["age"])
             g[28] = float(p["gov_tier"])
@@ -672,7 +685,7 @@ class Civ6EraEnv:
             slot = ct["prod"]
             prog = 0.0
             if slot >= 0:
-                prog = min(1.0, ct["prog"][slot] / max(1e-6, w.item_cost_for(PLAYER, slot)))
+                prog = min(1.0, ct["prog"][slot] / max(1e-6, w.item_cost_for(PLAYER, slot, ct)))
             f = [
                 1.0 if (self.phase == PH_CITY and cid == self.active_city) else 0.0,
                 1.0, 0.0, 1.0 if ct["capital"] else 0.0,
@@ -768,7 +781,16 @@ class Civ6EraEnv:
         if self.classical:  # CONTRACT v0.2 §3: classical techs 11..15, POLITICAL_PHILOSOPHY (civic slot 8)
             for k in range(5):
                 i = 11 + k
-                t[26 + k] = 1.0 if p["tech_done"][i] else (0.5 if p["tech_boost"][i] else 0.0)
+                t2 = w.tier2_by_slot.get(i)
+                if t2 is None:
+                    t[26 + k] = 1.0 if p["tech_done"][i] else (0.5 if p["tech_boost"][i] else 0.0)
+                else:  # CONTRACT v0.3 §2.3: 0 / 0.25 tier-1 eureka / 0.5 tier-1 done / 0.75 tier-2 eureka / 1.0
+                    if p["tech_done"][t2]:
+                        t[26 + k] = 1.0
+                    elif p["tech_done"][i]:
+                        t[26 + k] = 0.75 if p["tech_boost"][t2] else 0.5
+                    else:
+                        t[26 + k] = 0.25 if p["tech_boost"][i] else 0.0
             t[31] = 1.0 if p["civic_done"][8] else (0.5 if p["civic_boost"][8] else 0.0)
         return t
 
@@ -784,6 +806,8 @@ class Civ6EraEnv:
         if p["era"] >= 1:  # classical stage after the T30 judgement
             era_score += int(p["ancient_era_score"])
             golden, dark = p["age"] > 0, p["age"] < 0
+        if p["era"] >= 2:  # medieval stage after the T55 judgement
+            era_score += int(p["classical_era_score"])
         return {
             "survived": bool(survived),
             "ended_turn": int(self.ended_turn if self.done else min(w.turn, self.max_turns)),
@@ -813,7 +837,9 @@ class Civ6EraEnv:
             "won": bool(self.won),
             "age_type": int(p["age"]),
             "ancient_era_score": int(p["ancient_era_score"] if p["era"] >= 1 else p["era_score"]),
-            "classical_era_score": int(p["era_score"] if p["era"] >= 1 else 0),
+            "classical_era_score": int(p["classical_era_score"] if p["era"] >= 2 else
+                                       (p["era_score"] if p["era"] >= 1 else 0)),
+            **({"medieval_era_score": int(p["era_score"] if p["era"] >= 2 else 0)} if self.medieval else {}),
         }
 
     def behavior_descriptor(self) -> list[float]:
@@ -822,7 +848,10 @@ class Civ6EraEnv:
         cities = len(w.owner_alive_cities(PLAYER))
         mil = p["invest_military"] / p["invest_total"] if p["invest_total"] > 0 else 0.0
         # CONTRACT v0.1 §5 (T30) / v0.2 §5.3 (T55 scale)
-        exp_div, chop_div, expl_div = (5.0, 8.0, 400.0) if self.classical else (4.0, 6.0, 250.0)
+        if self.medieval:  # CONTRACT v0.3 keeps the BD schema; T80 scale (⚠️ 확인 필요)
+            exp_div, chop_div, expl_div = 6.0, 10.0, 550.0
+        else:
+            exp_div, chop_div, expl_div = (5.0, 8.0, 400.0) if self.classical else (4.0, 6.0, 250.0)
         return [
             float(np.clip((cities - 1) / exp_div, 0.0, 1.0)),
             float(np.clip(mil, 0.0, 1.0)),

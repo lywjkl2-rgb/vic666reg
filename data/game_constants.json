@@ -27,6 +27,7 @@
     ],
     "notes": "No original game XML/SQLite/DLL content is copied. Values are public encyclopedia/wiki numbers or explicit MVP simplifications. Every key listed in calibration_targets is a ⚠️ 확인 필요 value to be fixed by Gemini H02 L2 calibration against vic666idle summaries.",
     "s02_calibration": "S02 applied H02 P0/P1 fixes: chop formula, boost 0.40, city combat formula, Deity early-war pressure, GS historic moments.",
+    "s05_medieval": "S05 / CONTRACT v0.3: 'stages.medieval', 'era.stage_thresholds.medieval', 'era.medieval_transition', 'city.medieval_walls_hp', 'city.wall_damage' level rules, 'city.defense.medieval_walls' and 'ai_behaviour.medieval' are used only with stage='medieval' (which also runs every classical rule); ancient and classical stay bit-identical.",
     "s03_classical": "S03 / CONTRACT v0.2: 'stages.classical', 'strategic', 'era.classical_moments', 'era.age_effects' and 'ai_behaviour.classical' are used only with config stage='classical'; stage='ancient' stays bit-identical to v0.1.1 / S02."
   },
   "calibration_targets": [
@@ -51,7 +52,11 @@
     "era.age_effects",
     "era.stage_thresholds",
     "city.wall_damage",
-    "ai_behaviour.classical"
+    "ai_behaviour.classical",
+    "era.medieval_transition",
+    "city.medieval_walls_hp",
+    "city.defense.medieval_walls",
+    "ai_behaviour.medieval"
   ],
   "game_speed": {
     "ONLINE": {
@@ -95,12 +100,19 @@
     },
     "stage_thresholds": {
       "_note": "CONTRACT v0.2.1 (H04): golden_threshold/dark_threshold above stay the full-game public reference (24/12); stage='classical' MVP judges the Ancient era with these adjusted values because wonders, natural wonders, great people and world-first moments are not simulated. Recalibrate once vic666idle logs arrive.",
-      "classical": {"golden_threshold": 14, "dark_threshold": 6}
+      "classical": {"golden_threshold": 14, "dark_threshold": 6},
+      "medieval": {"golden_threshold": 14, "dark_threshold": 6}
+    },
+    "medieval_transition": {
+      "_note": "CONTRACT v0.3 §4 (stage='medieval'): at the end of T55 the era score gained during the Classical era (T31~T55) is judged with these MVP deltas (⚠️ 확인 필요, calibration target).",
+      "golden_delta": 14,
+      "dark_delta": 6
     }
   },
   "stages": {
     "ancient": {"max_turns": 30},
-    "classical": {"max_turns": 55, "ancient_end_turn": 30, "_note": "T1~T30 ancient + T31~T55 classical (CONTRACT v0.2 §1)"}
+    "classical": {"max_turns": 55, "ancient_end_turn": 30, "_note": "T1~T30 ancient + T31~T55 classical (CONTRACT v0.2 §1)"},
+    "medieval": {"max_turns": 80, "ancient_end_turn": 30, "classical_end_turn": 55, "_note": "T1~T30 ancient + T31~T55 classical + T56~T80 medieval (CONTRACT v0.3 §1)"}
   },
   "strategic": {
     "_formula": "each player-owned tile with a revealed strategic resource and its improvement (IRON->MINE, HORSES->PASTURE) adds per_tile_per_turn_online per turn, stockpile capped at stockpile_cap (stage='classical' only)",
@@ -355,8 +367,12 @@
       "melee": 0.15,
       "ranged": 0.5,
       "melee_with_ram": 1.0,
-      "ram_radius": 1
+      "ram_radius": 1,
+      "_note_v03": "CONTRACT v0.3 §2.1 (stage='medieval'): MEDIEVAL_WALLS (wall level 2) ignore battering rams; only an adjacent friendly SIEGE_TOWER gives full melee damage. A siege tower also works against ancient walls.",
+      "rams_work_on_wall_level": 1,
+      "siege_tower_works_on_wall_level": 2
     },
+    "medieval_walls_hp": 300,
     "defense": {
       "_formula": "max(min_strength, best_melee_cs_ever - best_melee_offset, garrison_base_cs) + capital_palace + hills + per_district * districts + ancient_walls (+ Deity AI combat bonus for AI majors)",
       "min_strength": 10,
@@ -364,7 +380,8 @@
       "capital_palace": 3,
       "hills": 3,
       "per_district": 2,
-      "ancient_walls": 3
+      "ancient_walls": 3,
+      "medieval_walls": 3
     }
   },
   "combat": {
@@ -481,6 +498,16 @@
       "melee_unit": "SPEARMAN",
       "ranged_unit": "ARCHER",
       "capital_walls_turn": 35
+    },
+    "medieval": {
+      "_note": "stage='medieval' only (CONTRACT v0.3 §4): from T56 Deity AI majors produce Man-at-Arms / Crossbowmen in slots 1/6, add Medieval Walls to a capital that has Ancient Walls, and upgrade up to units_upgraded_per_turn existing units per turn for free (abstracted Deity economy, ⚠️ 확인 필요)",
+      "unit_tier_turn": 56,
+      "melee_slot": 1,
+      "ranged_slot": 6,
+      "slot_items": {"1": "MAN_AT_ARMS", "6": "CROSSBOWMAN", "13": "MEDIEVAL_WALLS"},
+      "capital_walls_turn": 56,
+      "units_upgraded_per_turn": 2,
+      "unit_upgrades": {"WARRIOR": "MAN_AT_ARMS", "SPEARMAN": "MAN_AT_ARMS", "SLINGER": "CROSSBOWMAN", "ARCHER": "CROSSBOWMAN"}
     }
   },
   "gold": {
