@@ -99,6 +99,7 @@ _SNAPSHOT_VERSION = 1
 # S08: value v in 0..3 -> one-hot of (v == 1, v == 2, v == 3); any other int8 value -> all zeros
 _ONEHOT3 = np.zeros((256, 3), dtype=np.float32)
 _ONEHOT3[1, 0] = _ONEHOT3[2, 1] = _ONEHOT3[3, 2] = 1.0
+_ONEHOT3_T = np.ascontiguousarray(_ONEHOT3.T)  # S09: (3, 256) for np.take(..., axis=1, out=plane)
 _MEDIEVAL_ARRAY_FIELDS = ("sup",)  # CONTRACT v0.3.2 escort layer (stage='medieval' snapshots only)
 
 
@@ -441,8 +442,7 @@ class Civ6EraEnv:
         elif ph == PH_CITY:
             ct = w.cities[self.active_city]
             m[A_PASS] = ct["prod"] >= 0
-            for s in range(16):
-                m[A_PRODUCE + s] = w.can_produce(ct, s)
+            m[A_PRODUCE:A_PRODUCE + 16] = [bool(w.can_produce(ct, s)) for s in range(16)]
             m[A_BUY:A_BUY + 6] = self._buy_mask(ct)
             if self.classical:
                 own = w.owner_alive_cities(PLAYER)
@@ -452,8 +452,8 @@ class Civ6EraEnv:
             u = w.units[self.active_unit]
             m[A_PASS] = True
             r, c = u["r"], u["c"]
-            for d, (dr, dc) in enumerate(DIRS):
-                m[A_MOVE + d] = w.move_kind(u, r + dr, c + dc) != MK_ILLEGAL
+            mk = w.move_kind  # S09: the 6 move bits are written with one slice assignment
+            m[A_MOVE:A_MOVE + 6] = [mk(u, r + dr, c + dc) != MK_ILLEGAL for dr, dc in DIRS]
             for i, _, _ in w.ranged_targets(u):
                 m[A_RANGED + i] = True
             ucls = w.it_class[u["type"]]
@@ -665,22 +665,25 @@ class Civ6EraEnv:
     def _obs_local(self, cr: int, cc: int) -> np.ndarray:
         w = self._w()
         sl = (slice(cr - HALF, cr + HALF + 1), slice(cc - HALF, cc + HALF + 1))
-        out = np.empty((PATCH, PATCH, 14), dtype=np.float32)
-        ex = w.explored[sl]
-        out[:, :, 0] = ex
-        out[:, :, 1] = w.visible[sl]
+        # S09: built channel-first (contiguous planes), transposed once at the end. Every element gets the
+        # same uint8/int8 -> float32 cast and the same `x * explored` product as the S08 channel-last build.
+        buf = np.empty((14, PATCH, PATCH), dtype=np.float32)
+        buf[0] = w.explored[sl]
+        buf[1] = w.visible[sl]
         assert self._t_terrain_norm is not None
-        out[:, :, 2] = self._t_terrain_norm[sl]
-        out[:, :, 3] = w.hills[sl]
-        out[:, :, 4:7] = _ONEHOT3[w.feature[sl]]  # (feat == 1, feat == 2, feat == 3) as 0.0 / 1.0
-        out[:, :, 7] = w.river[sl]
-        out[:, :, 8:11] = _ONEHOT3[w.res_vis_class[sl]]  # (class == 1, class == 2, class == 3)
-        out[:, :, 11] = w.mem_owner[sl]
-        out[:, :, 12] = w.mem_village[sl]
-        out[:, :, 13] = w.mem_camp[sl]
+        buf[2] = self._t_terrain_norm[sl]
+        buf[3] = w.hills[sl]
+        # one-hot (value == 1, == 2, == 3); the uint8 view maps a negative int8 to 128..255 exactly like the
+        # wrap-around row lookup of the 256-row table did, so both give all-zero rows
+        np.take(_ONEHOT3_T, w.feature[sl].view(np.uint8), axis=1, out=buf[4:7])
+        buf[7] = w.river[sl]
+        np.take(_ONEHOT3_T, w.res_vis_class[sl].view(np.uint8), axis=1, out=buf[8:11])
+        buf[11] = w.mem_owner[sl]
+        buf[12] = w.mem_village[sl]
+        buf[13] = w.mem_camp[sl]
         # Fog of War: unexplored tiles expose nothing beyond explored == 0
-        out[:, :, 1:] *= ex[:, :, None]
-        return out
+        buf[1:] *= buf[0]
+        return buf.transpose(1, 2, 0).copy()
 
     def _obs_cities(self, cr: int, cc: int) -> tuple[np.ndarray, np.ndarray]:
         w = self._w()
@@ -731,49 +734,46 @@ class Civ6EraEnv:
         w = self._w()
         arr = np.zeros((self.MAX_UNITS, 16), dtype=np.float32)
         msk = np.zeros(self.MAX_UNITS, dtype=np.bool_)
-        own: list[dict[str, Any]] = []
+        own_d = w.units_of(PLAYER)
+        units = w.units
+        # S09: foreign units = every unit on a visible tile (occupancy layers) that is not the player's own;
+        # unoccupied visible tiles contribute -1 and are dropped inside visible_unit_ids
         foreign: list[tuple[int, int, dict[str, Any]]] = []
-        own = list(w.units_of(PLAYER).values())
-        seen = w.visible.astype(bool) & ((w.mil >= 0) | (w.civ >= 0) | (w.sup >= 0))
-        for uid in w.visible_unit_ids(np.flatnonzero(seen)):
-            u = w.units[uid]
-            if u["owner"] != PLAYER:
-                d = abs(u["r"] - cr) + abs(u["c"] - cc) + abs(u["r"] - cr + u["c"] - cc)
-                foreign.append((d, uid, u))
+        for uid in w.visible_unit_ids(w.visible_flat()):
+            if uid in own_d:
+                continue
+            u = units[uid]
+            d = abs(u["r"] - cr) + abs(u["c"] - cc) + abs(u["r"] - cr + u["c"] - cc)
+            foreign.append((d, uid, u))
         active = self.active_unit if self.phase == PH_UNIT else -1
-        own.sort(key=lambda u: (0 if u["id"] == active else 1, u["id"]))
+        own = sorted(own_d)  # ascending id; the active unit first
+        if active in own_d:
+            own.remove(active)
+            own.insert(0, active)
         foreign.sort(key=lambda x: (x[0], x[1]))
-        # S08: rows are assembled as Python lists and written once (same float64 -> float32 casts per element)
+        # S08/S09: rows are assembled as Python lists and written once (same float64 -> float32 casts per element)
         rows: list[list[float]] = []
-        it_class, it_combat, it_ranged = w.it_class, w.it_combat, w.it_ranged
-        for u in own:
-            if len(rows) >= self.MAX_UNITS:
-                break
+        it_class, it_combat, it_ranged, it_mil = w.it_class, w.it_combat, w.it_ranged, w.it_military
+        th = w.combat["promotion_xp"]
+        nth = len(th)
+        cap = self.MAX_UNITS
+        for uid in own[:cap]:
+            u = own_d[uid]
             ut = u["type"]
-            row = [0.0] * 16
-            row[0] = 1.0 if u["id"] == active else 0.0
-            row[1] = 1.0
+            lvl = u["lvl"]
+            row = [1.0 if uid == active else 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                   (u["r"] - cr) / 16.0, (u["c"] - cc) / 16.0, u["hp"] / 100.0, u["mp"] / 4.0,
+                   max(it_combat[ut], it_ranged[ut]) / 50.0, u["charges"] / 5.0,
+                   1.0 if (it_mil[ut] and lvl < nth and u["xp"] >= th[lvl]) else 0.0]  # == World.can_promote(u)
             row[2 + it_class[ut]] = 1.0
-            row[9] = (u["r"] - cr) / 16.0
-            row[10] = (u["c"] - cc) / 16.0
-            row[11] = u["hp"] / 100.0
-            row[12] = u["mp"] / 4.0
-            row[13] = max(it_combat[ut], it_ranged[ut]) / 50.0
-            row[14] = u["charges"] / 5.0
-            row[15] = 1.0 if w.can_promote(u) else 0.0
             rows.append(row)
         barb = w.BARB
-        for _, _, u in foreign:
-            if len(rows) >= self.MAX_UNITS:
-                break
+        for _, _, u in foreign[:cap - len(rows)]:
             ut = u["type"]
-            row = [0.0] * 16
-            row[1] = -1.0 if u["owner"] == barb else -0.5
+            row = [0.0, -1.0 if u["owner"] == barb else -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                   (u["r"] - cr) / 16.0, (u["c"] - cc) / 16.0, u["hp"] / 100.0, 0.0,
+                   max(it_combat[ut], it_ranged[ut]) / 50.0, 0.0, 0.0]  # public base strength only
             row[2 + it_class[ut]] = 1.0
-            row[9] = (u["r"] - cr) / 16.0
-            row[10] = (u["c"] - cc) / 16.0
-            row[11] = u["hp"] / 100.0
-            row[13] = max(it_combat[ut], it_ranged[ut]) / 50.0  # public base strength only
             rows.append(row)
         n = len(rows)
         if n:

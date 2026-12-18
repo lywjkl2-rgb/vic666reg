@@ -74,6 +74,7 @@ class Grid:
         self.q_shift = (self.height - 1) // 2
         self.axial_width = self.width + self.q_shift + 1
         self._disk_cache: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}
+        self._disk_flat_cache: dict[tuple[int, int, int], np.ndarray] = {}
         self.rows = self.height + 2 * PAD
         self.cols = self.axial_width + 2 * PAD
         onmap = np.zeros((self.rows, self.cols), dtype=bool)
@@ -111,6 +112,17 @@ class Grid:
         if hit is None:
             hit = self._disk(r, c, radius)
             self._disk_cache[key] = hit
+        return hit
+
+    def disk_flat(self, r: int, c: int, radius: int) -> np.ndarray:
+        """S09: flat (row * cols + col) indices of ``disk(r, c, radius)``; memoised, shared and read-only."""
+        key = (r, c, radius)
+        hit = self._disk_flat_cache.get(key)
+        if hit is None:
+            rows, cols = self.disk(r, c, radius)
+            hit = rows * self.cols + cols
+            hit.flags.writeable = False
+            self._disk_flat_cache[key] = hit
         return hit
 
     def _disk(self, r: int, c: int, radius: int) -> tuple[np.ndarray, np.ndarray]:

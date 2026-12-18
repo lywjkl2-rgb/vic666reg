@@ -213,6 +213,12 @@ class World:
         imp = c["improvements"]
         self.imp_tech = [None if k is None else rules.tech_by_key[k] for k in imp["required_tech"]]
         self.unit_vision = int(c["vision"]["unit_radius"])
+        # S09: building key -> (food, production, science, culture, faith) yields, ``.get(key, 0)`` semantics
+        self._bld_yields: dict[str, tuple[Any, ...]] = {}
+        for key, idx in rules.item_by_key.items():
+            ys = rules.items[idx].get("yields", {})
+            self._bld_yields[key] = (ys.get("food", 0), ys.get("production", 0), ys.get("science", 0),
+                                     ys.get("culture", 0), ys.get("faith", 0))
         self.city_vision = int(c["vision"]["city_radius"])
         self.speed = rules.speed
         self.diff = rules.diff
@@ -455,9 +461,9 @@ class World:
         return False
 
     def move_cost(self, r: int, c: int) -> int:
-        if self.road[r, c]:
+        if self.road.item(r, c):
             return 1
-        return 1 + int(self.hills[r, c]) + self.feat_move[int(self.feature[r, c])]
+        return 1 + self.hills.item(r, c) + self.feat_move[self.feature.item(r, c)]
 
     def is_military(self, u: dict[str, Any]) -> bool:
         return self.it_military[u["type"]]
@@ -493,6 +499,11 @@ class World:
         self._coastal: dict[tuple[int, int], bool] = {}
         self._nearest_camp_memo: dict[tuple[int, int, int], tuple[int, int] | None] = {}
         self._vis_fp: dict[tuple[int, int, int], np.ndarray] = self.grid.__dict__.setdefault("_vis_fp", {})
+        # S09: last union of the player's vision disks, keyed by (radii, unit positions, city positions)
+        self._vis_base_key: tuple[Any, ...] | None = None
+        self._vis_base: np.ndarray | None = None
+        self._vis_idx_src: np.ndarray | None = None  # the ``visible`` array ``_vis_idx`` was computed from
+        self._vis_idx: np.ndarray | None = None
 
     def reindex(self) -> None:
         """Rebuild the S08 caches after ``units`` / ``cities`` / arrays were replaced (snapshot restore)."""
@@ -553,7 +564,7 @@ class World:
         if not self.it_military[u["type"]]:
             self.civ[r, c] = uid
             return
-        mid = int(self.mil[r, c])
+        mid = self.mil.item(r, c)
         if self.medieval and mid >= 0 and mid != uid:
             if self.it_support[u["type"]]:
                 self.sup[r, c] = uid  # escorted by the combat unit already there
@@ -564,14 +575,15 @@ class World:
         self.mil[r, c] = uid
 
     def _vacate(self, uid: int, r: int, c: int) -> None:
-        if self.sup[r, c] == uid:
-            self.sup[r, c] = -1
-        if self.mil[r, c] == uid:
-            self.mil[r, c] = -1
-            if self.sup[r, c] >= 0:  # escort left/died: the support unit is alone (and attackable) again
-                self.mil[r, c] = self.sup[r, c]
-                self.sup[r, c] = -1
-        if self.civ[r, c] == uid:
+        sup, mil = self.sup, self.mil
+        if sup.item(r, c) == uid:
+            sup[r, c] = -1
+        if mil.item(r, c) == uid:
+            mil[r, c] = -1
+            if sup.item(r, c) >= 0:  # escort left/died: the support unit is alone (and attackable) again
+                mil[r, c] = sup[r, c]
+                sup[r, c] = -1
+        if self.civ.item(r, c) == uid:
             self.civ[r, c] = -1
 
     def spawn_unit(self, owner: int, ut: int, r: int, c: int, near: bool = True, role: str = "",
@@ -613,40 +625,42 @@ class World:
 
     def move_kind(self, u: dict[str, Any], nr: int, nc: int) -> int:
         """Classify moving unit ``u`` onto (nr, nc) under the game rules."""
-        if not self.grid.onmap[nr, nc] or not self.passable[self.terrain[nr, nc]]:
+        # S09: ndarray.item() scalar reads (plain Python int / bool, same values as int(arr[r, c]))
+        if not self.grid.onmap.item(nr, nc) or not self.passable.item(self.terrain.item(nr, nc)):
             return MK_ILLEGAL
         ut = u["type"]
         mp = u["mp"]
         if mp <= 0:
             return MK_ILLEGAL
         if mp < self.it_moves[ut]:  # S08: the move cost only matters below full movement points
-            if self.road[nr, nc]:
+            if self.road.item(nr, nc):
                 cost = 1
             else:
-                cost = 1 + int(self.hills[nr, nc]) + self.feat_move[int(self.feature[nr, nc])]
+                cost = 1 + self.hills.item(nr, nc) + self.feat_move[self.feature.item(nr, nc)]
             if mp < cost:
                 return MK_ILLEGAL
         owner = u["owner"]
         mil_unit = self.it_military[ut]
-        ucls = self.it_class[ut]
-        can_melee = mil_unit and self.it_combat[ut] > 0 and self.it_ranged[ut] == 0
-        ca = int(self.city_at[nr, nc])
-        mid = int(self.mil[nr, nc])
+        ca = self.city_at.item(nr, nc)
+        mid = self.mil.item(nr, nc)
         if ca >= 0 and self.cities[ca]["owner"] != owner:
             city = self.cities[ca]
+            can_melee = mil_unit and self.it_combat[ut] > 0 and self.it_ranged[ut] == 0
             if not self.hostile(owner, city["owner"]) or not can_melee:
                 return MK_ILLEGAL
             if u["attacked"]:
                 return MK_ILLEGAL
-            if city["hp"] <= 0 and ucls in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY):
+            if city["hp"] <= 0 and self.it_class[ut] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY):
                 return MK_CAPTURE_CITY
             return MK_ATTACK_CITY
         if mid >= 0 and self.units[mid]["owner"] != owner:
+            can_melee = mil_unit and self.it_combat[ut] > 0 and self.it_ranged[ut] == 0
             if can_melee and not u["attacked"] and self.hostile(owner, self.units[mid]["owner"]):
                 return MK_ATTACK_UNIT
             return MK_ILLEGAL
-        cvid = int(self.civ[nr, nc])
+        cvid = self.civ.item(nr, nc)
         if cvid >= 0 and self.units[cvid]["owner"] != owner:
+            can_melee = mil_unit and self.it_combat[ut] > 0 and self.it_ranged[ut] == 0
             if can_melee and self.hostile(owner, self.units[cvid]["owner"]):
                 return MK_CAPTURE_CIV
             return MK_ILLEGAL
@@ -654,11 +668,11 @@ class World:
             return MK_ILLEGAL
         if not mil_unit and cvid >= 0:
             return MK_ILLEGAL
-        to = int(self.tile_owner[nr, nc])
+        to = self.tile_owner.item(nr, nc)
         if to >= 0 and to != owner and owner != self.BARB and self.is_major(to) and self.is_major(owner) \
                 and not self.hostile(owner, to):
             return MK_ILLEGAL  # closed borders (no open-borders agreements in Stage 1)
-        if self.camp[nr, nc] >= 0 and owner != self.BARB and not mil_unit:
+        if self.camp.item(nr, nc) >= 0 and owner != self.BARB and not mil_unit:
             return MK_ILLEGAL
         return MK_MOVE
 
@@ -690,9 +704,9 @@ class World:
             raise ValueError("illegal move kind")
 
     def _after_enter(self, u: dict[str, Any], r: int, c: int) -> None:
-        if self.village[r, c] and u["owner"] != self.BARB:
+        if self.village.item(r, c) and u["owner"] != self.BARB:
             self._pop_village(u)
-        cp = int(self.camp[r, c])
+        cp = self.camp.item(r, c)
         if cp >= 0 and u["owner"] != self.BARB and self.it_military[u["type"]]:
             self._clear_camp(cp, u["owner"])
 
@@ -765,13 +779,13 @@ class World:
         r, c = city["r"], city["c"]
         base = max(float(d["min_strength"]),
                    float(self.players[owner].get("best_melee", 0)) - float(d["best_melee_offset"]))
-        gid = int(self.mil[r, c])
+        gid = self.mil.item(r, c)
         if gid >= 0 and self.units[gid]["owner"] == owner:
             base = max(base, float(self.it_combat[self.units[gid]["type"]]))
         s = base
         if "PALACE" in city["bld"]:
             s += float(d["capital_palace"])
-        if self.hills[r, c]:
+        if self.hills.item(r, c):
             s += float(d["hills"])
         s += float(d["per_district"]) * sum(1 for b in city["bld"] if b in ("HOLY_SITE", "CAMPUS"))
         if city["walls"]:
@@ -916,12 +930,12 @@ class World:
             if hex_dist(dr, dc) > rng_:
                 continue
             tr, tc = r + dr, c + dc
-            if not self.grid.onmap[tr, tc]:
+            if not self.grid.onmap.item(tr, tc):
                 continue
-            if owner == PLAYER and not self.visible[tr, tc]:
+            if owner == PLAYER and not self.visible.item(tr, tc):
                 continue
-            mid = int(self.mil[tr, tc])
-            ca = int(self.city_at[tr, tc])
+            mid = self.mil.item(tr, tc)
+            ca = self.city_at.item(tr, tc)
             if mid >= 0 and self.hostile(owner, self.units[mid]["owner"]):
                 out.append((i, tr, tc))
             elif ca >= 0 and self.hostile(owner, self.cities[ca]["owner"]) and self.cities[ca]["hp"] > 0:
@@ -1302,10 +1316,10 @@ class World:
         else:
             food = prod = gold = sci = 0.0
         cy = self.C["yields"]
-        food += max(float(self.y_food[r, c]), float(cy["city_center_min_food"]))
-        prod += max(float(self.y_prod[r, c]), float(cy["city_center_min_production"]))
-        gold += float(self.y_gold[r, c])
-        sci += float(self.y_sci[r, c]) + float(cy["citizen_science"]) * city["pop"]
+        food += max(self.y_food.item(r, c), float(cy["city_center_min_food"]))  # .item() == float(arr[r, c])
+        prod += max(self.y_prod.item(r, c), float(cy["city_center_min_production"]))
+        gold += self.y_gold.item(r, c)
+        sci += self.y_sci.item(r, c) + float(cy["citizen_science"]) * city["pop"]
         cul = float(cy["citizen_culture"]) * city["pop"] + culture_tiles
         faith = 0.0
         bld = city["bld"]
@@ -1315,15 +1329,15 @@ class World:
             sci += pal["science"]
             gold += pal["gold"]
             cul += pal["culture"]
-        cat = self.r.items
+        by = self._bld_yields
         for b in bld:
-            if b in self.r.item_by_key:
-                ys = cat[self.r.item_by_key[b]].get("yields", {})
-                food += ys.get("food", 0)
-                prod += ys.get("production", 0)
-                sci += ys.get("science", 0)
-                cul += ys.get("culture", 0)
-                faith += ys.get("faith", 0)
+            t = by.get(b)
+            if t is not None:  # S09: the same five ``ys.get(key, 0)`` terms, looked up once per rules
+                food += t[0]
+                prod += t[1]
+                sci += t[2]
+                cul += t[3]
+                faith += t[4]
         if "TRADING_POST" in bld:
             gold += float(self.C["rome_trajan"]["trading_post_gold"]) * (1 if city["routes"] else 0)
         if owner == PLAYER:
@@ -1573,13 +1587,14 @@ class World:
         return best[0], best[1], cost
 
     def _border_candidates(self, city: dict[str, Any]) -> list[tuple[int, int]]:
+        """Unowned disk tiles adjacent to one of the city's tiles, in disk order."""
         rows, cols = self.grid.disk(city["r"], city["c"], int(self.C["border"]["max_radius"]))
+        free = self.tile_owner[rows, cols] < 0  # S09: ownership filtered in one vector op, then scalar .item() reads
+        tc, cid = self.tile_city, city["id"]
         out = []
-        for r, c in zip(rows.tolist(), cols.tolist()):
-            if self.tile_owner[r, c] >= 0:
-                continue
+        for r, c in zip(rows[free].tolist(), cols[free].tolist()):
             for dr, dc in DIRS:
-                if self.tile_city[r + dr, c + dc] == city["id"]:
+                if tc.item(r + dr, c + dc) == cid:
                     out.append((r, c))
                     break
         return out
@@ -1939,26 +1954,32 @@ class World:
 
     # ============================================================== vision
     def refresh_vision(self) -> None:
-        vis = np.zeros(self.grid.shape, dtype=np.uint8)
-        fp = self._vision_footprint
         uv, cv = self.unit_vision, self.city_vision
-        srcs = [fp(u["r"], u["c"], uv) for u in self.units_of(PLAYER).values()]
         cities = self.cities
-        srcs += [fp(cities[cid]["r"], cities[cid]["c"], cv) for cid in self.owner_alive_cities(PLAYER)]
-        if srcs:
-            vis.reshape(-1)[np.concatenate(srcs)] = 1
-        # player-owned territory is always visible
-        vis[self.tile_owner == PLAYER] = 1
+        # S09: the union of the vision disks depends only on where the player's units / cities stand, so it is
+        # memoised on that exact position tuple (any move, spawn, loss or new city gives a new key)
+        key = (uv, cv, tuple([(u["r"], u["c"]) for u in self.units_of(PLAYER).values()]),
+               tuple([(cities[cid]["r"], cities[cid]["c"]) for cid in self.owner_alive_cities(PLAYER)]))
+        base = self._vis_base
+        if key != self._vis_base_key or base is None:
+            base = np.zeros(self.grid.shape, dtype=np.uint8)
+            fp = self._vision_footprint
+            srcs = [fp(r, c, uv) for r, c in key[2]] + [fp(r, c, cv) for r, c in key[3]]
+            if srcs:
+                base.reshape(-1)[np.concatenate(srcs)] = 1
+            self._vis_base_key, self._vis_base = key, base
+        # own territory is visible: (disks | own tiles) & on-map, as 0 / 1 uint8 (a new array every call)
+        vis = np.bitwise_or(base, self.tile_owner == PLAYER)
         vis &= self._onmap_u8
         self.visible = vis
         self.explored |= vis
-        vm = vis.astype(bool)
-        idx = np.flatnonzero(vm)
+        idx = np.flatnonzero(vis.view(np.bool_))  # vis holds exactly 0 / 1; the bool view scans faster
+        self._vis_idx_src, self._vis_idx = vis, idx
         to = self.tile_owner.take(idx)
         np.put(self.mem_owner, idx, _MEM_OWNER_LUT[to + 1])
         np.put(self.mem_village, idx, self.village.take(idx))
-        np.put(self.mem_camp, idx, (self.camp.take(idx) >= 0).astype(np.uint8))
-        # meet civilizations / city-states, remember foreign cities
+        np.put(self.mem_camp, idx, self.camp.take(idx) >= 0)  # bool -> uint8 0 / 1 on write
+        # known cities (public snapshot of last seen state)
         seen_cities = self.city_at.take(idx)
         for cid in sorted(seen_cities[seen_cities >= 0].tolist()):
             ct = self.cities[cid]
@@ -1972,10 +1993,10 @@ class World:
             return  # S08: nobody left to meet -- the scan below could not change anything
         seen_owners = set(to.tolist())
         units = self.units
+        own_d = self.units_of(PLAYER)
         for uid in self.visible_unit_ids(idx):
-            o = units[uid]["owner"]
-            if o != PLAYER:
-                seen_owners.add(o)
+            if uid not in own_d:  # S09: == owner != PLAYER (owner index), skipped without a dict lookup
+                seen_owners.add(units[uid]["owner"])
         for pid in sorted(seen_owners):
             if 1 <= pid < self.BARB and not self.players[pid]["met"]:
                 self.players[pid]["met"] = True
@@ -1997,6 +2018,12 @@ class World:
             cc = np.clip(off[:, 1] + c, 0, g.cols - 1)
             idx = self._vis_fp[key] = rr * g.cols + cc
         return idx
+
+    def visible_flat(self) -> np.ndarray:
+        """S09: flat indices of the currently visible tiles (shared, do not modify)."""
+        if self._vis_idx_src is self.visible:
+            return self._vis_idx
+        return np.flatnonzero(self.visible)
 
     def visible_unit_ids(self, idx: np.ndarray) -> list[int]:
         """Ids of every unit standing on the tiles of flat indices ``idx`` (occupancy layers mil/civ/sup)."""
@@ -2027,15 +2054,17 @@ class World:
         mdu = int(b["camp_min_unit_distance"])
         # S08: tiles closer than the minimum distances are stamped out with (memoised) disks instead of
         # building candidate x anchor distance matrices -- same candidate set, same row-major order
+        # S09: all stamps are gathered as memoised flat disk indices and written with a single scatter
         near = np.zeros(g.shape, dtype=bool)
+        stamps: list[np.ndarray] = []
         if mdc > 0:
-            for ar, ac in anchors:
-                near[g.disk(int(ar), int(ac), mdc - 1)] = True
+            stamps += [g.disk_flat(int(ar), int(ac), mdc - 1) for ar, ac in anchors]
         if mdu > 0:
             for pid, us in self.uidx.items():
                 if pid != self.BARB:
-                    for u in us.values():
-                        near[g.disk(u["r"], u["c"], mdu - 1)] = True
+                    stamps += [g.disk_flat(u["r"], u["c"], mdu - 1) for u in us.values()]
+        if stamps:
+            near.reshape(-1)[np.concatenate(stamps)] = True
         rr, cc = np.nonzero(ok & ~near)
         idx = np.arange(len(rr))
         if len(idx) == 0:
@@ -2091,7 +2120,7 @@ class World:
         if best is None:
             # blocked (own units / terrain): try a sideways move that keeps the distance
             cur = hex_dist(tr - r, tc - c)
-            for d in self.rng.permutation(6).tolist():
+            for d in self._perm6():
                 dr, dc = DIRS[d]
                 nr, nc = r + dr, c + dc
                 if hex_dist(tr - nr, tc - nc) == cur and self.move_kind(u, nr, nc) == MK_MOVE:
@@ -2101,18 +2130,28 @@ class World:
         self.do_move(u, best[0], best[1], best[2])
         return True
 
+    def _perm6(self) -> list[int]:
+        """Random order of the 6 directions == ``self.rng.permutation(6).tolist()`` (S09).
+
+        ``Generator.permutation(n)`` is ``arange(n)`` + ``Generator.shuffle``, and shuffling a Python list runs
+        the same Fisher-Yates loop (one ``random_interval(i)`` draw for i = 5..1), so the result and the
+        bit-generator state afterwards are identical; it just skips the ndarray round trip.
+        """
+        order = [0, 1, 2, 3, 4, 5]
+        self.rng.shuffle(order)
+        return order
+
     def _random_step(self, u: dict[str, Any], anchor: tuple[int, int] | None, radius: int,
                      stay_owner: int | None = None) -> bool:
-        dirs = self.rng.permutation(6)
         r, c = u["r"], u["c"]
-        for d in dirs.tolist():
+        for d in self._perm6():
             dr, dc = DIRS[d]
             nr, nc = r + dr, c + dc
             if anchor is not None:
                 ddr, ddc = nr - anchor[0], nc - anchor[1]
                 if (abs(ddr) + abs(ddc) + abs(ddr + ddc)) // 2 > radius:  # hex_dist, inlined (S08)
                     continue
-            if stay_owner is not None and self.tile_owner[nr, nc] != stay_owner:
+            if stay_owner is not None and self.tile_owner.item(nr, nc) != stay_owner:
                 continue
             if self.move_kind(u, nr, nc) == MK_MOVE:
                 self.do_move(u, nr, nc, MK_MOVE)
@@ -2144,18 +2183,14 @@ class World:
     def _threat_map(self) -> np.ndarray:
         """Tiles within distance 2 of any unit that could be hostile to someone."""
         t = np.zeros(self.grid.shape, dtype=bool)
-        off = DISKS[2]
         war = any(p["at_war"] for p in self.players)
-        rs: list[np.ndarray] = []
-        cs: list[np.ndarray] = []
-        for u in self.units.values():
-            if u["owner"] == self.BARB or (war and u["owner"] == PLAYER):
-                rs.append(off[:, 0] + u["r"])
-                cs.append(off[:, 1] + u["c"])
-        if rs:
-            rr = np.clip(np.concatenate(rs), 0, self.grid.rows - 1)
-            cc = np.clip(np.concatenate(cs), 0, self.grid.cols - 1)
-            t[rr, cc] = True
+        # S09: the clipped radius-2 disks are the memoised flat vision footprints (same clip, same tiles)
+        fp = self._vision_footprint
+        srcs = [fp(u["r"], u["c"], 2) for u in self.units_of(self.BARB).values()]
+        if war:
+            srcs += [fp(u["r"], u["c"], 2) for u in self.units_of(PLAYER).values()]
+        if srcs:
+            t.reshape(-1)[np.concatenate(srcs)] = True
         return t
 
     # ============================================================= turn end
@@ -2477,9 +2512,17 @@ class World:
             is_cs = pl["kind"] == "cs"
             cities = self.owner_alive_cities(pid)
             units = self.owner_units(pid)
-            n_mil = sum(1 for uid in units if self.it_military[self.units[uid]["type"]])
-            n_set = sum(1 for uid in units if self.units[uid]["type"] == self.SETTLER)
-            n_bld = sum(1 for uid in units if self.units[uid]["type"] == self.BUILDER)
+            # S09: one pass over the owner's units (same counts as the three per-uid generator sums)
+            n_mil = n_set = n_bld = 0
+            it_mil, settler, builder = self.it_military, self.SETTLER, self.BUILDER
+            for u in self.units_of(pid).values():
+                ut = u["type"]
+                if it_mil[ut]:
+                    n_mil += 1
+                if ut == settler:
+                    n_set += 1
+                elif ut == builder:
+                    n_bld += 1
             melee, ranged = self.WARRIOR, self.SLINGER
             ac = ab.get("classical", {})
             if self.classical and not is_cs and self.turn >= int(ac["unit_tier_turn"]):
@@ -2735,7 +2778,7 @@ class World:
             if cp is None:
                 continue
             if cp["alert_turn"] >= 0 and self.turn >= cp["alert_turn"] and cp["target"] in self.cities:
-                raiders = sum(1 for u in self.units.values() if u["owner"] == self.BARB and u["home"] == cid
+                raiders = sum(1 for u in self.units_of(self.BARB).values() if u["home"] == cid
                               and u["role"] == "raider")
                 if raiders < int(b["max_raiders_per_camp"]) and self.turn - cp["last_spawn"] >= int(b["raid_spawn_every_turns"]):
                     types = b["raider_types"]
@@ -2797,9 +2840,11 @@ class World:
     # ============================================================ reporting
     def military_strength(self) -> int:
         s = 0
+        it_mil, it_combat, it_ranged = self.it_military, self.it_combat, self.it_ranged
         for u in self.units_of(PLAYER).values():
-            if self.it_military[u["type"]]:
-                s += max(self.it_combat[u["type"]], self.it_ranged[u["type"]])
+            ut = u["type"]
+            if it_mil[ut]:
+                s += max(it_combat[ut], it_ranged[ut])
         return int(s)
 
     def l2_summary(self, turn: int) -> dict[str, Any]:
