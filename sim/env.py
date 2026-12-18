@@ -39,7 +39,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 from sim.hexgrid import DIRS, HALF, PATCH, RANGED_OFFSETS
-from sim.rules import UNIT_CLASS_BUILDER, UNIT_CLASS_SETTLER, load_rules
+from sim.rules import UNIT_CLASS_BUILDER, UNIT_CLASS_SETTLER, load_rules, normalize_difficulty
 from sim.world import MK_ILLEGAL, NEVER_DAMAGED, P_DEFAULTS_V02, P_DEFAULTS_V03, PLAYER, World
 
 # ---- CONTRACT v0.1 action indices ----
@@ -142,6 +142,7 @@ class Civ6EraEnv:
             cfg["max_turns"] = 55  # CONTRACT v0.2 §1
         if cfg["stage"] == "medieval" and not (config and "max_turns" in config):
             cfg["max_turns"] = 80  # CONTRACT v0.3 §1
+        cfg["difficulty"] = normalize_difficulty(cfg["difficulty"])  # S11: 'prince'/'emperor'/'deity' -> upper-case key
         if cfg["reward_mode"] not in REWARD_MODES:
             raise ValueError(f"Unknown reward_mode {cfg['reward_mode']!r}")
         self.config = cfg
@@ -267,7 +268,15 @@ class Civ6EraEnv:
         cfg = snap["config"]
         if cfg.get("stage", "ancient") != self.stage:
             raise ValueError(f"snapshot config mismatch for 'stage': {cfg.get('stage', 'ancient')!r} != {self.stage!r}")
-        for k in ("max_turns", "map_size", "difficulty", "game_speed", "reward_mode"):
+        if "difficulty" in cfg:  # S11: a snapshot only restores into an env of the same difficulty
+            try:
+                snap_diff = normalize_difficulty(cfg["difficulty"])
+            except ValueError:
+                snap_diff = cfg["difficulty"]
+            if snap_diff != self.config["difficulty"]:
+                raise ValueError(
+                    f"snapshot config mismatch for 'difficulty': {cfg['difficulty']!r} != {self.config['difficulty']!r}")
+        for k in ("max_turns", "map_size", "game_speed", "reward_mode"):
             if k in cfg and cfg[k] != self.config[k]:
                 raise ValueError(f"snapshot config mismatch for {k!r}: {cfg[k]!r} != {self.config[k]!r}")
         w = self._w()

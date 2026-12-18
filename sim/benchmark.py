@@ -84,6 +84,7 @@ def run_benchmark(episodes: int = 100, seed: int = 0, config: dict[str, Any] | N
     return {
         "policy": VICRandomPolicy.name,
         "stage": env.stage,
+        "difficulty": str(env.config["difficulty"]).lower(),
         "max_turns": env.max_turns,
         "episodes": episodes,
         "errors": errors,
@@ -136,8 +137,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--json", type=str, default=None, help="write full result JSON to this path")
     ap.add_argument("--stage", choices=["ancient", "classical", "medieval"], default="ancient")
+    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=("prince", "emperor", "deity"),
+                    help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity")
     args = ap.parse_args(argv)
-    res = run_benchmark(args.episodes, args.seed, {"stage": args.stage})
+    res = run_benchmark(args.episodes, args.seed, {"stage": args.stage, "difficulty": args.difficulty})
     print(to_markdown(res))
     print("metrics_mean:", json.dumps(res["metrics_mean"], ensure_ascii=False))
     print("behavior_descriptor_mean:", res["behavior_descriptor_mean"])

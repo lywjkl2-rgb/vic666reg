@@ -222,6 +222,10 @@ class World:
         self.city_vision = int(c["vision"]["city_radius"])
         self.speed = rules.speed
         self.diff = rules.diff
+        # S11 difficulty switches for the abstracted Deity-economy AI rules (all True on DEITY = pre-S11 behaviour)
+        self._ai_cls_walls = bool(self.diff.get("ai_classical_capital_walls", True))
+        self._ai_med_walls = bool(self.diff.get("ai_medieval_capital_walls", True))
+        self._ai_med_upgrades = bool(self.diff.get("ai_medieval_free_upgrades", True))
         self.combat = c["combat"]
         self.pantheon_threshold = float(c["pantheon_faith_threshold_online"])
         self._onmap_u8 = self.grid.onmap.astype(np.uint8)
@@ -2638,15 +2642,15 @@ class World:
             med_tier = self.medieval and not is_cs and self.turn >= int(am["unit_tier_turn"])
             if med_tier:  # slots 1/6 resolve to MAN_AT_ARMS / CROSSBOWMAN for AI majors (slot_item)
                 melee, ranged = int(am["melee_slot"]), int(am["ranged_slot"])
-                if self.turn % int(am.get("upgrade_every_n_turns", 1)) == 0:  # v0.3.1: 1 unit every 2 turns
+                if self._ai_med_upgrades and self.turn % int(am.get("upgrade_every_n_turns", 1)) == 0:  # v0.3.1: 1 unit every 2 turns
                     self._ai_medieval_upgrades(pid)
             for cid in cities:
                 city = self.cities[cid]
                 y = self.city_yields(city)
                 if city["prod"] < 0 and self.classical and not is_cs and city["capital"] and not city["walls"] \
-                        and self.turn >= int(ac["capital_walls_turn"]):
+                        and self._ai_cls_walls and self.turn >= int(ac["capital_walls_turn"]):
                     city["prod"] = self.WALLS
-                if city["prod"] < 0 and med_tier and city["capital"] and city["walls"] \
+                if city["prod"] < 0 and med_tier and self._ai_med_walls and city["capital"] and city["walls"] \
                         and "MEDIEVAL_WALLS" not in city["bld"] and self.turn >= int(am["capital_walls_turn"]):
                     city["prod"] = self.WALLS  # resolves to MEDIEVAL_WALLS (city has ANCIENT_WALLS)
                 if city["prod"] < 0:

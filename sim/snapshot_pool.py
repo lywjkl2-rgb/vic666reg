@@ -39,6 +39,17 @@ def read_snapshot(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="ascii"))
 
 
+def snapshot_difficulty(snap: dict[str, Any]) -> str:
+    """S11: canonical difficulty key ('PRINCE' / 'EMPEROR' / 'DEITY') a snapshot was taken at.
+
+    Snapshots from before S11 always carry ``config['difficulty'] == 'DEITY'``; a snapshot without the
+    key is treated as DEITY (the only difficulty that existed).
+    """
+    from sim.rules import normalize_difficulty
+
+    return normalize_difficulty(snap.get("config", {}).get("difficulty", "DEITY"))
+
+
 def play_to_era_relay(env: Any, policy: Policy, seed: int, target_era: int = 1) -> Optional[dict[str, Any]]:
     """Play ``env`` from ``seed`` until era ``target_era`` starts and return the snapshot there.
 
@@ -64,10 +75,18 @@ def play_to_era_relay(env: Any, policy: Policy, seed: int, target_era: int = 1) 
 
 
 class SnapshotPool:
-    """A small in-memory pool of relay snapshots with JSONL persistence."""
+    """A small in-memory pool of relay snapshots with JSONL persistence.
+
+    S11: every snapshot in a pool has the same difficulty; ``add`` raises ``ValueError`` on a mismatch,
+    and ``check_env`` / ``load(path, difficulty=...)`` refuse a pool taken at another difficulty
+    (``Civ6EraEnv.load_snapshot`` refuses it too).
+    """
 
     def __init__(self, snaps: Iterable[dict[str, Any]] = ()) -> None:
-        self.snaps: list[dict[str, Any]] = list(snaps)
+        self.snaps: list[dict[str, Any]] = []
+        self.difficulty: str | None = None
+        for snap in snaps:
+            self.add(snap)
 
     def __len__(self) -> int:
         return len(self.snaps)
@@ -76,7 +95,21 @@ class SnapshotPool:
         return iter(self.snaps)
 
     def add(self, snap: dict[str, Any]) -> None:
+        diff = snapshot_difficulty(snap)
+        if self.difficulty is not None and diff != self.difficulty:
+            raise ValueError(f"snapshot difficulty {diff!r} does not match the pool's {self.difficulty!r}")
+        self.difficulty = diff
         self.snaps.append(snap)
+
+    def check_env(self, env: Any) -> None:
+        """Raise ``ValueError`` if ``env`` runs at another difficulty than this pool's snapshots."""
+        if self.difficulty is None:
+            return
+        from sim.rules import normalize_difficulty
+
+        env_diff = normalize_difficulty(env.config["difficulty"])
+        if env_diff != self.difficulty:
+            raise ValueError(f"snapshot pool difficulty {self.difficulty!r} != env difficulty {env_diff!r}")
 
     def sample(self, rng: np.random.Generator) -> dict[str, Any]:
         if not self.snaps:
@@ -98,6 +131,14 @@ class SnapshotPool:
                 fh.write(dumps(snap) + "\n")
 
     @classmethod
-    def load(cls, path: str | Path) -> "SnapshotPool":
+    def load(cls, path: str | Path, difficulty: str | None = None) -> "SnapshotPool":
+        """Read a JSONL pool; with ``difficulty`` given, refuse (``ValueError``) a pool of another difficulty."""
         with Path(path).open(encoding="ascii") as fh:
-            return cls(json.loads(line) for line in fh if line.strip())
+            pool = cls(json.loads(line) for line in fh if line.strip())
+        if difficulty is not None and pool.difficulty is not None:
+            from sim.rules import normalize_difficulty
+
+            want = normalize_difficulty(difficulty)
+            if pool.difficulty != want:
+                raise ValueError(f"snapshot pool difficulty {pool.difficulty!r} != requested {want!r}")
+        return pool

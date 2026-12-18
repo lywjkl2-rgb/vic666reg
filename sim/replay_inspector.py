@@ -215,6 +215,7 @@ def record_episode_trace(env: Civ6EraEnv, policy_fn: PolicyFn, seed: int, *, pol
     return {
         "schema": TRACE_SCHEMA,
         "stage": env.stage,
+        "difficulty": str(env.config["difficulty"]).lower(),
         "seed": int(seed),
         "policy": policy_name,
         "steps": steps,
@@ -262,12 +263,18 @@ def _fmt_counts(counts: Mapping[str, int]) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))) or "—"
 
 
+def _diff_label(items: Sequence[Mapping[str, Any]]) -> str:
+    """S11: ' · prince' style suffix for non-deity cards (deity cards keep their pre-S11 text)."""
+    diffs = sorted({str(it.get("difficulty", "deity")) for it in items} - {"deity"})
+    return f" · {'/'.join(diffs)}" if diffs else ""
+
+
 def format_strategy_card(trace: Mapping[str, Any], *, order_limit: int = 12) -> str:
     """Compact Markdown card of a strategy trace (one screen, comparable side by side)."""
     o = trace["outcome"]
     res = "승리" if o["won"] else ("생존" if o["survived"] else "패배")
     bd = ", ".join(f"{x:.2f}" for x in o["behavior_descriptor"])
-    title = f"{trace.get('policy') or 'policy'} · {trace['stage']} · seed {trace['seed']}"
+    title = f"{trace.get('policy') or 'policy'} · {trace['stage']}{_diff_label([trace])} · seed {trace['seed']}"
 
     def t(v: Any) -> str:
         return "—" if v is None else f"T{v}"
@@ -376,6 +383,7 @@ def summarize_traces(traces: Sequence[Mapping[str, Any]], *, opening_len: int = 
         "schema": SUMMARY_SCHEMA,
         "episodes": n,
         "stages": sorted({str(t["stage"]) for t in traces}),
+        "difficulties": sorted({str(t.get("difficulty", "deity")) for t in traces}),
         "policies": sorted({str(t.get("policy") or "") for t in traces}),
         "seeds": sorted(int(t["seed"]) for t in traces),
         "complete_rate": round(sum(1 for t in traces if t["complete"]) / n, 4),
@@ -437,6 +445,7 @@ def format_multi_seed_card(summary: Mapping[str, Any]) -> str:
     war = summary["first_war_declared_turn"]
     hist = ", ".join(f"{k}: {v}" for k, v in war["histogram"].items()) or "—"
     title = (f"{'/'.join(p or 'policy' for p in summary['policies'])} · {'/'.join(summary['stages'])}"
+             f"{_diff_label([{'difficulty': d} for d in summary.get('difficulties', [])])}"
              f" · seeds {_seed_label(summary['seeds'])} ({n}판)")
     bd = ", ".join(f"{x:.2f}" for x in summary["behavior_descriptor_mean"])
     lines = [
@@ -501,8 +510,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="S09: seed range 'start:stop' (e.g. 0:10) or list '0,3,7' -> multi-seed summary card")
     ap.add_argument("--json", default=None, help="also write the full trace (or the summary) to this JSON file")
     ap.add_argument("--max-steps", type=int, default=None)
+    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=("prince", "emperor", "deity"),
+                    help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity")
     args = ap.parse_args(argv)
-    env = Civ6EraEnv({"stage": args.stage})
+    env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty})
     if args.seeds is not None:
         traces = [record_episode_trace(env, builtin_policy(args.policy, sd), sd, policy_name=args.policy,
                                        max_steps=args.max_steps) for sd in parse_seeds(args.seeds)]
