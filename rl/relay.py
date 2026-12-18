@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import math
 from pathlib import Path
 
 from sim.snapshot_pool import SnapshotPool, play_to_era_relay
@@ -87,8 +88,12 @@ def validate(pool, stage, difficulty=None):
     return pool
 
 
-def load_pool(path, stage, difficulty=None):
-    return validate(SnapshotPool.load(path, difficulty=difficulty), stage, difficulty)
+def load_pool(path, stage, difficulty=None, relay_mode=None):
+    return validate(
+        SnapshotPool.load(path, difficulty=difficulty, relay_mode=relay_mode),
+        stage,
+        difficulty,
+    )
 
 
 def checkpoint_policy(path):
@@ -126,12 +131,19 @@ def generate(
     checkpoint=None,
     difficulty="deity",
     target="era",
+    max_known_hp=None,
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
     from sim.random_agent import VICRandomPolicy
 
+    if max_known_hp is not None and (
+        target != "siege_contact" or not math.isfinite(max_known_hp) or max_known_hp < 0
+    ):
+        raise ValueError(
+            "max_known_hp requires siege_contact and a finite nonnegative threshold"
+        )
     if target not in ("era", "siege_contact"):
         raise ValueError("Unknown relay target")
     contact = getattr(snapshot_pool, "play_to_siege_contact", None)
@@ -173,7 +185,13 @@ def generate(
         if target == "siege_contact":
             # Rotate attempts: some policies may never reach contact.
             source = names[(seed - seed_start) % len(names)]
-            snap = contact(env, sources[source](seed), seed)
+            snap = contact(
+                env,
+                sources[source](seed),
+                seed,
+                max_known_hp=max_known_hp,
+                max_turn=HORIZONS[stage] - 1,
+            )
         else:
             source = names[len(pool) % len(names)]
             snap = play_to_era_relay(
@@ -195,11 +213,16 @@ def generate(
     output.parent.mkdir(parents=True, exist_ok=True)
     pool.save(output)
     print("Policy rotation:", ",".join(names))
+    turns = [s["turn"] for s in pool]
+    print(
+        f"target={target} difficulty={difficulty} max_known_hp={max_known_hp} turns={min(turns)}..{max(turns)}"
+    )
     print(f"Saved {size} snapshots, seeds {seed_start}..{seed}, to {output}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--max-known-hp", type=float)
     parser.add_argument("--target", choices=("era", "siege_contact"), default="era")
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument(

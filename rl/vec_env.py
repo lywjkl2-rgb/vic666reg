@@ -3,6 +3,7 @@
 import multiprocessing as mp
 import sys
 from contextlib import ExitStack
+from itertools import batched
 
 import numpy as np
 
@@ -42,26 +43,19 @@ def advance(env, action, next_seed=None):
     return obs, r, term, trunc, info
 
 
-def worker(pipe, factory, config, relay_pool, relay_ratio):
+def worker(pipe, factory, config, relay_pool, relay_ratio, count):
     with pipe:
         try:
-            env = factory(config)
-            if relay_pool:
-                env = RelayEnv(
-                    env,
-                    load_pool(
-                        relay_pool, config["stage"], config.get("difficulty", "deity")
-                    ),
-                    relay_ratio,
-                )
+            # One pool per process, independent envs and reset streams per lane.
+            local = SyncVecEnv(
+                factory, config, count, relay_pool=relay_pool, relay_ratio=relay_ratio
+            )
             pipe.send("torch" in sys.modules)
             while True:
-                cmd, arg = pipe.recv()
+                cmd, args = pipe.recv()
                 if cmd == "close":
                     return
-                pipe.send(
-                    env.reset(seed=arg)[0] if cmd == "reset" else advance(env, *arg)
-                )
+                pipe.send(local.dispatch(cmd, args))
         except EOFError:
             return
         except Exception as exc:  # noqa: BLE001 - relay environment errors to parent
@@ -73,14 +67,26 @@ def stack(rows):
 
 
 class SyncVecEnv:
-    def __init__(self, factory, config=None, n=4, *, relay_pool=None, relay_ratio=1.0):
-        self.envs = [factory(config) for _ in range(n)]
+    def __init__(
+        self,
+        factory,
+        config=None,
+        n=4,
+        *,
+        relay_pool=None,
+        relay_ratio=1.0,
+        envs_per_worker=1,
+    ):
+        if envs_per_worker < 1:
+            raise ValueError("envs_per_worker must be positive")
+        self.envs_per_worker = envs_per_worker
+        self.envs = [factory(config) for _ in range(n * envs_per_worker)]
         if relay_pool:
             pool = load_pool(
                 relay_pool, config["stage"], config.get("difficulty", "deity")
             )
             self.envs = [RelayEnv(env, pool, relay_ratio) for env in self.envs]
-        self.n = n
+        self.n = n * envs_per_worker
         self.stage = (config or {}).get("stage", "ancient")
 
     def dispatch(self, cmd, args):
@@ -107,9 +113,21 @@ class SyncVecEnv:
 
 
 class SubprocVecEnv(SyncVecEnv):
-    def __init__(self, factory, config=None, n=4, *, relay_pool=None, relay_ratio=1.0):
+    def __init__(
+        self,
+        factory,
+        config=None,
+        n=4,
+        *,
+        relay_pool=None,
+        relay_ratio=1.0,
+        envs_per_worker=1,
+    ):
+        if envs_per_worker < 1:
+            raise ValueError("envs_per_worker must be positive")
+        self.envs_per_worker = envs_per_worker
         ctx = mp.get_context("spawn")
-        self.n = n
+        self.n = n * envs_per_worker
         self.stage = (config or {}).get("stage", "ancient")
         self.pipes = []
         self.cleanup = ExitStack()
@@ -118,7 +136,14 @@ class SubprocVecEnv(SyncVecEnv):
                 parent, child = ctx.Pipe()
                 proc = ctx.Process(
                     target=worker,
-                    args=(child, factory, config, relay_pool, relay_ratio),
+                    args=(
+                        child,
+                        factory,
+                        config,
+                        relay_pool,
+                        relay_ratio,
+                        envs_per_worker,
+                    ),
                     daemon=True,
                 )
                 proc.start()
@@ -133,13 +158,15 @@ class SubprocVecEnv(SyncVecEnv):
             self.cleanup = stack.pop_all()
 
     def dispatch(self, cmd, args):
-        for pipe, arg in zip(self.pipes, args, strict=True):
+        for pipe, arg in zip(
+            self.pipes, batched(args, self.envs_per_worker), strict=True
+        ):
             pipe.send((cmd, arg))
         rows = [p.recv() for p in self.pipes]
         for row in rows:
             if isinstance(row, Exception):
                 raise row
-        return rows
+        return [row for group in rows for row in group]
 
     def __exit__(self, *args):
         self.cleanup.close()

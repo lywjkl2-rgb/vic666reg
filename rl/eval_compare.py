@@ -343,7 +343,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--seed-start", type=int, default=200000)
-    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--jobs", type=int, choices=range(1, 7), default=1)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(

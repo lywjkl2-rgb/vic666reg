@@ -153,6 +153,7 @@ def evolve(
         Civ6EraEnv,
         config,
         settings.get("workers", 4),
+        envs_per_worker=settings.get("envs_per_worker", 1),
         relay_pool=settings.get("relay_pool"),
         relay_ratio=settings.get("relay_ratio", 1.0),
     ) as env:

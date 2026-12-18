@@ -115,7 +115,7 @@ def test_contact_training_and_resume(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="S13"):
         generate(path, **opts)
 
-    def fixture(env, policy, seed):
+    def fixture(env, policy, seed, **kwargs):
         obs, _ = env.reset(seed=seed)
         while env.episode_metrics()["ended_turn"] < 2 + seed % 2:
             obs, *_ = env.step(policy(obs))

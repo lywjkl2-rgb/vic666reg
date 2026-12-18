@@ -3,6 +3,7 @@
 import argparse
 import json
 from contextlib import nullcontext
+from copy import deepcopy
 from functools import wraps
 from pathlib import Path
 from time import perf_counter
@@ -98,20 +99,20 @@ def selection_tie(mode, metrics):
 
 
 # Windows spawn replays this module in each worker. Load torch only when
-# learner code actually runs, including when applying no_grad.
+# learner code actually runs, including when entering inference mode.
 def inference(fn):
     @wraps(fn)
     def run(*args, **kwargs):
         import torch
 
-        with torch.no_grad():
+        with torch.inference_mode():
             return fn(*args, **kwargs)
 
     return run
 
 
 class PPO:
-    def __init__(self, device="cpu", amp=False):
+    def __init__(self, device="cpu", amp=False, rollout_device="auto"):
         import torch
 
         from .models import Policy
@@ -119,6 +120,15 @@ class PPO:
         self.device = torch.device(device)
         if self.device.type == "cuda" and self.device.index is None:
             self.device = torch.device("cuda", torch.cuda.current_device())
+        if rollout_device not in ("auto", "cpu", "cuda"):
+            raise ValueError("Invalid rollout_device")
+        if rollout_device == "cuda" and not torch.cuda.is_available():
+            raise ValueError("--rollout-device cuda requires CUDA")
+        self.rollout_device = (
+            self.device
+            if rollout_device in ("auto", self.device.type)
+            else torch.device(rollout_device)
+        )
         self.amp = amp
         if amp and self.device.type != "cuda":
             raise ValueError("--amp requires CUDA (BF16 or FP16)")
@@ -137,6 +147,14 @@ class PPO:
                 self.device,
             )
         self.model = Policy().to(self.device)
+        self.rollout_model = None
+        if self.rollout_device != self.device:
+            self.rollout_model = (
+                deepcopy(self.model)
+                .to(self.rollout_device)
+                .eval()
+                .requires_grad_(False)
+            )
         self.opt = torch.optim.Adam(self.model.parameters(), lr=3e-4, eps=1e-5)
         self.iteration = 0
 
@@ -191,6 +209,11 @@ class PPO:
         import torch
         from torch.distributions import Categorical
 
+        forward = self.forward
+        if self.rollout_model is not None:
+            # Freeze one synchronized copy for this entire rollout, including GAE bootstrap.
+            self.rollout_model.load_state_dict(self.model.state_dict())
+            forward = self.rollout_model
         steps = rollout_steps(getattr(env, "stage", "ancient"), steps)
         buffer = {k: np.empty((steps, *v.shape), v.dtype) for k, v in obs.items()}
         rows = []
@@ -199,11 +222,12 @@ class PPO:
         for t in range(steps):
             for k, v in obs.items():
                 buffer[k][t] = v
-            logits, value = self.forward(tensors(obs, self.device))
+            logits, value = forward(tensors(obs, self.rollout_device))
             dist = Categorical(logits=logits)
             action = dist.sample()
+            actions_cpu = action.cpu()
             previous_obs = obs
-            obs, raw, term, trunc, infos = env.step(action.cpu().numpy())
+            obs, raw, term, trunc, infos = env.step(actions_cpu.numpy())
             rewards = (
                 raw
                 if mode == "sparse"
@@ -219,17 +243,17 @@ class PPO:
                 indices = np.flatnonzero(trunc & ~term)
                 if len(indices):
                     final = stack([infos[i]["final_obs"] for i in indices])
-                    final_v[indices] = self.forward(tensors(final, self.device))[1][
+                    final_v[indices] = forward(tensors(final, self.rollout_device))[1][
                         :, 0
                     ].cpu()
             done = term | trunc
             if sil is not None:
-                sil.observe(previous_obs, action.cpu().numpy(), rewards, done, gamma)
+                sil.observe(previous_obs, actions_cpu.numpy(), rewards, done, gamma)
             finished.extend(i["episode_metrics"] for i, d in zip(infos, done) if d)
             scores.extend(float(r) for r, d in zip(rewards, done) if d)
             rows.append(
                 (
-                    action.cpu(),
+                    actions_cpu,
                     dist.log_prob(action).cpu(),
                     value[:, 0].cpu(),
                     torch.as_tensor(rewards, dtype=torch.float32),
@@ -247,7 +271,7 @@ class PPO:
             and getattr(env, "stage", "ancient") in ("classical", "medieval")
             else None
         )
-        last = self.forward(tensors(obs, self.device))[1][:, 0].cpu()
+        last = forward(tensors(obs, self.rollout_device))[1][:, 0].cpu()
         actions, old, values, r, terms, truncs, finals = map(torch.stack, zip(*rows))
         adv, returns = gae(
             r,
@@ -261,13 +285,14 @@ class PPO:
             bootstrap_on_truncation=bootstrap_on_truncation,
         )
         adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
-        batch = {k: torch.from_numpy(v).flatten(0, 1) for k, v in buffer.items()}
-        return (
-            obs,
-            batch,
-            [x.flatten() for x in (actions, old, values, adv, returns)],
-            scores,
-        )
+        # Keep the NumPy-backed observations zero-copy and return mutable,
+        # ordinary tensors for the autograd update outside inference mode.
+        with torch.inference_mode(False):
+            batch = {k: torch.from_numpy(v).flatten(0, 1) for k, v in buffer.items()}
+            targets = [
+                x.flatten().clone() for x in (actions, old, values, adv, returns)
+            ]
+        return obs, batch, targets, scores
 
     def optimize(self, loss):
         import torch
@@ -532,6 +557,8 @@ def train(
     sil_coef=0.0,
     sil_capacity=MAX_CAPACITY,
     sil_updates=2,
+    envs_per_worker=1,
+    rollout_device="auto",
 ):
     import torch
 
@@ -554,7 +581,10 @@ def train(
         raise ValueError("Relay pools require the simulator")
     pool_hash = pool_digest(relay_pool)
     steps = rollout_steps(stage, steps)
-    if min(steps, eval_seeds, workers, updates) < 1 or eval_seeds > 100000:
+    if (
+        min(steps, eval_seeds, workers, updates, envs_per_worker) < 1
+        or eval_seeds > 100000
+    ):
         raise ValueError("invalid rollout or evaluation size")
     if not (0 <= gamma <= 1 and 0 <= gae_lambda <= 1):
         raise ValueError("gamma and gae_lambda must be in [0,1]")
@@ -605,7 +635,11 @@ def train(
     torch.manual_seed(seed)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    agent = PPO("cuda" if torch.cuda.is_available() else "cpu", amp=amp)
+    agent = PPO(
+        "cuda" if torch.cuda.is_available() else "cpu",
+        amp=amp,
+        rollout_device=rollout_device,
+    )
     path = out / "archive.json"
     archive = Archive()
     best_tie = 0.0
@@ -662,14 +696,20 @@ def train(
     if lr_schedule == "adaptive" and not 1e-5 <= lr <= 3e-4:
         raise ValueError("adaptive lr must be in [1e-5, 3e-4]")
     first_seed = previous.get(
-        "next_env_seed", env_seed_start + agent.iteration * (steps + 1) * workers
+        "next_env_seed",
+        env_seed_start + agent.iteration * (steps + 1) * workers * envs_per_worker,
     )
     config = env_config(factory, stage, difficulty)
     total = agent.iteration + updates
     best_iteration = previous.get("best_iteration")
     with (
         SubprocVecEnv(
-            factory, config, workers, relay_pool=relay_pool, relay_ratio=relay_ratio
+            factory,
+            config,
+            workers,
+            relay_pool=relay_pool,
+            relay_ratio=relay_ratio,
+            envs_per_worker=envs_per_worker,
         ) as env,
         EvaluationPool(factory, config, min(eval_jobs, eval_seeds, 128)) as validation,
     ):
@@ -680,6 +720,7 @@ def train(
             sil.load(sil_path)
         for local_iteration in range(1, updates + 1):
             progress = min(1.0, agent.iteration / 100)
+            collect_start = perf_counter()
             obs, batch, targets, scores = agent.collect(
                 env,
                 obs,
@@ -692,6 +733,7 @@ def train(
                 draw_penalty=draw_penalty,
                 sil=sil,
             )
+            collect_seconds = perf_counter() - collect_start
             entropy = entropy_schedule(progress)
             agent.opt.param_groups[0]["lr"] = lr
             loss = agent.update(batch, targets, entropy, target_kl=target_kl)
@@ -811,6 +853,11 @@ def train(
                 mode=mode,
                 steps=steps,
                 workers=workers,
+                envs_per_worker=envs_per_worker,
+                rollout_device=str(agent.rollout_device),
+                rollout_transitions=steps * env.n,
+                collect_seconds=collect_seconds,
+                collect_steps_per_second=steps * env.n / collect_seconds,
                 eval_seeds=eval_seeds,
                 environment=factory.__name__,
                 progress=progress,
@@ -849,6 +896,10 @@ if __name__ == "__main__":
     parser.add_argument("--sil-updates", type=int, default=2)
     parser.add_argument("--compact-log", action="store_true")
     parser.add_argument("--profile", choices=["local_rtx3050"], default="local_rtx3050")
+    parser.add_argument("--envs-per-worker", type=int, default=1)
+    parser.add_argument(
+        "--rollout-device", choices=["auto", "cpu", "cuda"], default="auto"
+    )
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--updates", type=int, default=10)
     parser.add_argument(
@@ -917,7 +968,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--steps",
         type=int,
-        help="Rollout per worker (ancient 256, classical/medieval 512)",
+        help="Rollout per environment (ancient 256, classical/medieval 512)",
     )
     parser.add_argument("--eval-seeds", type=int, default=8)
     parser.add_argument("--out", default="runs/a03")
