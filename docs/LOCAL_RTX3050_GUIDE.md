@@ -1,83 +1,65 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-이 가이드는 사용자 노트북(**Windows 11 · Ryzen 5 5600H · RAM 16GB · RTX 3050 Laptop 4GB**)에서 **PR #27(`A09`) + PR #28(`S09`) + PR #29(`H10`) 병합 이후** 초고속 장기 학습(고전·중세 정복 돌파 & 파격 전략 발굴)을 실행하는 공식 매뉴얼입니다.
+이 가이드는 사용자 노트북(**Windows 11 · Ryzen 5 5600H · RAM 16GB · RTX 3050 Laptop 4GB**)에서 고전·중세 장기 학습, 실시간 진행률 모니터링, 결과 자동 요약을 실행하는 공식 매뉴얼입니다.
 
 ---
 
-## 0. 누적 실기 실측 요약 & `S09 + A09` 가속 효과
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (2026-12-18)
 
-| 항목 | 1차 `a02_sim` | 2차 `a03_ancient` | 3차 `a05_rtx` (512k 스텝) | **`S09 + A09` 장기 학습(신규)** |
-|---|---|---|---|---|
-| **GPU VRAM (`reserved` / `allocated`)** | `54.0` / `41.4 MiB` | `74.0` / `48.2 MiB` | **`54.0` / `42.2 MiB`** | `<= 100 MiB` 예상 (예산 `2,500 MiB`) |
-| **Windows 4워커 피크 RAM** | `3.11 GB` | `3.31 GB` | **`1.89 GB` (`-43%`)** | `<= 2.2 GB` 예상 (예산 `4.0 GB`) |
-| **시뮬레이터 + 평가 속도** | 기준 `1.0x` | 기준 `1.0x` | 200회 `1,600판` 1코어 평가 | **`S08+S09` 시뮬 ~2.3배 × `A09` 평가 `-41.5%` = 체감 3~5배 가속!** |
-| **KL 미니배치 처리율 / 리셋** | — | `~20%` (`target-kl 0.01`) | 순수 `T31` 릴레이 (`T1` 망각) | **`90~95%` (`adaptive` LR) + `--relay-ratio 0.75` 혼합 리셋** |
+| 회차 | 실험 | VRAM (`reserved`/`alloc`) | Windows 4워커 피크 RAM | 핵심 성과 | 판정 |
+|---|---|---|---|---|---|
+| 1차 | `a02_sim` (고대 FP32) | `54.0` / `41.4 MiB` | `3.11 GB` | `best_ppo_fitness 0.6767` | ✅ 통과 |
+| 2차 | `a03_ancient` (고대 AMP) | `74.0` / `48.2 MiB` | `3.31 GB` | MAP-Elites `6/64` (`qd_score +42%`) | ✅ 통과 |
+| 3차 | `a05_rtx` (고전 512k · `A05`) | `54.0` / `42.2 MiB` | **`1.89 GB` (`-43%`)** | `VIC-Diversity (greedy)` `30/30` 동률 · 최초 군단병 | ✅ 통과 |
+| **4차** | **`a09_rtx` 트랙 A (고전 512k · `S09+A09`)** | **`54.0` / `42.2 MiB`** | **`2.10 GB`** (종료 `1.94 GB`) | **`VIC-Zero (greedy)` `30/30` 생존(`VIC-Classic` 동률) + 행동 편차 `L2=0.624`**, 전 RL군 `Random`·`Conquest` 상회, **`kl_stop_rate 96% → 16.0%`** | ✅ 통과 |
 
 ---
 
-## 1. 시작 전 1회 준비 (CMD 또는 PowerShell)
+## 1. 최신 코드 업데이트 (`PR #30 + #31 + #32` 병합 후)
 
-1. 최신 코드(`PR #27 + #28 + #29` 병합 후)를 받고 가상환경을 켭니다:
 ```bat
 cd %USERPROFILE%\vic666reg
 git pull origin main
 .venv\Scripts\activate
 ```
-2. **장기(밤샘) 학습 전 Windows 체크리스트**:
-   - 전원 어댑터 연결 + Windows 설정 → 전원 및 배터리 → **절전 모드: 사용 안 함** (학습 중 PC가 잠들지 않게).
-   - 브라우저·게임 등 대용량 메모리 앱을 닫아 여유 RAM `6 GB+` 확보.
-   - 출력 폴더(`--out runs/...`)는 매번 **새 폴더명**을 사용합니다(중단 후 이어할 때만 `--resume` 추가).
 
 ---
 
-## 2. [트랙 A · 1순위 추천] 고전 정복 돌파 장기 학습 (`T1~T55`, 총 512,000 스텝)
+## 2. 실시간 진행률 모니터링 (별도 CMD 창에서 실행)
 
-기존 3차 실기에서 확보한 최고 가중치(`runs/a05_rtx_relay/best_ppo.pt`)에서 이어서 학습합니다. *(완전 백지 시작을 원하시면 2번째 명령에서 `--init-weights runs/a05_rtx_relay/best_ppo.pt` 부분만 빼고 `--out runs/a09_rtx_blank`처럼 새 폴더명으로 실행하세요.)*
-
-아래 **5개 명령을 위에서부터 한 줄씩** 실행하세요:
+장기 학습이 돌아가는 동안 새 CMD 창을 열어 실행하면 10초마다 현재 회차·진행률·최고 점수·RAM을 깔끔하게 한 줄로 볼 수 있습니다 (`p=` 경로와 `tot=` 총 회차만 현재 실행에 맞게 수정; **`A11` 병합 후에는 `python -m rl.watch`로 더 짧게 실행 가능!**):
 
 ```bat
-python -m rl.relay --stage classical --target-era 1 --policies classic,conquest,random --size 36 --seed-start 1170000 --output runs/a09_t31.jsonl
-python -m rl.ppo --env sim --stage classical --profile local_rtx3050 --init-weights runs/a05_rtx_relay/best_ppo.pt --mode stage3_conquest_anneal --relay-pool runs/a09_t31.jsonl --relay-ratio 0.75 --eval-interval 5 --eval-jobs 4 --eval-seeds 8 --lr 1e-4 --lr-schedule adaptive --target-kl 0.02 --amp --workers 4 --steps 512 --updates 200 --env-seed-start 4000000 --out runs/a09_rtx_mix
-python -m rl.ppo --env sim --stage classical --profile local_rtx3050 --init-weights runs/a09_rtx_mix/best_ppo.pt --mode sparse --eval-interval 5 --eval-jobs 4 --eval-seeds 8 --lr 1e-4 --lr-schedule adaptive --target-kl 0.02 --amp --workers 4 --steps 512 --updates 50 --env-seed-start 4500000 --out runs/a09_rtx_full
-python -m rl.eval_compare runs/a09_rtx_full --env sim --stage classical --eval-policy both --seed-start 240000 --jobs 4 --strategy-card-out runs/a09_rtx_card.md --output runs/a09_rtx_eval.json
-python -m eval.discovery_report runs/a09_rtx_eval.json --strategy-card runs/a09_rtx_card.md --out runs/a09_rtx_discovery.md
+.venv\Scripts\python -c "import json,time; p='runs/a09_rtx_med_full/train.jsonl'; tot=150; [print(time.strftime('%H:%M:%S'), '{}/{} ({:.1f}%) | best={} | RAM={:.2f}GB'.format(d['iteration'], tot, d['iteration']/tot*100, d['best_ppo_fitness'], d['rss_bytes']/1e9), flush=True) or time.sleep(10) for _ in iter(int,1) for d in [json.loads(open(p).readlines()[-1])]]"
 ```
 
-- **무엇을 하는가?**
-  1. `rl.relay`: 수정된 정복 기준선(`conquest`, 군단병 포함) + `classic` + `random`으로 `T31` 스냅샷 36개 생성.
-  2. `a09_rtx_mix` (`200 updates = 409,600 스텝`): 75% `T31` 릴레이 + 25% `T1` 혼합 리셋으로 `T1` 정착을 유지하면서 고전 정복 집중 학습(`--eval-interval 5 --eval-jobs 4` 고속 평가).
-  3. `a09_rtx_full` (`50 updates = 102,400 스텝`): `best_ppo.pt`에서 순수 `sparse`(+1/-1) 보상으로 `T1~T55` 전체 파인튜닝.
-  4. `eval_compare`: 미학습 30시드 공식 평가 + 대표 전략 카드(`runs/a09_rtx_card.md`) 자동 생성.
-  5. `discovery_report`: 통계적 승률/점수 검정 + 행동 L2 편차 + 전략 카드를 한 파일(`runs/a09_rtx_discovery.md`)로 완성!
-
 ---
 
-## 3. [트랙 B · 2순위] 중세 정복전(`T1~T80`, 총 716,800 스텝) 장기 학습
+## 3. 학습 완료 후 1줄 자동 결과 요약 (`A10` 신규 기능!)
 
-트랙 A를 마친 뒤(`runs/a09_rtx_full/best_ppo.pt` 확보 후) 중세(`T56` 릴레이 200회 → `T1~T80` 전이 150회)까지 확장할 때 사용하세요:
+`A10`(PR #31) 병합 후부터는 복잡한 CMD 로그를 따로 복사할 필요 없이 아래 1줄로 **Markdown 결과표 + MAP-Elites 8×8 그리드**를 바로 뽑아 공유할 수 있습니다:
 
 ```bat
-python -m rl.relay --stage medieval --target-era 2 --policies classic,conquest,random --checkpoint runs/a09_rtx_full/best_ppo.pt --size 40 --seed-start 1270000 --output runs/a09_t56.jsonl
-python -m rl.ppo --env sim --stage medieval --profile local_rtx3050 --init-weights runs/a09_rtx_full/best_ppo.pt --mode stage3_conquest_anneal --relay-pool runs/a09_t56.jsonl --relay-ratio 0.75 --eval-interval 5 --eval-jobs 4 --eval-seeds 8 --lr 1e-4 --lr-schedule adaptive --target-kl 0.02 --amp --workers 4 --steps 512 --updates 200 --env-seed-start 5000000 --out runs/a09_rtx_med_mix
-python -m rl.ppo --env sim --stage medieval --profile local_rtx3050 --init-weights runs/a09_rtx_med_mix/best_ppo.pt --mode sparse --eval-interval 5 --eval-jobs 4 --eval-seeds 8 --lr 1e-4 --lr-schedule adaptive --target-kl 0.02 --amp --workers 4 --steps 512 --updates 150 --env-seed-start 6000000 --out runs/a09_rtx_med_full
+python -m rl.log_summary runs/a09_rtx_med_full/train.jsonl --archive runs/a09_rtx_med_full/archive.json
+```
+
+또한 `rl.eval_compare --strategy-card-out`이 이제 **기본 8판 다중 시드 전략 요약 카드(15줄)**를 생성해 `eval.discovery_report`에 자동 삽입합니다:
+
+```bat
 python -m rl.eval_compare runs/a09_rtx_med_full --env sim --stage medieval --eval-policy both --seed-start 260000 --jobs 4 --strategy-card-out runs/a09_rtx_med_card.md --output runs/a09_rtx_med_eval.json
 python -m eval.discovery_report runs/a09_rtx_med_eval.json --strategy-card runs/a09_rtx_med_card.md --out runs/a09_rtx_med_discovery.md
 ```
 
 ---
 
-## 4. [트랙 C · 선택] 학습 완료 후 MAP-Elites 파격 전략 다양성 확장
+## 4. 트랙 B 마무리 & 트랙 C (MAP-Elites 다양성 확장)
 
-트랙 A 또는 B 완료 후, `VIC-Diversity` 아카이브를 8×8 전체로 넓혀 비정석 전략 후보를 추가 탐색할 때 실행합니다:
+현재 진행 중인 트랙 B(`a09_rtx_med_full`, 150회)가 끝나면 위 §3의 `log_summary` + `eval_compare` + `discovery_report`를 실행한 뒤, 이어서 트랙 C를 돌리실 수 있습니다:
 
 ```bat
-python -m rl.evolve runs/a09_rtx_full --rounds 24 --seed 73 --mutation-std 0.4 0.8 1.6 --mutation-layers actor --eval-seeds 8
+python -m rl.evolve runs/a09_rtx_med_full --rounds 24 --seed 73 --mutation-std 0.4 0.8 1.6 --mutation-layers actor --eval-seeds 8
+python -m rl.log_summary runs/a09_rtx_med_full/train.jsonl --archive runs/a09_rtx_med_full/archive.json
 ```
 
----
-
-## 5. 중단 시 이어하기(`--resume`) & 결과 공유 방법
-
-- **중간에 `Ctrl+C`로 멈췄다가 이어하기**: 실행하던 `rl.ppo` 명령 뒤에 **`--resume`** 만 붙여 같은 `--out` 폴더로 다시 실행하면 마지막 `latest.pt`와 옵티마이저·아카이브부터 정확히 이어갑니다.
-- **완료 후 공유할 내용**: 지금처럼 보조 채팅으로 정리해 주시거나, 생성된 **`runs/a09_rtx_discovery.md`** 전문 + `train.jsonl` 마지막 평가 행(`evaluated: true`)을 복사해 올려주시면 바로 분석해 드립니다!
+- **중단 시 이어하기**: 실행하던 `rl.ppo` 명령 뒤에 `--resume`만 붙이면 마지막 `latest.pt`부터 이어갑니다.
+- **다음 정복 돌파 장기 학습 (`S11 + A11` 병합 후 예정)**: `Prince → Emperor → Deity` 공식 난이도 커리큘럼 + `conquest_draw_penalty` + `python -m rl.watch` + `--compact-log`가 반영되면 `0/30` 수도 정복 벽 돌파에 본격 투입합니다!
