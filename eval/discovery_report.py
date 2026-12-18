@@ -214,6 +214,7 @@ def render_discovery_markdown(
     verdicts: Sequence[CandidateDiscoveryVerdict],
     *,
     reference: str = "VIC-Classic",
+    strategy_card_md: str | None = None,
 ) -> str:
     """Render a Markdown discovery report & `vic666idle` L3 briefing summary."""
     stage = payload.get("stage", "unknown")
@@ -259,6 +260,13 @@ def render_discovery_markdown(
             lines.append(
                 f"- **`{v.name}`**: {v.rationale} (자유 플레이 참고용 — 강제 상황 재현 금지)"
             )
+
+    if strategy_card_md:
+        lines.append("")
+        lines.append("## 대표 리플레이 전략 카드 (`sim/replay_inspector.py` 공개 행동 기록)")
+        lines.append("")
+        lines.append(strategy_card_md.strip())
+
     return "\n".join(lines) + "\n"
 
 
@@ -267,6 +275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("compare_json", type=Path, help="Output JSON from rl/eval_compare.py")
     parser.add_argument("--reference", default="VIC-Classic")
     parser.add_argument("--min-divergence", type=float, default=0.25)
+    parser.add_argument("--strategy-card", type=Path, default=None, help="Optional Markdown card from sim/replay_inspector.py")
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -276,7 +285,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         reference=args.reference,
         min_divergence_l2=args.min_divergence,
     )
-    md = render_discovery_markdown(payload, verdicts, reference=args.reference)
+    card_md = (
+        args.strategy_card.read_text(encoding="utf-8")
+        if args.strategy_card is not None
+        else None
+    )
+    md = render_discovery_markdown(
+        payload, verdicts, reference=args.reference, strategy_card_md=card_md
+    )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(md, encoding="utf-8")

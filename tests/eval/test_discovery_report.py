@@ -84,12 +84,17 @@ def test_discovery_report_flags_unconventional_winner_and_holds_zero_conquest(tm
     assert "승인" in md
     assert "보류" in md
 
-    # CLI smoke test
+    # CLI smoke test with optional strategy card embedding
     in_file = tmp_path / "compare.json"
+    card_file = tmp_path / "card.md"
     out_file = tmp_path / "report.md"
     in_file.write_text(json.dumps(payload), encoding="utf-8")
-    assert main([str(in_file), "--out", str(out_file)]) == 0
-    assert out_file.exists() and "파격 전략 발굴" in out_file.read_text(encoding="utf-8")
+    card_file.write_text("### 전략 카드\n- 빌드: WARRIOR → LEGION\n", encoding="utf-8")
+    assert main([str(in_file), "--strategy-card", str(card_file), "--out", str(out_file)]) == 0
+    rendered = out_file.read_text(encoding="utf-8")
+    assert "파격 전략 발굴" in rendered
+    assert "대표 리플레이 전략 카드" in rendered
+    assert "WARRIOR → LEGION" in rendered
 
 
 def test_discovery_report_marks_statistically_inferior_ancient_policy_fail() -> None:
