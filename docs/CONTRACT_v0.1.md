@@ -1,8 +1,8 @@
-# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.1)
+# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.1.1)
 
-> **문서 상태**: 확정 (`v0.1` · Stage 1 고대 시대 기준)  
+> **문서 상태**: 확정 (`v0.1.1` · Stage 1 고대 시대 기준 · `H02` 비파괴 명문화 반영)  
 > **관리 주체**: Gemini (`H*`) — 변경 시 Claude(`S*`)와 6.3 아스트라(`A*`)의 양측 영향도를 검토한 뒤 버전을 올립니다.  
-> **목적**: Claude(`sim/`), 6.3 아스트라(`rl/`), Gemini(`bridge/`, `eval/`)가 서로의 완성을 기다리지 않고 **1단계 병렬 개발**을 진행할 수 있도록 모든 입출력 규격을 단일 출처(Single Source of Truth)로 고정합니다.
+> **목적**: Claude(`sim/`), 6.3 아스트라(`rl/`), Gemini(`bridge/`, `eval/`)가 서로의 완성을 기다리지 않고 **병렬 개발 및 무오류 통합**을 진행할 수 있도록 모든 입출력 규격을 단일 출처(Single Source of Truth)로 고정합니다.
 
 ---
 
@@ -114,9 +114,9 @@ DEFAULT_CONFIG = {
 | `46 .. 51` | 6 | `CITY_GOLD_BUY` | 골드 즉시 구매 (`0:정찰병, 1:전사, 2:투석병, 3:건설자, 4:개척자, 5:최고산출 인접 타일 구매`) |
 | `52 .. 67` | 16 | `SELECT_TECH` | 기술 연구 선택 (`data/techs.json`의 `0..15` 고정 슬롯, 고대 11종 + 고전 진입 예비 5종) |
 | `68 .. 77` | 10 | `SELECT_CIVIC` | 사회제도 선택 (`data/civics.json`의 `0..9` 고정 슬롯, 고대 7종 + 고전 진입 예비 3종) |
-| `78 .. 85` | 8 | `SELECT_POLICY` | 정책 카드 토글/선택 (`data/policies.json`의 `0..7`: 규율·측량·신왕·도시계획·아고게·일쿰·해양산업·식민지화) |
-| `86 .. 91` | 6 | `SELECT_PANTHEON` | 종교관 선택 (`data/pantheons.json`의 `0..5`) |
-| `92 .. 95` | 4 | `RESERVED` | Stage 2 확장용 예약 슬롯 (v0.1에서는 항상 `False`) |
+| `78 .. 85` | 8 | `SELECT_POLICY` | 정책 카드 토글/선택 (`data/policies_pantheons.json`의 정책 `0..7`: 규율·측량·신왕·도시계획·아고게·일쿰·해양산업·식민지화) |
+| `86 .. 91` | 6 | `SELECT_PANTHEON` | 종교관 선택 (`data/policies_pantheons.json`의 종교관 `0..5`) |
+| `92 .. 95` | 4 | `RESERVED` | Stage 2(`v0.2`) 확장용 예약 슬롯 (`v0.1.x`에서는 항상 `False`) |
 
 > **인간 편향 차단 규칙**: `26(시설 건설)`과 `27(벌목)`을 의도적으로 분리하고, `25(도시 건설)`과 `1..6(개척자 이동)`을 모두 허용해 AI가 1턴 이동 정착·극단적 벌목·개척자 지연 등 비정석 플레이를 스스로 탐색할 수 있게 합니다.
 
@@ -216,9 +216,38 @@ Claude(`S01`)는 아래 5개 JSON 파일에 공개 수치를 분리 저장합니
 ## 7. L1 계약 준수 검증 체크리스트
 
 1단계 종료 시 `tests/`에서 아래 항목이 모두 자동 검증되어야 합니다.
-- [ ] `env.reset(seed=42)` → 동일 액션 시퀀스 2회 실행 시 `state_hash()` 완전 일치
-- [ ] `obs`의 모든 키·`dtype`·`shape`가 섹션 4 표와 100% 일치
-- [ ] `obs["local_map"]`에서 `explored == 0`인 모든 타일의 나머지 채널이 `0.0` (Fog of War 무결성)
-- [ ] 매 스텝 `obs["action_mask"].any() == True` 보장 및 불법 행동 입력 시 `ValueError` 발생
-- [ ] `VIC-Random` 100에피소드 완주 무오류 + 스텝 처리량(steps/sec) 리포트 출력
-- [ ] `rl/` 학습 루프가 `local_rtx3050` 프로파일에서 VRAM `< 2.5 GB`, RAM `< 4.0 GB` 유지
+- [x] `env.reset(seed=42)` → 동일 액션 시퀀스 2회 실행 시 `state_hash()` 완전 일치
+- [x] `obs`의 모든 키·`dtype`·`shape`가 섹션 4 표와 100% 일치
+- [x] `obs["local_map"]`에서 `explored == 0`인 모든 타일의 나머지 채널이 `0.0` (Fog of War 무결성)
+- [x] 매 스텝 `obs["action_mask"].any() == True` 보장 및 불법 행동 입력 시 `ValueError` 발생
+- [x] `VIC-Random` 100에피소드 완주 무오류 + 스텝 처리량(steps/sec) 리포트 출력
+- [ ] `rl/` 학습 루프가 `local_rtx3050` 프로파일에서 VRAM `< 2.5 GB`, RAM `< 4.0 GB` 유지 *(RAM 1.33 GB 통과, RTX 3050 VRAM 실측 `A02` 예정)*
+
+---
+
+## 8. `v0.1.1` 비파괴 명문화 조항 (`H02` 조율 확정 · `S01` + `A01` 피드백 반영)
+
+아래 항목은 `v0.1` 텐서 `shape`/`dtype` 및 `Discrete(96)` 구조를 깨지 않고 시뮬레이터(`sim/`)와 학습기(`rl/`) 간 해석 차이를 제거하기 위해 확정되었습니다.
+
+1. **좌표계 및 방향 오프셋 (`C1`, `C2`)**
+   - `local_map (17×17)`은 축(axial) 평행사변형 패치(`행=r`, `열=q`, 중심 `[8, 8]`)입니다.
+   - 인접 6방향 `1..6`의 `(dr, dc)` 순서: `E(0,+1), NE(-1,+1), NW(-1,0), W(0,-1), SW(+1,-1), SE(+1,0)`.
+   - 원거리 2링 `13..24` 순서: 각 방향 `d=0..5`에 대해 `2·dir[d]`, `dir[d]+dir[(d+1)%6]` 순으로 고정합니다.
+2. **단계별 세부 동작 규칙 (`C5`, `C6`, `C7`)**
+   - **정부(`C5`)**: 고대 법전 완료 시 족장제(Chiefdom) 자동 채택.
+   - **정책/종교관(`C6`)**: `PH_POLICY(2)`는 토글 방식(창당 최대 4회) + `PASS(0)`로 확정. `PH_PANTHEON(3)`은 문명 6 규칙대로 필수 선택(`PASS` 불가).
+   - **도시 재방문(`C7`)**: `PH_CITY(4)`에서 `action_mask[0] (PASS)`가 `False`이면 생산 대기열이 비어 필수 선택 상태이고, `True`이면 이미 생산 중이며 골드 구매 기회로 재방문한 상태입니다. (Stage 1 `v0.1.x`에서는 현 방식 유지; 매 턴 전 도시 생산 변경 허용 여부는 `v0.2`에서 검토)
+3. **종료 플래그·시간제한 부트스트랩·보상 단위 (`C11`, `C13`, 아스트라 Q1/Q2)**
+   - **조기 패배(`terminated=True`)**: 수도 함락 또는 첫 도시 건설 전 개척자 상실(도시 0 & 개척자 0) 시 `terminated=True`, 보상 `-1.0`.
+   - **시대 상한 도달(`truncated=True`, T30)**: Stage 1(`T1~T30`)에서는 **시대 종료 평가 시점**으로 간주하며, `stage1_neutral_end` / `anneal` 모드에서는 종료 보상 `S / (S + 10 * ended_turn) ∈ [0, 1]`(`S = cumulative_science + cumulative_culture + cumulative_production + cumulative_gold`)을 부여합니다. (단, Stage 2+ 다중 시대 연속 학습의 `sparse` 모드에서는 `truncated=True`에 대해 GAE 가치 부트스트랩 `V(s_T)`을 적용합니다.)
+   - **종료 상태 관측/마스크**: 종료 스텝 반환 시 `info["turn"] == ended_turn`, `obs["global"][11:17]`(phase one-hot)은 전부 `0.0`, `obs["action_mask"]`는 `PASS(0)`만 `True`.
+   - **보상 계산 책임(`C11`)**: 시뮬레이터의 `reward_mode="stage1_neutral_end"`는 `config["terminal_reward_fn"]` 미지정 시 `0.0`을 반환하므로, **`rl/`은 `collect()`와 `evaluate()` 양쪽 모두 `info["episode_metrics"]` 기반 `rl.rewards.terminal()`을 일관되게 계산**하거나 `terminal_reward_fn`을 명시 전달해야 합니다.
+   - **`bd_military_share` 분모 0 규칙**: 총 생산·구매 투자 분모가 `0`이면 `bd_military_share = 0.0`으로 정의합니다.
+4. **L2 턴 요약 다중 턴 처리 및 엔티티 정렬 (`C8`, `C14`)**
+   - `l2_turn_summary`는 방금 끝난 턴 `T`의 **턴 종료 처리 후** 요약이며, 단일 스텝에 여러 턴이 넘어갈 경우 `info["l2_turn_summaries"]` (`list[dict]`)에 전체 턴 요약을 순서대로 제공합니다.
+   - `cities` 정렬: 활성 도시 → 아군(거리순) → 확인된 타 도시(거리순, 마지막 목격값). `units` 정렬: 활성 유닛 → 아군(id순) → 현재 시야 내 외부 유닛(거리순). 타 문명·도시국가 타일 소유 코드는 `-1`.
+5. **스냅샷 RNG 상태 포함 의무 (아스트라 Q3)**
+   - `export_snapshot()`은 환경의 RNG 상태(`bit_generator.state`)를 반드시 포함해야 하며, `reset(options={"snapshot": snap})` 복원 후 동일 행동 시퀀스에 대해 원본 실행과 비트 단위 결정론성을 보장합니다.
+6. **Stage 2 (`CONTRACT_v0.2`) 예정 확장 목록 (`C3`, `C4`, `C9`, `C10`)**
+   - 예약 슬롯 `92..95`를 활용한 `BUILD_FARM_HILLS`(`C3`), `DECLARE_WAR` & `CITY_STRIKE`(`C4`), 세계 시대 진행도 `era_progress`(`C9`), 근접/원거리 전투력 분리(`C10`)는 고전 시대(`T1~T55`) 진입 시 `CONTRACT_v0.2`에서 일괄 반영합니다.
+
