@@ -20,7 +20,7 @@ from sim.random_agent import VICRandomPolicy
 from .map_elites import Archive
 from .mock_env import MockEnv
 from .ppo import PPO
-from .relay import HORIZONS, TRAIN_SEED_MIN
+from .relay import HORIZONS
 from .rewards import terminal
 
 
@@ -93,6 +93,38 @@ def evaluate_group(task, *, factory, config, seeds, temperature):
     )
 
 
+BD_AXES = (
+    "bd_expansion",
+    "bd_military_share",
+    "bd_chop_aggression",
+    "bd_exploration_ratio",
+)
+
+
+def behavior_summary(rows, classic):
+    """Population statistics and two distinct distances on the same seed panel."""
+    if [r.seed for r in rows] != [r.seed for r in classic]:
+        raise ValueError("Behavior comparison requires aligned seeds")
+    values = np.asarray([r.behavior_descriptor for r in rows], dtype=float)
+    reference = np.asarray([r.behavior_descriptor for r in classic], dtype=float)
+    for matrix in (values, reference):
+        if (
+            matrix.shape != (len(rows), 4)
+            or not len(rows)
+            or not np.isfinite(matrix).all()
+        ):
+            raise ValueError("Expected finite four-axis descriptors")
+    mean = values.mean(axis=0)
+    return {
+        "bd_mean": mean.tolist(),
+        "bd_std": values.std(axis=0).tolist(),
+        "bd_l2_vs_classic": float(np.linalg.norm(mean - reference.mean(axis=0))),
+        "bd_paired_l2_vs_classic": float(
+            np.linalg.norm(values - reference, axis=1).mean()
+        ),
+    }
+
+
 def compare(
     runs,
     stage="ancient",
@@ -103,8 +135,8 @@ def compare(
     jobs=1,
 ):
     seeds = range(seed_start, seed_start + 30)
-    if seed_start < 200000 or seeds.stop > TRAIN_SEED_MIN:
-        raise ValueError("Expected held-out seeds in [200000, 1000000)")
+    if seed_start < 200000 or seeds.stop > 300000:
+        raise ValueError("Expected held-out seeds in [200000, 300000)")
     classical = stage != "ancient"
     config = {"stage": stage, "max_turns": HORIZONS[stage], "reward_mode": "sparse"}
 
@@ -168,12 +200,15 @@ def compare(
                     for seed, info in zip(seeds, infos, strict=True)
                 ]
             summaries[name] = summarize(infos, rows, classical)
-            print(name, summaries[name], flush=True)
+
             if name not in baselines:
                 for ref in baselines:
                     comparisons.append(
                         asdict(compare_strategies(name, rows, ref, groups[ref]))
                     )
+    for name, rows in groups.items():
+        summaries[name].update(behavior_summary(rows, groups["VIC-Classic"]))
+        print(name, summaries[name], flush=True)
     if len(runs) == 2:
         for label in ("VIC-Zero", "VIC-Diversity"):
             for policy in policies:
@@ -186,6 +221,7 @@ def compare(
         "stage": stage,
         "environment": factory.__name__,
         "temperature": temperature,
+        "bd_axes": BD_AXES,
         "summary": summaries,
         "comparisons": comparisons,
         "outcomes": {k: [asdict(r) for r in rows] for k, rows in groups.items()},
