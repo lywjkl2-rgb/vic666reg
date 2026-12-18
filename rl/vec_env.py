@@ -44,7 +44,13 @@ def worker(pipe, factory, config, relay_pool, relay_ratio):
         try:
             env = factory(config)
             if relay_pool:
-                env = RelayEnv(env, load_pool(relay_pool, config["stage"]), relay_ratio)
+                env = RelayEnv(
+                    env,
+                    load_pool(
+                        relay_pool, config["stage"], config.get("difficulty", "deity")
+                    ),
+                    relay_ratio,
+                )
             pipe.send("torch" in sys.modules)
             while True:
                 cmd, arg = pipe.recv()
@@ -67,7 +73,9 @@ class SyncVecEnv:
     def __init__(self, factory, config=None, n=4, *, relay_pool=None, relay_ratio=1.0):
         self.envs = [factory(config) for _ in range(n)]
         if relay_pool:
-            pool = load_pool(relay_pool, config["stage"])
+            pool = load_pool(
+                relay_pool, config["stage"], config.get("difficulty", "deity")
+            )
             self.envs = [RelayEnv(env, pool, relay_ratio) for env in self.envs]
         self.n = n
         self.stage = (config or {}).get("stage", "ancient")
