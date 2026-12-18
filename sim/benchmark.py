@@ -24,6 +24,7 @@ import numpy as np
 
 from sim.env import Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
+from sim.rules import DIFFICULTY_CHOICES
 
 
 def _peak_rss_mb() -> float | None:
@@ -137,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--json", type=str, default=None, help="write full result JSON to this path")
     ap.add_argument("--stage", choices=["ancient", "classical", "medieval"], default="ancient")
-    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=("prince", "emperor", "deity"),
+    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=DIFFICULTY_CHOICES,
                     help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity")
     args = ap.parse_args(argv)
     res = run_benchmark(args.episodes, args.seed, {"stage": args.stage, "difficulty": args.difficulty})

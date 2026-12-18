@@ -67,8 +67,8 @@ def test_difficulty_names_normalise(name: str, key: str) -> None:
 
 def test_default_is_deity_and_unknown_rejected() -> None:
     assert Civ6EraEnv().config["difficulty"] == "DEITY"
-    assert DIFFICULTIES == ("PRINCE", "EMPEROR", "DEITY")
-    for bad in ("king", "_note", "", "settler"):
+    assert DIFFICULTIES == ("PRINCE", "KING", "EMPEROR", "DEITY")  # S12 adds KING
+    for bad in ("chieftain", "_note", "", "settler"):
         with pytest.raises(ValueError):
             Civ6EraEnv({"difficulty": bad})
         with pytest.raises(ValueError):
@@ -288,4 +288,4 @@ def test_clis_pass_difficulty_through(tmp_path: Path, capsys: pytest.CaptureFixt
     res = benchmark.run_benchmark(1, 0, {"stage": "ancient", "difficulty": "prince"})
     assert res["difficulty"] == "prince" and res["errors"] == 0
     with pytest.raises(SystemExit):
-        benchmark.main(["--difficulty", "king"])
+        benchmark.main(["--difficulty", "chieftain"])

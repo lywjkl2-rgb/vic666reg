@@ -97,14 +97,15 @@ def _resolve_dir(data_dir: str) -> Path:
     return p
 
 
-DIFFICULTIES = ("PRINCE", "EMPEROR", "DEITY")  # S11 / CONTRACT v0.3.2 §5.3 curriculum, easiest first
+DIFFICULTIES = ("PRINCE", "KING", "EMPEROR", "DEITY")  # S11/S12 CONTRACT v0.3.2 §5.3 ladder, easiest first
+DIFFICULTY_CHOICES = tuple(d.lower() for d in DIFFICULTIES)  # CLI spelling
 
 
 def normalize_difficulty(difficulty: str) -> str:
     """Canonical (upper-case) difficulty key: 'prince' / 'Emperor' / 'DEITY' -> 'PRINCE' / 'EMPEROR' / 'DEITY'."""
     key = str(difficulty).strip().upper()
     if key not in DIFFICULTIES:
-        raise ValueError(f"Unknown difficulty {difficulty!r} (expected one of 'prince', 'emperor', 'deity')")
+        raise ValueError(f"Unknown difficulty {difficulty!r} (expected one of 'prince', 'king', 'emperor', 'deity')")
     return key
 
 
