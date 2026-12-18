@@ -103,20 +103,45 @@ def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
     return infos
 
 
-def write_card(path, config, name, seed, info):
-    from sim.replay_inspector import format_strategy_card, record_episode_trace
+def replay(config, name, seed, info):
+    from sim.replay_inspector import record_episode_trace
 
     actions = iter(info["actions"])
-    trace = record_episode_trace(
-        Civ6EraEnv(config), lambda obs: next(actions), seed, policy_name=name
-    )
+    try:
+        trace = record_episode_trace(
+            Civ6EraEnv(config), lambda obs: next(actions), seed, policy_name=name
+        )
+    except StopIteration as exc:
+        raise ValueError(f"Replay ran out of actions for seed {seed}") from exc
     if next(actions, None) is not None or not np.array_equal(
         trace["outcome"]["behavior_descriptor"], info["behavior_descriptor"]
     ):
         raise ValueError("Replay diverged from the evaluated episode")
+    return trace
+
+
+def write_card(path, config, name, seed, info):
+    return write_panel(path, config, name, [(seed, info)])
+
+
+def write_panel(path, config, name, games):
+    from sim.replay_inspector import (
+        format_multi_seed_card,
+        format_strategy_card,
+        summarize_traces,
+    )
+
+    traces = [replay(config, name, seed, info) for seed, info in games]
+    if len(traces) == 1:
+        markdown = format_strategy_card(traces[0])
+        metadata = {"seed": traces[0]["seed"]}
+    else:
+        summary = summarize_traces(traces)
+        markdown = format_multi_seed_card(summary)
+        metadata = {"seeds": summary["seeds"], "episodes": summary["episodes"]}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(format_strategy_card(trace), encoding="utf-8")
-    return {"policy": name, "seed": seed, "path": str(path)}
+    path.write_text(markdown, encoding="utf-8")
+    return {"policy": name, **metadata, "path": str(path)}
 
 
 BD_AXES = (
@@ -160,11 +185,14 @@ def compare(
     factory=Civ6EraEnv,
     jobs=1,
     strategy_card_out=None,
+    card_seeds=8,
 ):
     if strategy_card_out and factory is not Civ6EraEnv:
         raise ValueError("Strategy cards require --env sim")
     candidate = None
     seeds = range(seed_start, seed_start + 30)
+    if not 1 <= card_seeds <= len(seeds):
+        raise ValueError("card_seeds must be in [1, 30]")
     if seed_start < 200000 or seeds.stop > 300000:
         raise ValueError("Expected held-out seeds in [200000, 300000)")
     classical = stage != "ancient"
@@ -234,14 +262,23 @@ def compare(
 
             if name not in baselines:
                 if strategy_card_out:
-                    # Rank only learned policies. Replay a game nearest their mean score.
+                    # Rank on all 30 outcomes. Keep the multi-seed panel independent of scores.
                     mean = summaries[name]["score"]
                     rank = (mean, summaries[name]["survival_rate"])
                     if candidate is None or rank > candidate[0]:
-                        i = min(
-                            range(len(rows)), key=lambda i: abs(rows[i].score - mean)
+                        indices = range(card_seeds)
+                        if card_seeds == 1:
+                            indices = [
+                                min(
+                                    range(len(rows)),
+                                    key=lambda i: abs(rows[i].score - mean),
+                                )
+                            ]
+                        candidate = (
+                            rank,
+                            name,
+                            [(seeds[i], infos[i]) for i in indices],
                         )
-                        candidate = (rank, name, seeds[i], infos[i])
                 for ref in baselines:
                     comparisons.append(
                         asdict(compare_strategies(name, rows, ref, groups[ref]))
@@ -260,7 +297,7 @@ def compare(
     if strategy_card_out:
         if candidate is None:
             raise ValueError("Strategy cards require a learned policy")
-        extra["strategy_card"] = write_card(strategy_card_out, config, *candidate[1:])
+        extra["strategy_card"] = write_panel(strategy_card_out, config, *candidate[1:])
     return {
         **extra,
         "metrics": details,
@@ -277,6 +314,12 @@ def compare(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("runs", nargs="+", type=Path)
+    parser.add_argument(
+        "--card-seeds",
+        type=int,
+        default=8,
+        help="Replay first N held-out games (2..30, default 8), or 1 for the representative game",
+    )
     parser.add_argument("--strategy-card-out", type=Path)
     parser.add_argument("--output", type=Path, default=Path("runs/comparison.json"))
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
@@ -300,6 +343,7 @@ if __name__ == "__main__":
                 MockEnv if args.env == "mock" else Civ6EraEnv,
                 jobs=args.jobs,
                 strategy_card_out=args.strategy_card_out,
+                card_seeds=args.card_seeds,
             ),
             allow_nan=False,
             indent=2,
