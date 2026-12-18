@@ -97,6 +97,17 @@ def _resolve_dir(data_dir: str) -> Path:
     return p
 
 
+DIFFICULTIES = ("PRINCE", "EMPEROR", "DEITY")  # S11 / CONTRACT v0.3.2 §5.3 curriculum, easiest first
+
+
+def normalize_difficulty(difficulty: str) -> str:
+    """Canonical (upper-case) difficulty key: 'prince' / 'Emperor' / 'DEITY' -> 'PRINCE' / 'EMPEROR' / 'DEITY'."""
+    key = str(difficulty).strip().upper()
+    if key not in DIFFICULTIES:
+        raise ValueError(f"Unknown difficulty {difficulty!r} (expected one of 'prince', 'emperor', 'deity')")
+    return key
+
+
 def load_rules(
     data_dir: str = "data",
     game_speed: str = "ONLINE",
@@ -107,6 +118,7 @@ def load_rules(
     if stage not in STAGES:
         raise ValueError(f"Unknown stage {stage!r}")
     root = _resolve_dir(data_dir)
+    difficulty = normalize_difficulty(difficulty)
     key = (str(root), game_speed, difficulty, map_size, stage)
     if key in _CACHE:
         return _CACHE[key]

@@ -28,6 +28,7 @@
     "notes": "No original game XML/SQLite/DLL content is copied. Values are public encyclopedia/wiki numbers or explicit MVP simplifications. Every key listed in calibration_targets is a ⚠️ 확인 필요 value to be fixed by Gemini H02 L2 calibration against vic666idle summaries.",
     "s02_calibration": "S02 applied H02 P0/P1 fixes: chop formula, boost 0.40, city combat formula, Deity early-war pressure, GS historic moments.",
     "s05_medieval": "S05 / CONTRACT v0.3: 'stages.medieval', 'era.stage_thresholds.medieval', 'era.medieval_transition', 'city.medieval_walls_hp', 'city.wall_damage' level rules, 'city.defense.medieval_walls' and 'ai_behaviour.medieval' are used only with stage='medieval' (which also runs every classical rule); ancient and classical stay bit-identical.",
+    "s11_difficulty": "S11 / CONTRACT v0.3.2 §5.3: 'difficulty.PRINCE' and 'difficulty.EMPEROR' added as curriculum options (source: https://civilization.fandom.com/wiki/Difficulty_level_(Civ6) + CONTRACT §5.3 values). DEITY values are unchanged; the three new DEITY switches are true, which is the pre-S11 behaviour, so DEITY stays bit-identical.",
     "s03_classical": "S03 / CONTRACT v0.2: 'stages.classical', 'strategic', 'era.classical_moments', 'era.age_effects' and 'ai_behaviour.classical' are used only with config stage='classical'; stage='ancient' stays bit-identical to v0.1.1 / S02."
   },
   "calibration_targets": [
@@ -58,7 +59,15 @@
     "city.defense.medieval_walls",
     "city.wall_damage.siege_tower_city_share",
     "city.wall_damage.bombard_vs_units_penalty",
-    "ai_behaviour.medieval"
+    "ai_behaviour.medieval",
+    "difficulty.EMPEROR.ai_combat_xp_bonus",
+    "difficulty.EMPEROR.ai_free_boosts",
+    "difficulty.EMPEROR.ai_classical_capital_walls",
+    "difficulty.EMPEROR.ai_medieval_capital_walls",
+    "difficulty.EMPEROR.ai_medieval_free_upgrades",
+    "difficulty.PRINCE.ai_classical_capital_walls",
+    "difficulty.PRINCE.ai_medieval_capital_walls",
+    "difficulty.PRINCE.ai_medieval_free_upgrades"
   ],
   "game_speed": {
     "ONLINE": {
@@ -160,6 +169,45 @@
     "trading_post_gold": 1.0
   },
   "difficulty": {
+    "_note": "S11 / CONTRACT v0.3.2 §5.3 curriculum: config['difficulty'] in {'prince','emperor','deity'} (case-insensitive, stored as the upper-case key; default 'DEITY'). Start units, yield and combat bonuses follow the public Difficulty level (Civ6) table as fixed in CONTRACT §5.3. ai_classical_capital_walls / ai_medieval_capital_walls / ai_medieval_free_upgrades switch this simulator's abstracted Deity-economy rules (ai_behaviour.classical / ai_behaviour.medieval); PRINCE turns them off. ai_combat_xp_bonus and ai_free_boosts are data only (not used by the simulator).",
+    "PRINCE": {
+      "ai_start_settlers_initial": 1,
+      "ai_bonus_settler_on_city_founded": [],
+      "ai_start_warriors": 1,
+      "ai_start_builders": 0,
+      "ai_production_bonus": 0.0,
+      "ai_gold_bonus": 0.0,
+      "ai_science_bonus": 0.0,
+      "ai_culture_bonus": 0.0,
+      "ai_faith_bonus": 0.0,
+      "ai_combat_bonus": 0,
+      "ai_combat_xp_bonus": 0.0,
+      "ai_free_boosts": 0,
+      "city_state_ancient_walls": false,
+      "ai_classical_capital_walls": false,
+      "ai_medieval_capital_walls": false,
+      "ai_medieval_free_upgrades": false
+    },
+    "EMPEROR": {
+      "ai_start_settlers_initial": 1,
+      "ai_bonus_settler_on_city_founded": [
+        1
+      ],
+      "ai_start_warriors": 3,
+      "ai_start_builders": 1,
+      "ai_production_bonus": 0.4,
+      "ai_gold_bonus": 0.4,
+      "ai_science_bonus": 0.16,
+      "ai_culture_bonus": 0.16,
+      "ai_faith_bonus": 0.16,
+      "ai_combat_bonus": 2,
+      "ai_combat_xp_bonus": 0.3,
+      "ai_free_boosts": 3,
+      "city_state_ancient_walls": false,
+      "ai_classical_capital_walls": true,
+      "ai_medieval_capital_walls": true,
+      "ai_medieval_free_upgrades": true
+    },
     "DEITY": {
       "ai_start_settlers_initial": 1,
       "ai_bonus_settler_on_city_founded": [
@@ -176,7 +224,10 @@
       "ai_combat_bonus": 4,
       "ai_combat_xp_bonus": 0.5,
       "ai_free_boosts": 5,
-      "city_state_ancient_walls": true
+      "city_state_ancient_walls": true,
+      "ai_classical_capital_walls": true,
+      "ai_medieval_capital_walls": true,
+      "ai_medieval_free_upgrades": true
     }
   },
   "pantheon_faith_threshold_online": 12.0,
