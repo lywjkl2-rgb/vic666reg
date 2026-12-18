@@ -24,17 +24,17 @@ class Archive:
         self.cells = {}
         self.sequence = 0
 
-    def insert(self, descriptor, fitness, checkpoint, tie_break=0.0, order=None):
-        if (
-            len(descriptor) != 4
-            or not all(0 <= x <= 1 for x in descriptor)
-            or not math.isfinite(fitness)
-            or not math.isfinite(tie_break)
-        ):
-            raise ValueError("invalid elite")
-        cell = tuple(
+    def cell_for(self, descriptor):
+        if len(descriptor) != 4 or not all(0 <= x <= 1 for x in descriptor):
+            raise ValueError("invalid behavior descriptor")
+        return tuple(
             min(self.bins - 1, int(descriptor[i] * self.bins)) for i in self.axes
         )
+
+    def insert(self, descriptor, fitness, checkpoint, tie_break=0.0, order=None):
+        if not math.isfinite(fitness) or not math.isfinite(tie_break):
+            raise ValueError("invalid elite")
+        cell = self.cell_for(descriptor)
         if order is None:
             order = self.sequence + 1
         self.sequence = max(order, self.sequence)
@@ -84,6 +84,9 @@ class Archive:
 
     def evolve(self, rng, mutate, refine, evaluate, rounds=1):
         """Callbacks create a child checkpoint, run PPO, then return (BD, fitness)."""
+        if not self.cells or rounds < 1:
+            raise ValueError("Evolution requires an elite and at least one round")
+        events = []
         for _ in range(rounds):
             # Prefer cells with empty axial neighbours, retaining support for all elites.
             weights = []
@@ -102,4 +105,17 @@ class Archive:
             parent = rng.choices(list(self.cells.values()), weights=weights, k=1)[0]
             child = refine(mutate(parent["checkpoint"]))
             bd, score, *tie = evaluate(child)
-            self.insert(bd, score, child, *tie)
+            cell = self.cell_for(bd)
+            new_cell = cell not in self.cells
+            accepted = self.insert(bd, score, child, *tie)
+            events.append(
+                {
+                    "parent": parent["checkpoint"],
+                    "parent_cell": self.cell_for(parent["descriptor"]),
+                    "cell": cell,
+                    "new_cell": new_cell,
+                    "accepted": accepted,
+                    "bd": list(map(float, bd)),
+                }
+            )
+        return events
