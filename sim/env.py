@@ -8,6 +8,8 @@ STANDARD (84x54, 8 civs, 12 city-states), Deity, Online speed.
   tech slots (STIRRUPS/APPRENTICESHIP/MACHINERY/CASTLES), medieval production tier
   (Man-at-Arms, Crossbowman, Knight, Siege Tower, Medieval Walls), the T55 -> T56
   era judgement and the Deity AI medieval tier-up. Tensors and Discrete(96) unchanged.
+  CONTRACT v0.3.2 adds the 3-turn wall-repair cooldown, Under Siege (no city-HP regen)
+  and support-unit escort stacking (snapshot array ``sup``, medieval only).
 - ``stage="classical"``: T1..T55, CONTRACT v0.2 (Ancient + Classical, early conquest):
   slots 92..95 active, Legion/Bath, strategic stockpiles, Oligarchy, T30 era
   judgement, and the objective outcome: capturing a major AI's original capital
@@ -38,7 +40,7 @@ import numpy as np
 
 from sim.hexgrid import DIRS, HALF, PATCH, RANGED_OFFSETS
 from sim.rules import UNIT_CLASS_BUILDER, UNIT_CLASS_SETTLER, load_rules
-from sim.world import MK_ILLEGAL, P_DEFAULTS_V02, P_DEFAULTS_V03, PLAYER, World
+from sim.world import MK_ILLEGAL, NEVER_DAMAGED, P_DEFAULTS_V02, P_DEFAULTS_V03, PLAYER, World
 
 # ---- CONTRACT v0.1 action indices ----
 A_PASS = 0
@@ -94,6 +96,11 @@ _ARRAY_FIELDS = (
     "explored", "visible", "mem_owner", "mem_village", "mem_camp",
 )
 _SNAPSHOT_VERSION = 1
+_MEDIEVAL_ARRAY_FIELDS = ("sup",)  # CONTRACT v0.3.2 escort layer (stage='medieval' snapshots only)
+
+
+def _array_fields(w: World) -> tuple[str, ...]:
+    return _ARRAY_FIELDS + _MEDIEVAL_ARRAY_FIELDS if w.medieval else _ARRAY_FIELDS
 
 
 def _enc(a: np.ndarray) -> dict[str, Any]:
@@ -219,7 +226,7 @@ class Civ6EraEnv:
             "cities": [copy.deepcopy(w.cities[k]) for k in sorted(w.cities)],
             "camps": [copy.deepcopy(w.camps[k]) for k in sorted(w.camps)],
             "known_cities": {str(k): copy.deepcopy(w.known_cities[k]) for k in sorted(w.known_cities)},
-            "arrays": {name: _enc(getattr(w, name)) for name in _ARRAY_FIELDS},
+            "arrays": {name: _enc(getattr(w, name)) for name in _array_fields(w)},
             "decision": {
                 "phase": self.phase,
                 "active_city": self.active_city,
@@ -281,10 +288,14 @@ class Civ6EraEnv:
         if w.medieval:
             for k, v in P_DEFAULTS_V03.items():
                 w.p.setdefault(k, v)
+            for ct in w.cities.values():  # pre-v0.3.2 snapshots
+                ct.setdefault("last_damaged_turn", NEVER_DAMAGED)
         w.camps = {int(c["id"]): c for c in snap["camps"]}
         w.known_cities = _int_keys(snap["known_cities"])
         for name in _ARRAY_FIELDS:
             setattr(w, name, _dec(snap["arrays"][name]))
+        # CONTRACT v0.3.2 escort layer (medieval only; pre-v0.3.2 snapshots carry none)
+        w.sup = _dec(snap["arrays"]["sup"]) if w.medieval and "sup" in snap["arrays"] else np.full_like(w.mil, -1)
         w._pyield_cache = None
         w.rebuild_settle_block()
         w._recompute_tile_yields()

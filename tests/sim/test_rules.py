@@ -307,7 +307,7 @@ def test_resources_never_negative_and_bounds() -> None:
                 assert all(x >= 0.0 for x in ct["prog"]) and ct["overflow"] >= 0.0
             for u in w.units.values():
                 assert 0 < u["hp"] <= 100 and u["mp"] >= 0 and u["charges"] >= 0
-                assert w.mil[u["r"], u["c"]] == u["id"] or w.civ[u["r"], u["c"]] == u["id"]
+                assert u["id"] in (w.mil[u["r"], u["c"]], w.civ[u["r"], u["c"]], w.sup[u["r"], u["c"]])
             s = info["l2_turn_summary"]
             if s is not None:
                 for k, v in s.items():

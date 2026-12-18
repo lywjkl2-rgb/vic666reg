@@ -47,8 +47,8 @@ def _cap(w: World) -> dict:
 
 
 def _clear_tile(w: World, r: int, c: int) -> None:
-    for occ in (w.mil, w.civ):
-        if occ[r, c] >= 0:
+    for occ in (w.sup, w.mil, w.civ):  # S07: medieval escort layer first
+        while occ[r, c] >= 0:
             w.remove_unit(int(occ[r, c]))
 
 

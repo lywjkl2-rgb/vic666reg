@@ -361,6 +361,8 @@
     "hp": 200,
     "walls_hp": 100,
     "heal_per_turn": 20,
+    "wall_repair_cooldown_turns": 3,
+    "_wall_repair_cooldown_note": "CONTRACT v0.3.2 (S07, stage=medieval only): walls repair only when turn - last_damaged_turn >= 3 (Civ6: walls need 3 turns without damage to start repairing); city HP does not regenerate while the city is Under Siege (all passable ring-1 tiles held by enemy combat units or in enemy melee/cavalry ZoC). Source: Civilopedia 'City Combat' / Civ6 wiki 'Siege'.",
     "strike_range": 2,
     "strike_needs_walls": true,
     "district_pop_step": 3,

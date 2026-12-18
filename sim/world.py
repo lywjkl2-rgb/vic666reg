@@ -17,6 +17,11 @@ stockpiles, Rome's LEGION/BATH, unit upgrades, Oligarchy, player-declared war,
 manual walled-city strikes, the T30 era judgement, classical historic moments
 and Deity AI tier-up -- are all gated on ``self.classical``; with
 ``stage="ancient"`` the world behaves exactly as in CONTRACT v0.1.1 / S02.
+
+CONTRACT v0.3 / v0.3.1 / v0.3.2 (``stage="medieval"``) rules are gated on
+``self.medieval``; v0.3.2 adds ``city["last_damaged_turn"]`` (walls repair after
+3 undamaged turns), Under Siege (no city-HP regen) and the escort layer
+``self.sup`` (one support unit stacked under one friendly combat unit).
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from sim.rules import (
 )
 
 PLAYER = 0
+NEVER_DAMAGED = -99  # CONTRACT v0.3.2: city["last_damaged_turn"] of a city never hit
 
 # move_kind() results
 MK_ILLEGAL = 0
@@ -125,6 +131,9 @@ class World:
         self.it_chop_charges = [bool(it.get("chop_with_charges", False)) for it in items]
         self.it_strategic = [dict(it.get("strategic_cost", {})) for it in items]
         self.it_bombard = [bool(it.get("bombard", False)) for it in items]  # CONTRACT v0.3.1 (medieval only)
+        # CONTRACT v0.3.2 (medieval only): support units (BATTERING_RAM, SIEGE_TOWER) may share a tile with one
+        # friendly combat unit (escort stacking)
+        self.it_support = [bool(it.get("support", False)) for it in items]
         # CITY_PRODUCE slot -> replacement chain for the player, highest tier first:
         # [(item, unlocking tech, required building or None), ...]
         # (classical: Rome's LEGION/BATH; medieval adds MAN_AT_ARMS, CROSSBOWMAN, KNIGHT, SIEGE_TOWER, MEDIEVAL_WALLS)
@@ -206,6 +215,9 @@ class World:
         self.camp = np.full(shape, -1, dtype=np.int32)
         self.mil = np.full(shape, -1, dtype=np.int32)
         self.civ = np.full(shape, -1, dtype=np.int32)
+        # CONTRACT v0.3.2 escort layer (medieval only): an escorted support unit lives here while its escort
+        # (a friendly combat unit) holds ``mil``; a lone support unit sits in ``mil`` as before.
+        self.sup = np.full(shape, -1, dtype=np.int32)
         # player (agent) knowledge
         self.explored = np.zeros(shape, dtype=np.uint8)
         self.visible = np.zeros(shape, dtype=np.uint8)
@@ -420,12 +432,57 @@ class World:
                 continue
             if cid >= 0 and self.units[cid]["owner"] != owner:
                 continue
-            if mil and mid >= 0:
+            if mil and mid >= 0 and not (self.medieval and self.can_stack(ut, owner, nr, nc)):
                 continue
             if not mil and cid >= 0:
                 continue
             return nr, nc
         return None
+
+    def is_combat(self, ut: int) -> bool:
+        """Combat unit (melee/ranged/cavalry/siege): military with strength and not a support unit."""
+        return self.it_military[ut] and not self.it_support[ut] and (self.it_combat[ut] > 0 or self.it_ranged[ut] > 0)
+
+    def can_stack(self, ut: int, owner: int, r: int, c: int) -> bool:
+        """CONTRACT v0.3.2 (medieval): may a unit of type ``ut`` join the friendly military unit on (r, c)?
+
+        Exactly one support unit + one combat unit per tile: never two support or two combat units.
+        """
+        mid = int(self.mil[r, c])
+        if mid < 0 or self.sup[r, c] >= 0:
+            return False
+        other = self.units[mid]
+        if other["owner"] != owner:
+            return False
+        if self.it_support[ut]:
+            return self.is_combat(other["type"])
+        return self.is_combat(ut) and self.it_support[other["type"]]
+
+    def _occupy(self, u: dict[str, Any], r: int, c: int) -> None:
+        uid = u["id"]
+        if not self.it_military[u["type"]]:
+            self.civ[r, c] = uid
+            return
+        mid = int(self.mil[r, c])
+        if self.medieval and mid >= 0 and mid != uid:
+            if self.it_support[u["type"]]:
+                self.sup[r, c] = uid  # escorted by the combat unit already there
+            else:
+                self.sup[r, c] = mid  # the lone support unit becomes escorted
+                self.mil[r, c] = uid
+            return
+        self.mil[r, c] = uid
+
+    def _vacate(self, uid: int, r: int, c: int) -> None:
+        if self.sup[r, c] == uid:
+            self.sup[r, c] = -1
+        if self.mil[r, c] == uid:
+            self.mil[r, c] = -1
+            if self.sup[r, c] >= 0:  # escort left/died: the support unit is alone (and attackable) again
+                self.mil[r, c] = self.sup[r, c]
+                self.sup[r, c] = -1
+        if self.civ[r, c] == uid:
+            self.civ[r, c] = -1
 
     def spawn_unit(self, owner: int, ut: int, r: int, c: int, near: bool = True, role: str = "",
                    radius: int = 1) -> int:
@@ -445,10 +502,7 @@ class World:
         if self.it_class[ut] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY):
             pl = self.players[owner]
             pl["best_melee"] = max(int(pl.get("best_melee", 0)), self.it_combat[ut])
-        if self.it_military[ut]:
-            self.mil[pos] = uid
-        else:
-            self.civ[pos] = uid
+        self._occupy(u, pos[0], pos[1])
         if owner == PLAYER:
             self.yields_dirty = True
             self._pop_village(u)
@@ -458,22 +512,12 @@ class World:
         u = self.units.pop(uid)
         if u["owner"] == PLAYER:
             self.yields_dirty = True
-        r, c = u["r"], u["c"]
-        if self.mil[r, c] == uid:
-            self.mil[r, c] = -1
-        if self.civ[r, c] == uid:
-            self.civ[r, c] = -1
+        self._vacate(uid, u["r"], u["c"])
 
     def _place(self, u: dict[str, Any], r: int, c: int) -> None:
-        if self.mil[u["r"], u["c"]] == u["id"]:
-            self.mil[u["r"], u["c"]] = -1
-        if self.civ[u["r"], u["c"]] == u["id"]:
-            self.civ[u["r"], u["c"]] = -1
+        self._vacate(u["id"], u["r"], u["c"])
         u["r"], u["c"] = r, c
-        if self.it_military[u["type"]]:
-            self.mil[r, c] = u["id"]
-        else:
-            self.civ[r, c] = u["id"]
+        self._occupy(u, r, c)
 
     def move_kind(self, u: dict[str, Any], nr: int, nc: int) -> int:
         """Classify moving unit ``u`` onto (nr, nc) under the game rules."""
@@ -508,7 +552,7 @@ class World:
             if can_melee and self.hostile(owner, self.units[cvid]["owner"]):
                 return MK_CAPTURE_CIV
             return MK_ILLEGAL
-        if mil_unit and mid >= 0:
+        if mil_unit and mid >= 0 and not (self.medieval and self.can_stack(ut, owner, nr, nc)):
             return MK_ILLEGAL
         if not mil_unit and cvid >= 0:
             return MK_ILLEGAL
@@ -729,7 +773,7 @@ class World:
     def _take_city(self, att: dict[str, Any], city: dict[str, Any]) -> None:
         """Melee unit enters a 0-HP city: garrison/civilians on the tile are destroyed, city changes hands."""
         r, c = city["r"], city["c"]
-        for occ in (self.mil, self.civ):
+        for occ in ((self.sup, self.mil, self.civ) if self.medieval else (self.mil, self.civ)):
             vid = int(occ[r, c])
             if vid >= 0 and self.units[vid]["owner"] != att["owner"]:
                 self._kill(self.units[vid], att["owner"], att)
@@ -829,6 +873,8 @@ class World:
         }
         if self.classical:
             city["wall_hp"] = 0  # CONTRACT v0.2.1: current wall HP pool (max = walls_hp)
+        if self.medieval:
+            city["last_damaged_turn"] = NEVER_DAMAGED  # CONTRACT v0.3.2
         if is_cap:
             pl["capital"] = cid
             city["bld"].append("PALACE")
@@ -891,6 +937,42 @@ class World:
             return int(self.C["city"]["hp"])
         return int(self.C["city"]["hp"]) + int(city["walls_hp"])
 
+    def wall_repair_ready(self, city: dict[str, Any]) -> bool:
+        """CONTRACT v0.3.2 (medieval): walls repair only when ``turn - last_damaged_turn >= 3``."""
+        cd = int(self.C["city"]["wall_repair_cooldown_turns"])
+        return self.turn - int(city.get("last_damaged_turn", NEVER_DAMAGED)) >= cd
+
+    def under_siege(self, city: dict[str, Any]) -> bool:
+        """CONTRACT v0.3.2 (medieval) Under Siege.
+
+        Every passable (non-water, non-mountain) ring-1 tile of the city holds an enemy combat unit or lies in
+        the zone of control (adjacent tile) of an enemy melee/cavalry combat unit. A city with no passable
+        ring-1 tile is never besieged (no naval units in the simulator).
+        """
+        owner = city["owner"]
+        r0, c0 = city["r"], city["c"]
+        tiles = [(r0 + dr, c0 + dc) for dr, dc in DIRS
+                 if self.grid.onmap[r0 + dr, c0 + dc] and self.passable[self.terrain[r0 + dr, c0 + dc]]]
+        if not tiles:
+            return False
+        for r, c in tiles:
+            mid = int(self.mil[r, c])
+            if mid >= 0 and self.is_combat(self.units[mid]["type"]) and self.hostile(owner, self.units[mid]["owner"]):
+                continue
+            if not any(self._enemy_zoc(owner, r + dr, c + dc) for dr, dc in DIRS):
+                return False
+        return True
+
+    def _enemy_zoc(self, owner: int, r: int, c: int) -> bool:
+        if not (0 <= r < self.grid.rows and 0 <= c < self.grid.cols) or not self.grid.onmap[r, c]:
+            return False
+        mid = int(self.mil[r, c])
+        if mid < 0:
+            return False
+        u = self.units[mid]
+        return self.it_class[u["type"]] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY) and self.is_combat(u["type"]) \
+            and self.hostile(owner, u["owner"])
+
     def city_total_hp(self, city: dict[str, Any]) -> int:
         """City HP plus remaining wall HP (public defence figure shown in observations)."""
         return int(city["hp"]) + int(city.get("wall_hp", 0))
@@ -940,6 +1022,8 @@ class World:
         Otherwise (and in the ancient stage, unchanged): melee full damage, ranged x0.5 to the city HP.
         """
         wd = self.wall_dmg
+        if self.medieval and dmg > 0:  # CONTRACT v0.3.2: wall repair needs 3 turns without damage
+            city["last_damaged_turn"] = self.turn
         if self.classical and city.get("wall_hp", 0) > 0:
             if bombard:
                 mult = float(wd["bombard"])
@@ -2051,15 +2135,7 @@ class World:
         else:
             city["overflow"] += y["prod"]
         self._border_growth(city, y["cul"])
-        mx = self.city_max_hp(city)
-        heal = int(self.C["city"]["heal_per_turn"])
-        if self.classical and city["walls"]:
-            # heal the city first, the remainder repairs the walls
-            used = min(heal, max(0, mx - city["hp"]))
-            city["hp"] += used
-            city["wall_hp"] = min(int(city["walls_hp"]), int(city.get("wall_hp", 0)) + heal - used)
-        else:
-            city["hp"] = min(mx, city["hp"] + heal)
+        self._heal_city(city)
 
     def _units_heal_reset(self, owner: int) -> None:
         heal = self.C["heal"]
@@ -2082,6 +2158,24 @@ class World:
             u["acted"] = False
             u["attacked"] = False
             u["done"] = False
+
+    def _heal_city(self, city: dict[str, Any]) -> None:
+        """End-of-turn city HP / wall HP regeneration (+heal_per_turn)."""
+        mx = self.city_max_hp(city)
+        heal = int(self.C["city"]["heal_per_turn"])
+        if self.medieval:
+            # CONTRACT v0.3.2: no city-HP regen while under siege; wall repair only after 3 undamaged turns
+            used = 0 if self.under_siege(city) else min(heal, max(0, mx - city["hp"]))
+            city["hp"] += used
+            if city["walls"] and self.wall_repair_ready(city):
+                city["wall_hp"] = min(int(city["walls_hp"]), int(city.get("wall_hp", 0)) + heal - used)
+        elif self.classical and city["walls"]:
+            # heal the city first, the remainder repairs the walls
+            used = min(heal, max(0, mx - city["hp"]))
+            city["hp"] += used
+            city["wall_hp"] = min(int(city["walls_hp"]), int(city.get("wall_hp", 0)) + heal - used)
+        else:
+            city["hp"] = min(mx, city["hp"] + heal)
 
     def _city_strikes(self) -> None:
         """Walled cities strike the weakest hostile unit within range (auto, all owners).
