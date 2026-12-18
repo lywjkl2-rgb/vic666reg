@@ -82,7 +82,9 @@ class Grid:
             for col in range(self.width):
                 q = col - (r - (r & 1)) // 2
                 onmap[r + PAD, q + self.q_shift + PAD] = True
+        onmap.flags.writeable = False  # S10: static map mask (shared by every World of this size)
         self.onmap = onmap
+        self.onmap_rows: list[list[bool]] = onmap.tolist()  # S10: plain-list mirror for scalar reads
         rr, cc = np.nonzero(onmap)
         self.tile_rows = rr.astype(np.int32)
         self.tile_cols = cc.astype(np.int32)
