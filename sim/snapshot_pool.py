@@ -50,6 +50,73 @@ def snapshot_difficulty(snap: dict[str, Any]) -> str:
     return normalize_difficulty(snap.get("config", {}).get("difficulty", "DEITY"))
 
 
+RELAY_MODE_ERA = "era"  # implicit mode of play_to_era_relay snapshots (no "relay_mode" key, pre-S13 format)
+RELAY_MODE_SIEGE_CONTACT = "siege_contact"  # S13 / CONTRACT v0.3.2 §5.4 reverse curriculum
+RELAY_MODES = (RELAY_MODE_ERA, RELAY_MODE_SIEGE_CONTACT)
+
+
+def snapshot_relay_mode(snap: dict[str, Any]) -> str:
+    """S13: ``"siege_contact"`` for reverse-curriculum snapshots, ``"era"`` for (key-less) era-relay snapshots."""
+    mode = snap.get("relay_mode", RELAY_MODE_ERA)
+    if mode not in RELAY_MODES:
+        raise ValueError(f"unknown relay_mode {mode!r} (expected one of {RELAY_MODES})")
+    return str(mode)
+
+
+def siege_contact(world: Any, min_units: int = 2, max_dist: int = 3,
+                  max_known_hp: int | None = None) -> dict[str, int] | None:
+    """S13 / CONTRACT v0.3.2 §5.4 contact test on *public* information only.
+
+    True when the player is at war with a major AI whose capital the player already knows
+    (``world.known_cities``: the player's last-seen city memory and its ``capital`` flag) and at least
+    ``min_units`` of the player's own combat units stand within hex distance ``max_dist`` of that
+    remembered capital tile. ``max_known_hp`` (optional, S13) also asks that the player's remembered total HP
+    of that capital (``known_cities[cid]["hp"]``: city + wall HP when last seen) be at most this value --
+    a tighter, still public, "closer to the goal" start for the reverse curriculum. Returns ``{"target", "city_id", "r", "c", "units"}`` (most units first, then
+    lowest city id) or ``None``. Hidden state (AI units, the city's true current owner) is never read.
+    """
+    from sim.hexgrid import dist
+    from sim.world import PLAYER
+
+    own = [(u["r"], u["c"]) for u in world.units_of(PLAYER).values() if world.is_combat(u["type"])]
+    if len(own) < min_units:
+        return None
+    best: dict[str, int] | None = None
+    for cid in sorted(world.known_cities):
+        kc = world.known_cities[cid]
+        pid = int(kc["owner"])
+        if not kc.get("capital") or not (1 <= pid < world.n_major) or not world.players[pid]["at_war"]:
+            continue
+        if max_known_hp is not None and float(kc["hp"]) > max_known_hp:
+            continue
+        n = sum(1 for r, c in own if dist(r, c, kc["r"], kc["c"]) <= max_dist)
+        if n >= min_units and (best is None or n > best["units"]):
+            best = {"target": pid, "city_id": int(cid), "r": int(kc["r"]), "c": int(kc["c"]), "units": n}
+    return best
+
+
+def play_to_siege_contact(env: Any, policy: Policy, seed: int, *, min_units: int = 2, max_dist: int = 3,
+                          max_turn: int | None = None, max_known_hp: int | None = None) -> dict[str, Any] | None:
+    """S13 reverse curriculum (CONTRACT v0.3.2 §5.4): play ``env`` from T1 with ``policy`` and return the
+    snapshot at the first decision point where :func:`siege_contact` holds (``max_known_hp`` passed through).
+
+    The snapshot is ``env.export_snapshot()`` (the era-relay format: ``seed``, ``config``, ``turn`` and the
+    full state) plus the top-level key ``"relay_mode": "siege_contact"``, which ``env.load_snapshot``
+    ignores. Returns ``None`` if the episode ends (or passes ``max_turn``) first. Use training seeds
+    (``>= 1_000_000``) for curriculum pools; held-out evaluation always starts at T1.
+    """
+    obs, _ = env.reset(seed=seed)
+    w = env.world
+    while True:
+        if env.done or (max_turn is not None and w.turn > max_turn):
+            return None
+        if siege_contact(w, min_units, max_dist, max_known_hp) is not None:
+            snap = env.export_snapshot()
+            snap["relay_mode"] = RELAY_MODE_SIEGE_CONTACT
+            return snap
+        obs, *_ = env.step(int(policy(obs)))
+
+
 def play_to_era_relay(env: Any, policy: Policy, seed: int, target_era: int = 1) -> Optional[dict[str, Any]]:
     """Play ``env`` from ``seed`` until era ``target_era`` starts and return the snapshot there.
 
@@ -80,11 +147,14 @@ class SnapshotPool:
     S11: every snapshot in a pool has the same difficulty; ``add`` raises ``ValueError`` on a mismatch,
     and ``check_env`` / ``load(path, difficulty=...)`` refuse a pool taken at another difficulty
     (``Civ6EraEnv.load_snapshot`` refuses it too).
+    S13: likewise one relay mode per pool (``"era"`` or ``"siege_contact"``); the ``relay_mode`` key is kept
+    as is through ``add`` / ``save`` / ``load``.
     """
 
     def __init__(self, snaps: Iterable[dict[str, Any]] = ()) -> None:
         self.snaps: list[dict[str, Any]] = []
         self.difficulty: str | None = None
+        self.relay_mode: str | None = None
         for snap in snaps:
             self.add(snap)
 
@@ -98,7 +168,11 @@ class SnapshotPool:
         diff = snapshot_difficulty(snap)
         if self.difficulty is not None and diff != self.difficulty:
             raise ValueError(f"snapshot difficulty {diff!r} does not match the pool's {self.difficulty!r}")
+        mode = snapshot_relay_mode(snap)
+        if self.relay_mode is not None and mode != self.relay_mode:
+            raise ValueError(f"snapshot relay_mode {mode!r} does not match the pool's {self.relay_mode!r}")
         self.difficulty = diff
+        self.relay_mode = mode
         self.snaps.append(snap)
 
     def check_env(self, env: Any) -> None:
@@ -131,8 +205,10 @@ class SnapshotPool:
                 fh.write(dumps(snap) + "\n")
 
     @classmethod
-    def load(cls, path: str | Path, difficulty: str | None = None) -> "SnapshotPool":
-        """Read a JSONL pool; with ``difficulty`` given, refuse (``ValueError``) a pool of another difficulty."""
+    def load(cls, path: str | Path, difficulty: str | None = None,
+             relay_mode: str | None = None) -> "SnapshotPool":
+        """Read a JSONL pool; with ``difficulty`` / ``relay_mode`` given, refuse (``ValueError``) a pool of
+        another difficulty / relay mode (S13)."""
         with Path(path).open(encoding="ascii") as fh:
             pool = cls(json.loads(line) for line in fh if line.strip())
         if difficulty is not None and pool.difficulty is not None:
@@ -141,4 +217,6 @@ class SnapshotPool:
             want = normalize_difficulty(difficulty)
             if pool.difficulty != want:
                 raise ValueError(f"snapshot pool difficulty {pool.difficulty!r} != requested {want!r}")
+        if relay_mode is not None and pool.relay_mode is not None and pool.relay_mode != relay_mode:
+            raise ValueError(f"snapshot pool relay_mode {pool.relay_mode!r} != requested {relay_mode!r}")
         return pool

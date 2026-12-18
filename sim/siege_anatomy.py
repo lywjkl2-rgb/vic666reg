@@ -16,6 +16,8 @@ call the original methods with the same arguments and draw no random numbers, so
 
     python -m sim.siege_anatomy --stage medieval --policy conquest --seeds 3,6,8,16,29 \
         --difficulties prince,king,emperor
+    python -m sim.siege_anatomy --stage medieval --difficulty prince --policy conquest --seeds 0:10   # S13
+    python -m sim.siege_anatomy --stage medieval --difficulties prince,king,emperor,deity --seeds 0:60 --summary
 """
 
 from __future__ import annotations
@@ -216,7 +218,7 @@ def record_siege_anatomy(env: Civ6EraEnv, policy_fn: Callable[[Mapping[str, np.n
     steps = 0
     while not done:
         turn = int(w.turn)
-        obs, _r, term, trunc, info = env.step(int(policy_fn(obs)))
+        obs, reward, term, trunc, info = env.step(int(policy_fn(obs)))
         steps += 1
         done = bool(term or trunc)
         for pid, was in at_war.items():
@@ -244,6 +246,7 @@ def record_siege_anatomy(env: Civ6EraEnv, policy_fn: Callable[[Mapping[str, np.n
         "seed": int(seed),
         "steps": steps,
         "outcome": {"won": bool(m["won"]), "survived": bool(m["survived"]), "ended_turn": int(env.ended_turn),
+                    "reward": float(reward),
                     "captured_enemy_cities": int(m["captured_enemy_cities"]),
                     "captured_ai_capitals": int(m["captured_ai_capitals"]),
                     "units_lost": int(m["units_lost"]), "enemies_killed": int(m["enemies_killed"])},
@@ -304,25 +307,95 @@ def format_anatomy_table(records: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join(out) + "\n"
 
 
+def fisher_exact_two_sided(a: int, n1: int, b: int, n2: int) -> float:
+    """Two-sided Fisher exact p-value for successes ``a``/``n1`` vs ``b``/``n2`` (sum of tables no likelier
+    than the observed one; pure Python, no SciPy)."""
+    from math import comb
+
+    k, n = a + b, n1 + n2
+    total = comb(n, k)
+
+    def prob(x: int) -> float:
+        return comb(n1, x) * comb(n2, k - x) / total
+
+    p0 = prob(a)
+    return min(1.0, sum(prob(x) for x in range(max(0, k - n2), min(k, n1) + 1) if prob(x) <= p0 * (1 + 1e-9)))
+
+
+def summarize_anatomy(records: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """S13: one row per difficulty (ladder order): capital conquest rate, mean final reward, survival,
+    mean siege hits / wall damage / losses, and the Fisher p-value against the next easier difficulty."""
+    order = {d: i for i, d in enumerate(DIFFICULTY_CHOICES)}
+    by: dict[str, list[Mapping[str, Any]]] = {}
+    for r in records:
+        by.setdefault(str(r["difficulty"]), []).append(r)
+    rows: list[dict[str, Any]] = []
+    for d in sorted(by, key=lambda x: order.get(x, len(order))):
+        rs = by[d]
+        n = len(rs)
+        wins = sum(1 for r in rs if r["outcome"]["captured_ai_capitals"] >= 1)
+        row: dict[str, Any] = {
+            "difficulty": d, "episodes": n, "capital_conquests": wins,
+            "capital_conquest_rate": round(wins / n, 4),
+            "mean_reward": round(sum(float(r["outcome"].get("reward", 0.0)) for r in rs) / n, 4),
+            "survived": sum(1 for r in rs if r["outcome"]["survived"]),
+            "mean_ram_breach_hits": round(sum(r["hits_on_ai_cities"]["melee_ram_breach"] for r in rs) / n, 3),
+            "mean_wall_damage": round(sum(r["wall_damage_dealt"] for r in rs) / n, 2),
+            "mean_units_lost": round(sum(r["outcome"]["units_lost"] for r in rs) / n, 3),
+            "fisher_p_vs_easier": None,
+        }
+        if rows:
+            prev = rows[-1]
+            row["fisher_p_vs_easier"] = round(
+                fisher_exact_two_sided(prev["capital_conquests"], prev["episodes"], wins, n), 4)
+        rows.append(row)
+    return rows
+
+
+def format_anatomy_summary(rows: Sequence[Mapping[str, Any]]) -> str:
+    out = ["| 난이도 | 판 | 수도 정복 | 평균 보상 | 생존 | 공성추 돌파 타격 | 성벽 피해 | 손실 | Fisher p (한 단계 쉬운 난이도 대비) |",
+           "|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        p = "—" if r["fisher_p_vs_easier"] is None else f"{r['fisher_p_vs_easier']:.4f}"
+        out.append(f"| {r['difficulty']} | {r['episodes']} | {r['capital_conquests']} "
+                   f"({100 * r['capital_conquest_rate']:.1f}%) | {r['mean_reward']:+.3f} | {r['survived']} | "
+                   f"{r['mean_ram_breach_hits']} | {r['mean_wall_damage']} | {r['mean_units_lost']} | {p} |")
+    return "\n".join(out) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Siege anatomy (diagnostic only: reads hidden simulator state).")
+    ap = argparse.ArgumentParser(description="Siege anatomy (diagnostic only: reads hidden simulator state; "
+                                             "never an observation, reward, mask or policy input).")
     ap.add_argument("--stage", default="medieval", choices=("ancient", "classical", "medieval"))
     ap.add_argument("--policy", default="conquest", choices=POLICIES)
-    ap.add_argument("--seeds", default="3,6,8,16,29", help="'start:stop' or '0,3,7'")
-    ap.add_argument("--difficulties", default="prince,king,emperor",
-                    help=f"comma list from {', '.join(DIFFICULTY_CHOICES)}")
+    ap.add_argument("--seeds", default="3,6,8,16,29", help="'start:stop' (e.g. 0:10) or '0,3,7'")
+    grp = ap.add_mutually_exclusive_group()
+    grp.add_argument("--difficulty", default=None, type=str.lower, choices=DIFFICULTY_CHOICES,
+                     help="one difficulty (S13)")
+    grp.add_argument("--difficulties", default=None,
+                     help=f"comma list from {', '.join(DIFFICULTY_CHOICES)} (default prince,king,emperor)")
+    ap.add_argument("--summary", action="store_true",
+                    help="S13: print only the per-difficulty summary (conquest rate, reward, Fisher p)")
     ap.add_argument("--json", default=None, help="also write the records to this JSON file")
     args = ap.parse_args(argv)
-    diffs = [d.strip().lower() for d in args.difficulties.split(",") if d.strip()]
+    if args.difficulty is not None:
+        diffs = [args.difficulty]
+    else:
+        diffs = [d.strip().lower() for d in (args.difficulties or "prince,king,emperor").split(",") if d.strip()]
     bad = [d for d in diffs if d not in DIFFICULTY_CHOICES]
     if bad:
         ap.error(f"unknown difficulty {bad[0]!r}")
+    seeds = parse_seeds(args.seeds)
     records = []
-    for sd in parse_seeds(args.seeds):
-        for d in diffs:
-            env = Civ6EraEnv({"stage": args.stage, "difficulty": d})
+    for d in diffs:
+        env = Civ6EraEnv({"stage": args.stage, "difficulty": d})
+        for sd in seeds:
             records.append(record_siege_anatomy(env, builtin_policy(args.policy, sd), sd, policy_name=args.policy))
-    sys.stdout.write(format_anatomy_table(records))
+    records.sort(key=lambda r: (seeds.index(r["seed"]), DIFFICULTY_CHOICES.index(r["difficulty"])))
+    if not args.summary:
+        sys.stdout.write(format_anatomy_table(records))
+        sys.stdout.write("\n")
+    sys.stdout.write(format_anatomy_summary(summarize_anatomy(records)))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(records, fh, ensure_ascii=False, indent=1, sort_keys=True)
