@@ -1,91 +1,49 @@
 # 로컬 노트북(RTX 3050 4GB) 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-이 가이드는 사용자 노트북(**Windows 11 · Ryzen 5 5600H · RAM 16GB · RTX 3050 Laptop 4GB**)에서 **CMD(명령 프롬프트)** 또는 **PowerShell**로 강화학습과 GPU VRAM 실측을 실행하는 방법과 실측 기준치를 정리합니다.
+이 가이드는 사용자 노트북(**Windows 11 · Ryzen 5 5600H · RAM 16GB · RTX 3050 Laptop 4GB**)에서 **CMD / PowerShell**로 강화학습과 GPU VRAM·RAM 실측을 실행하는 최신 명령어와 실측 기록입니다.
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 1차 실기 실측 결과 (2026-12-18 ✅ 통과)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (2026-12-18)
 
-| 항목 | 1차 실측값 (`stage=ancient`, 50 updates) | 예산 한도 | 판정 |
-|---|---|---|---|
-| **GPU VRAM (`cuda_peak_reserved` / `allocated`)** | **`54.0 MiB`** / `41.4 MiB` (누수 0) | `<= 2,500 MiB` (2.5 GB) | ✅ 통과 (예산의 2.2%) |
-| **Windows CPU RAM (`rss_bytes`, 4 `spawn` 워커 합계)** | **`3.10 ~ 3.11 GB`** (누수 0) | `<= 4.0 GB` | ✅ 통과 |
-| **고대 학습 성과 (`best_ppo_fitness`)** | **`0.6767`** (생존 `100%`, 무도시 `0%`, MAP-Elites `4/64`) | `VIC-Classic` ~`0.677` | ✅ 통과 |
+| 항목 | 1차 `a02_sim` (FP32) | 2차 `a03_ancient` (`--amp` BF16 + 가드) | 예산 한도 | 판정 |
+|---|---|---|---|---|
+| **GPU VRAM (`reserved` / `allocated`)** | `54.0` / `41.4 MiB` | **`74.0` / `48.2 MiB`** (누수 0) | `<= 2,500 MiB` (2.5 GB) | ✅ 통과 (예산의 3.0%) |
+| **Windows 4워커 RAM (`rss_bytes`, `A05` 이전)** | `3.10 ~ 3.11 GB` | **`3.30 ~ 3.31 GB`** (여유 ~0.69 GB) | `<= 4.0 GB` | ✅ 통과 |
+| **최고 / 최종 `fitness`** | `0.6767` / `0.6713` | `0.6605` / `0.6460` (생존 `100%`, 무도시 `0%`) | `VIC-Classic` ~`0.677` | ✅ 통과 |
+| **MAP-Elites (`coverage` / `qd_score`)** | `4/64` / `2.4622` | **`6/64` / `3.5060` (+42% 향상)** | 다양성 확대 | ✅ 통과 |
+| **`mean_cities` / `kl_stopped` / `rolled_back`** | `1.25` / — / — | `1.00` / `50/50 (100%)` / `30/50 (60%)` | 안정화 확인 | ⚠️ `target-kl 0.02` 완화 권장 |
 
-> **⚠️ Windows 실행 시 중요 주의사항 2가지**
-> 1. **워커 수 상한 (`--workers 4` 고정 권장)**: Windows는 Linux(`fork`)와 달리 `spawn` 방식이라 각 워커가 PyTorch를 별도 로드해 4워커 합계 약 **3.1 GB**를 사용합니다. Windows에서는 `--workers 6` 이상을 주면 4 GB 예산을 넘길 수 있으므로 **`--workers 4`를 유지**하세요 (`A05`에서 워커 PyTorch 임포트 분리로 RAM 절감 검토 예정).
-> 2. **CUDA 장치 인덱스 임시 참고 (`A05` 병합 전까지)**: `A04`(PR #13)까지는 `rl/ppo.py`가 `"cuda"`(인덱스 미지정)를 넘겨 실제 GPU에서 `ValueError`가 납니다. **`A05`에서 정식 수정될 예정**이며, `A05` 병합 전에 로컬에서 먼저 돌릴 때만 `rl/ppo.py`의 `"cuda"`를 `"cuda:0"`으로 잠시 바꿔 실행하세요(커밋 금지).
-
----
-
-## 1. 최초 1회 설치 (CMD 열어서 순서대로 복사·붙여넣기)
-
-1. Windows 시작 메뉴에서 **`cmd`**를 검색해 **명령 프롬프트**를 엽니다.
-2. 저장소를 내려받을 폴더로 이동 후 클론합니다(이미 클론했다면 `git pull`만 실행):
-
-```bat
-cd %USERPROFILE%
-git clone https://github.com/lywjkl2-rgb/vic666reg.git
-cd vic666reg
-```
-
-3. Python 3.12 가상환경(`.venv`)을 만들고 **CUDA용 PyTorch**(RTX 3050 GPU 가속)와 필수 패키지를 설치합니다:
-
-```bat
-py -3.12 -m venv .venv
-.venv\Scripts\activate
-pip install --index-url https://download.pytorch.org/whl/cu124 torch
-pip install numpy gymnasium psutil pytest
-```
-
-4. RTX 3050 GPU가 PyTorch에 정상 인식되는지 1줄로 확인합니다(`True`와 `RTX 3050`이 출력되면 성공!):
-
-```bat
-python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
-```
+> **🎉 `A05` (PR #15) 병합 후 개선 사항**
+> 1. **CUDA 인덱스 버그 정식 수정 완료**: 더 이상 로컬에서 `"cuda:0"`을 수동 패치할 필요가 없습니다! (`git pull origin main` 후 그대로 실행)
+> 2. **워커 PyTorch 임포트 제거 (`worker_torch=False`)**: Linux 4워커 RSS가 `1.252 GB → 0.522 GB`(**58.3% 절감**)로 줄어들었습니다. Windows 4워커 RAM도 기존 `3.31 GB` 대비 크게 내려갈 것으로 예상되니, 실행 후 `train.jsonl`의 `rss_bytes`와 `worker_torch`를 확인해 공유해 주세요! (확인 전까지는 `--workers 4` 유지 권장)
+> 3. **2차 실측 반영 (`--target-kl 0.02`)**: `0.01`에서는 50/50회 조기 중단이 걸렸으므로 장기 학습에서는 **`--target-kl 0.02`**를 권장합니다.
 
 ---
 
-## 2. 로컬 GPU 학습 및 VRAM 실측 실행
+## 1. 최신 코드 업데이트 (PR #15 + #16 + #17 병합 후)
 
-학습 전 브라우저 탭·게임 등 메모리를 많이 쓰는 프로그램을 잠시 닫아 **여유 RAM 6GB 이상**을 확보한 뒤, 같은 CMD 창(`.venv` 활성화 상태)에서 실행하세요.
-
-### 2-A. 고대 시대 (`T1~T30`) 안정화 + `--amp` 검증 (약 2~5분)
-
-```bat
-python -m rl.ppo --env sim --stage ancient --profile local_rtx3050 --workers 4 --steps 256 --updates 50 --mode stage1_neutral_end --target-kl 0.01 --eval-policy greedy --max-score-drop 0.05 --amp --out runs/a03_ancient
-```
-
-### 2-B. 고대+고전 정복전 (`T1~T55`, `S04` + `A04` 기준) 장기 GPU 학습
-
-고전 단계는 1판당 약 500~900스텝이므로 `--steps 512`를 기본으로 사용합니다(4워커 롤아웃 버퍼 약 `38.2 MB`).
-
-- **정복 어닐링 장기 학습 (200 updates · 약 41만 스텝)**:
-  ```bat
-  python -m rl.ppo --env sim --stage classical --profile local_rtx3050 --workers 4 --steps 512 --updates 200 --mode stage3_conquest_anneal --eval-seeds 8 --eval-policy stochastic --target-kl 0.01 --amp --out runs/a04_rtx3050_anneal
-  ```
-- **순수 희소 보상 대조군 (`sparse` 단독)**:
-  ```bat
-  python -m rl.ppo --env sim --stage classical --profile local_rtx3050 --workers 4 --steps 512 --updates 200 --mode sparse --eval-seeds 8 --eval-policy stochastic --target-kl 0.01 --amp --out runs/a04_rtx3050_sparse
-  ```
-- **고대 체크포인트 전이 학습 (2-A 완료 후 `runs\a03_ancient\best_ppo.pt`가 있을 때)**:
-  ```bat
-  python -m rl.ppo --env sim --stage classical --profile local_rtx3050 --workers 4 --steps 512 --updates 200 --mode stage3_conquest_anneal --init-weights runs/a03_ancient/best_ppo.pt --eval-seeds 8 --eval-policy stochastic --target-kl 0.01 --amp --out runs/a04_rtx3050_transfer
-  ```
-
-- **실시간 VRAM 확인 방법(선택)**: 학습이 돌아가는 동안 새 CMD 창에서 아래를 입력하면 실제 RTX 3050 VRAM 점유량(목표 `<= 2500 MiB`)을 바로 볼 수 있습니다:
-  ```bat
-  nvidia-smi
-  ```
-- **결과 공유 방법**: 학습이 끝나면 출력 폴더의 `train.jsonl` 마지막 줄을 복사해 Gemini에게 붙여넣어 주시면 `cuda_peak_reserved`, `rss_bytes`, `fitness`, `conquest_rate`, `coverage`를 바로 분석해 드립니다!
-
----
-
-## 3. 최신 코드 업데이트 방법 (PR 병합 후)
-
-새로운 PR을 `main`에 병합한 뒤에는 CMD에서 아래 2줄만 치면 최신 코드로 갱신됩니다:
+CMD 또는 PowerShell에서 로컬 임시 패치를 정리하고 최신 `main`을 받습니다:
 
 ```bat
 cd %USERPROFILE%\vic666reg
+git checkout -- rl/ppo.py
 git pull origin main
+.venv\Scripts\activate
 ```
+
+---
+
+## 2. [추천 · 지금 바로 실행 가능] `A05` `T31` 시대 릴레이 → 고전 정복 200회 GPU 학습
+
+`stage="classical"` 규칙은 `S04`에서 이미 확정되었으므로 `S06`(중세 보정)을 기다리지 않고 바로 돌릴 수 있습니다. (총 4단계 명령을 위에서부터 한 줄씩 실행)
+
+```bat
+python -m rl.relay --stage classical --size 40 --seed-start 1100000 --output runs/a05_pool.jsonl
+python -m rl.ppo --env sim --stage classical --profile local_rtx3050 --workers 4 --steps 512 --updates 200 --mode stage3_conquest_anneal --relay-pool runs/a05_pool.jsonl --eval-seeds 8 --eval-policy stochastic --target-kl 0.02 --amp --out runs/a05_rtx_relay
+python -m rl.ppo --env sim --stage classical --profile local_rtx3050 --workers 4 --steps 512 --updates 50 --mode sparse --init-weights runs/a05_rtx_relay/latest.pt --eval-seeds 8 --eval-policy stochastic --target-kl 0.02 --amp --out runs/a05_rtx_full
+python -m rl.eval_compare runs/a05_rtx_full --env sim --stage classical --eval-policy both --seed-start 230000 --jobs 1 --output runs/a05_rtx_eval.json
+```
+
+- **확보한 고대 체크포인트(`runs\a03_ancient\best_ppo.pt`)에서 시작하고 싶다면**: 두 번째 명령에 `--init-weights runs/a03_ancient/best_ppo.pt`를 추가해 별도 `--out runs/a05_rtx_relay_from_a03`로 비교할 수 있습니다.
+- **결과 공유 방법**: 실행 후 `runs\a05_rtx_relay\train.jsonl` 마지막 줄, `runs\a05_rtx_full\train.jsonl` 마지막 줄, `runs\a05_rtx_eval.json`의 `summary` 부분을 붙여넣어 주시면 `worker_torch` RAM 절감 실측치와 최초 정복 승률을 바로 분석해 드립니다!
