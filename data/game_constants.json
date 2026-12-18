@@ -56,6 +56,8 @@
     "era.medieval_transition",
     "city.medieval_walls_hp",
     "city.defense.medieval_walls",
+    "city.wall_damage.siege_tower_city_share",
+    "city.wall_damage.bombard_vs_units_penalty",
     "ai_behaviour.medieval"
   ],
   "game_speed": {
@@ -105,8 +107,9 @@
     },
     "medieval_transition": {
       "_note": "CONTRACT v0.3 §4 (stage='medieval'): at the end of T55 the era score gained during the Classical era (T31~T55) is judged with these MVP deltas (⚠️ 확인 필요, calibration target).",
-      "golden_delta": 14,
-      "dark_delta": 6
+      "_v031": "CONTRACT v0.3.1 (H06): 6/14 -> 3/8 (classical-delta median was 2~3 in S05)",
+      "golden_delta": 8,
+      "dark_delta": 3
     }
   },
   "stages": {
@@ -370,7 +373,12 @@
       "ram_radius": 1,
       "_note_v03": "CONTRACT v0.3 §2.1 (stage='medieval'): MEDIEVAL_WALLS (wall level 2) ignore battering rams; only an adjacent friendly SIEGE_TOWER gives full melee damage. A siege tower also works against ancient walls.",
       "rams_work_on_wall_level": 1,
-      "siege_tower_works_on_wall_level": 2
+      "siege_tower_works_on_wall_level": 2,
+      "_note_v031": "CONTRACT v0.3.1 §2.1 (stage='medieval'): with a friendly SIEGE_TOWER adjacent to a walled city (wall_hp > 0), melee damage goes 85% to the city HP and 15% to the walls (the city can be captured at 0 HP even with walls standing). Bombard units (CATAPULT, TREBUCHET) deal x1.0 to walls and city HP.",
+      "siege_tower_city_share": 0.85,
+      "siege_tower_wall_share": 0.15,
+      "bombard": 1.0,
+      "bombard_vs_units_penalty": 17
     },
     "medieval_walls_hp": 300,
     "defense": {
@@ -505,8 +513,10 @@
       "melee_slot": 1,
       "ranged_slot": 6,
       "slot_items": {"1": "MAN_AT_ARMS", "6": "CROSSBOWMAN", "13": "MEDIEVAL_WALLS"},
-      "capital_walls_turn": 56,
-      "units_upgraded_per_turn": 2,
+      "_v031": "CONTRACT v0.3.1 (H06): capital Medieval Walls from T62 (was T56); free upgrades at most 1 unit every 2 turns (turn >= 56 and turn % 2 == 0; was 2 per turn)",
+      "capital_walls_turn": 62,
+      "units_upgraded_per_turn": 1,
+      "upgrade_every_n_turns": 2,
       "unit_upgrades": {"WARRIOR": "MAN_AT_ARMS", "SPEARMAN": "MAN_AT_ARMS", "SLINGER": "CROSSBOWMAN", "ARCHER": "CROSSBOWMAN"}
     }
   },

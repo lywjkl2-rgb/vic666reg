@@ -124,6 +124,7 @@ class World:
         self.BATH = rules.item_by_key.get("BATH", -1)
         self.it_chop_charges = [bool(it.get("chop_with_charges", False)) for it in items]
         self.it_strategic = [dict(it.get("strategic_cost", {})) for it in items]
+        self.it_bombard = [bool(it.get("bombard", False)) for it in items]  # CONTRACT v0.3.1 (medieval only)
         # CITY_PRODUCE slot -> replacement chain for the player, highest tier first:
         # [(item, unlocking tech, required building or None), ...]
         # (classical: Rome's LEGION/BATH; medieval adds MAN_AT_ARMS, CROSSBOWMAN, KNIGHT, SIEGE_TOWER, MEDIEVAL_WALLS)
@@ -746,6 +747,8 @@ class World:
         if mid >= 0 and (ca < 0 or self.units[mid]["owner"] != self.cities[ca]["owner"]):
             dfn = self.units[mid]
             sa = self.unit_strength(att, False, dfn["owner"], ranged=True)
+            if self.it_bombard[att["type"]]:  # GS: bombard units are weak against units
+                sa -= float(self.wall_dmg["bombard_vs_units_penalty"])
             sd = self.unit_strength(dfn, True, att["owner"])
             dfn["hp"] = int(round(dfn["hp"] - self._damage(sa, sd)))
             self._gain_xp(att, self._xp_amount(dfn["owner"], "xp_attack"))
@@ -754,7 +757,8 @@ class World:
         elif ca >= 0:
             city = self.cities[ca]
             sd = self.city_strength(city)
-            self._damage_city(city, self._damage(sa, sd), att["owner"], ranged=True)
+            self._damage_city(city, self._damage(sa, sd), att["owner"], ranged=True,
+                              bombard=self.it_bombard[att["type"]])
             self._gain_xp(att, self._xp_amount(city["owner"], "xp_attack"))
 
     def ranged_targets(self, u: dict[str, Any]) -> list[tuple[int, int, int]]:
@@ -924,17 +928,27 @@ class World:
             return True
         return lvl <= int(wd.get("siege_tower_works_on_wall_level", 2)) and self.tower_adjacent(owner, city)
 
-    def _damage_city(self, city: dict[str, Any], dmg: float, attacker: int, ranged: bool) -> None:
+    def _damage_city(self, city: dict[str, Any], dmg: float, attacker: int, ranged: bool,
+                     bombard: bool = False) -> None:
         """Apply ``dmg`` (base combat damage) to a city.
 
         stage='classical' (CONTRACT v0.2.1): while wall HP remains the walls absorb the hit -- melee x0.15
         (x1.0 with a friendly battering ram adjacent), ranged x0.5 -- and nothing spills into the city HP.
+        stage='medieval' (CONTRACT v0.3.1): a friendly SIEGE_TOWER adjacent to the city sends melee damage
+        85% to the city HP and 15% to the walls; bombard units (CATAPULT/TREBUCHET) deal x1.0 to the walls and,
+        once the walls are down, x1.0 to the city HP.
         Otherwise (and in the ancient stage, unchanged): melee full damage, ranged x0.5 to the city HP.
         """
+        wd = self.wall_dmg
         if self.classical and city.get("wall_hp", 0) > 0:
-            wd = self.wall_dmg
-            if ranged:
+            if bombard:
+                mult = float(wd["bombard"])
+            elif ranged:
                 mult = float(wd["ranged"])
+            elif self.medieval and self.tower_adjacent(attacker, city):
+                city["hp"] = int(round(city["hp"] - float(wd["siege_tower_city_share"]) * dmg))
+                city["wall_hp"] = max(0, int(round(city["wall_hp"] - float(wd["siege_tower_wall_share"]) * dmg)))
+                return
             elif self.siege_breach(attacker, city):
                 mult = float(wd["melee_with_ram"])
             else:
@@ -942,7 +956,8 @@ class World:
             city["wall_hp"] = max(0, int(round(city["wall_hp"] - mult * dmg)))
             return
         if ranged:
-            city["hp"] = max(0, int(round(city["hp"] - 0.5 * dmg)))
+            share = float(wd["bombard"]) if bombard else 0.5
+            city["hp"] = max(0, int(round(city["hp"] - share * dmg)))
         else:
             city["hp"] = int(round(city["hp"] - dmg))
 
@@ -2228,7 +2243,8 @@ class World:
             med_tier = self.medieval and not is_cs and self.turn >= int(am["unit_tier_turn"])
             if med_tier:  # slots 1/6 resolve to MAN_AT_ARMS / CROSSBOWMAN for AI majors (slot_item)
                 melee, ranged = int(am["melee_slot"]), int(am["ranged_slot"])
-                self._ai_medieval_upgrades(pid)
+                if self.turn % int(am.get("upgrade_every_n_turns", 1)) == 0:  # v0.3.1: 1 unit every 2 turns
+                    self._ai_medieval_upgrades(pid)
             for cid in cities:
                 city = self.cities[cid]
                 y = self.city_yields(city)
