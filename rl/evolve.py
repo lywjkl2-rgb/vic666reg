@@ -5,16 +5,17 @@ import json
 import random
 from pathlib import Path
 
-import torch
-
 from sim.env import Civ6EraEnv
 
 from .map_elites import Archive
 from .ppo import PPO, entropy_schedule, rollout_steps, selection_tie
+from .relay import HORIZONS, pool_digest
 from .vec_env import SubprocVecEnv
 
 
 def evolve(out, rounds=4, seed=73):
+    import torch
+
     torch.set_num_threads(2)
     torch.manual_seed(seed)
     rng = random.Random(seed)
@@ -22,12 +23,14 @@ def evolve(out, rounds=4, seed=73):
     settings = json.loads((out / "train.jsonl").read_text().splitlines()[-1])
     if settings["environment"] != "Civ6EraEnv":
         raise ValueError("Expected a simulator run")
-    agent = PPO()
+    if pool_digest(settings.get("relay_pool")) != settings.get("relay_sha256"):
+        raise ValueError("Relay pool has changed since training")
+    agent = PPO("cuda" if torch.cuda.is_available() else "cpu")
     stage = settings.get("stage", "ancient")
     config = {
         "reward_mode": "sparse",
         "stage": stage,
-        "max_turns": 55 if stage == "classical" else 30,
+        "max_turns": HORIZONS[stage],
     }
 
     def mutate(parent):
@@ -77,7 +80,12 @@ def evolve(out, rounds=4, seed=73):
         rollout["fitness"] = score
         return bd, score, selection_tie(settings["mode"], agent.eval_metrics)
 
-    with SubprocVecEnv(Civ6EraEnv, config, settings.get("workers", 4)) as env:
+    with SubprocVecEnv(
+        Civ6EraEnv,
+        config,
+        settings.get("workers", 4),
+        relay_pool=settings.get("relay_pool"),
+    ) as env:
         for i in range(rounds):
             path = out / f"mutation-{seed}-{i}.pt"
             if path.exists():

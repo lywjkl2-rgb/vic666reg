@@ -1,22 +1,23 @@
-"""VIC-Zero. Masked PPO for ancient and classical campaigns."""
+"""VIC-Zero. Masked PPO for era campaigns."""
 
 import argparse
 import json
+from functools import wraps
 from pathlib import Path
 
 import numpy as np
 import psutil
-import torch
-from torch.distributions import Categorical
 
 from .map_elites import Archive
 from .mock_env import MockEnv
-from .models import Policy
+from .relay import HORIZONS, TRAIN_SEED_MIN, pool_digest
 from .rewards import terminal
 from .vec_env import SubprocVecEnv, stack
 
 
 def tensors(obs, device):
+    import torch
+
     return {k: torch.as_tensor(v, device=device) for k, v in obs.items()}
 
 
@@ -33,6 +34,8 @@ def gae(
     bootstrap_on_truncation=False,
 ):
     """Time limits may bootstrap, but traces never cross an auto-reset."""
+    import torch
+
     if truncated is None:
         truncated = torch.zeros_like(terminated)
     if bootstrap_on_truncation and final_values is None and truncated.any():
@@ -58,7 +61,7 @@ def entropy_schedule(progress):
 def rollout_steps(stage, steps=None):
     if steps is not None:
         return steps
-    return 512 if stage == "classical" else 256
+    return 512 if stage in ("classical", "medieval") else 256
 
 
 def diagnostics(metrics, progress):
@@ -73,6 +76,7 @@ def diagnostics(metrics, progress):
         **{
             key: float(np.mean([m[key] for m in metrics]))
             for key in (
+                "captured_ai_capitals",
                 "captured_enemy_cities",
                 "legions_trained",
                 "wars_declared_by_player",
@@ -87,9 +91,28 @@ def selection_tie(mode, metrics):
     return metrics["aux_score"] if mode == "stage3_conquest_anneal" else 0.0
 
 
+# Windows spawn replays this module in each worker. Load torch only when
+# learner code actually runs, including when applying no_grad.
+def inference(fn):
+    @wraps(fn)
+    def run(*args, **kwargs):
+        import torch
+
+        with torch.no_grad():
+            return fn(*args, **kwargs)
+
+    return run
+
+
 class PPO:
     def __init__(self, device="cpu", amp=False):
+        import torch
+
+        from .models import Policy
+
         self.device = torch.device(device)
+        if self.device.type == "cuda" and self.device.index is None:
+            self.device = torch.device("cuda", torch.cuda.current_device())
         self.amp = amp
         if amp and self.device.type != "cuda":
             raise ValueError("--amp requires CUDA (BF16 or FP16)")
@@ -113,12 +136,16 @@ class PPO:
 
     def forward(self, x):
         # Policy casts logits and values back to FP32 before masking and losses.
+        import torch
+
         if not self.amp:
             return self.model(x)
         with torch.autocast("cuda", dtype=self.amp_dtype):
             return self.model(x)
 
     def save(self, path):
+        import torch
+
         torch.save(
             {
                 "model": self.model.state_dict(),
@@ -130,6 +157,8 @@ class PPO:
         )
 
     def restore(self, path, *, weights_only=False):
+        import torch
+
         data = torch.load(path, map_location=self.device, weights_only=True)
         self.model.load_state_dict(data["model"])
         if weights_only:
@@ -139,7 +168,7 @@ class PPO:
             self.scaler.load_state_dict(data["scaler"])
         self.iteration = data["iteration"]
 
-    @torch.no_grad()
+    @inference
     def collect(
         self,
         env,
@@ -151,6 +180,9 @@ class PPO:
         gamma=0.99,
         gae_lambda=0.95,
     ):
+        import torch
+        from torch.distributions import Categorical
+
         steps = rollout_steps(getattr(env, "stage", "ancient"), steps)
         buffer = {k: np.empty((steps, *v.shape), v.dtype) for k, v in obs.items()}
         rows = []
@@ -192,7 +224,8 @@ class PPO:
             )
         self.rollout_metrics = (
             diagnostics(finished, progress)
-            if finished and getattr(env, "stage", "ancient") == "classical"
+            if finished
+            and getattr(env, "stage", "ancient") in ("classical", "medieval")
             else None
         )
         last = self.forward(tensors(obs, self.device))[1][:, 0].cpu()
@@ -218,6 +251,9 @@ class PPO:
         )
 
     def update(self, batch, targets, entropy=0.01, epochs=3, target_kl=None):
+        import torch
+        from torch.distributions import Categorical
+
         self.kl_stopped = False
         for _ in range(epochs):
             for idx in torch.randperm(len(targets[0])).split(64):
@@ -253,11 +289,13 @@ class PPO:
         self.iteration += 1
         return loss.item()
 
-    @torch.no_grad()
+    @inference
     def episodes(
         self, factory, config, seeds, random=False, *, greedy=True, temperature=1.0
     ):
         """Batch only unfinished games, retaining seed order and terminal metrics."""
+        import torch
+
         if not np.isfinite(temperature) or temperature <= 0:
             raise ValueError("temperature must be positive")
         generator = torch.Generator().manual_seed(7)
@@ -324,7 +362,7 @@ class PPO:
                 )
             )
         metrics = [i["episode_metrics"] for i in infos]
-        classical = config.get("stage") == "classical"
+        classical = config.get("stage") in ("classical", "medieval")
         self.eval_metrics = {
             "mean_cities": float(np.mean([m["cities_count"] for m in metrics])),
             "zero_city_rate": float(np.mean([m["cities_count"] == 0 for m in metrics])),
@@ -346,6 +384,8 @@ class PPO:
         )
 
     def profile(self, batch, targets):
+        import torch
+
         p = psutil.Process()
         rss = sum(child.memory_info().rss for child in [p, *p.children(recursive=True)])
         params = sum(x.numel() for x in self.model.parameters())
@@ -382,6 +422,7 @@ def train(
     gamma=0.999,
     gae_lambda=0.995,
     init_weights=None,
+    relay_pool=None,
     target_kl=None,
     max_score_drop=None,
     bootstrap_on_truncation=None,
@@ -392,6 +433,11 @@ def train(
     resume=False,
     amp=False,
 ):
+    import torch
+
+    if relay_pool and factory is MockEnv:
+        raise ValueError("Relay pools require the simulator")
+    pool_hash = pool_digest(relay_pool)
     steps = rollout_steps(stage, steps)
     if min(steps, eval_seeds, workers, updates) < 1 or eval_seeds > 100000:
         raise ValueError("invalid rollout or evaluation size")
@@ -399,7 +445,7 @@ def train(
         raise ValueError("gamma and gae_lambda must be in [0,1]")
     if target_kl is not None and (target_kl <= 0 or not np.isfinite(target_kl)):
         raise ValueError("target_kl must be positive")
-    classical = stage == "classical"
+    classical = stage in ("classical", "medieval")
     mode = mode or ("sparse" if classical else "stage1_neutral_end")
     if mode not in (
         ("sparse", "stage3_conquest_anneal")
@@ -427,6 +473,7 @@ def train(
         if (
             previous.get("environment") != factory.__name__
             or previous.get("stage", "ancient") != stage
+            or previous.get("relay_sha256") != pool_hash
             or (classical and previous.get("mode") != mode)
             or previous.get("eval_policy", "greedy") != eval_policy
             or previous.get("temperature", 1.0) != temperature
@@ -446,10 +493,10 @@ def train(
     config = {
         "reward_mode": "sparse",
         "stage": stage,
-        "max_turns": 55 if classical else 30,
+        "max_turns": HORIZONS[stage],
     }
-    with SubprocVecEnv(factory, config, workers) as env:
-        obs = env.reset(1000000 + agent.iteration * (steps + 1) * workers)
+    with SubprocVecEnv(factory, config, workers, relay_pool=relay_pool) as env:
+        obs = env.reset(TRAIN_SEED_MIN + agent.iteration * (steps + 1) * workers)
         for _ in range(updates):
             progress = min(1.0, agent.iteration / 100)
             obs, batch, targets, scores = agent.collect(
@@ -508,6 +555,9 @@ def train(
                 max_score_drop=max_score_drop,
                 amp=amp,
                 stage=stage,
+                relay_pool=str(relay_pool) if relay_pool else None,
+                relay_sha256=pool_hash,
+                worker_torch=env.worker_torch,
                 eval_policy=eval_policy,
                 temperature=temperature,
                 entropy_coef=entropy,
@@ -546,10 +596,11 @@ if __name__ == "__main__":
         "--mode",
         choices=["sparse", "stage1_neutral_end", "anneal", "stage3_conquest_anneal"],
     )
-    parser.add_argument("--stage", choices=["ancient", "classical"], default="ancient")
+    parser.add_argument("--stage", choices=HORIZONS, default="ancient")
     parser.add_argument(
         "--bootstrap-on-truncation", action=argparse.BooleanOptionalAction
     )
+    parser.add_argument("--relay-pool", type=Path)
     parser.add_argument("--init-weights", type=Path)
     parser.add_argument("--gamma", type=float, default=0.999)
     parser.add_argument("--gae-lambda", type=float, default=0.995)
@@ -565,7 +616,9 @@ if __name__ == "__main__":
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
     parser.add_argument(
-        "--steps", type=int, help="Rollout per worker (ancient 256, classical 512)"
+        "--steps",
+        type=int,
+        help="Rollout per worker (ancient 256, classical/medieval 512)",
     )
     parser.add_argument("--eval-seeds", type=int, default=8)
     parser.add_argument("--out", default="runs/a03")
