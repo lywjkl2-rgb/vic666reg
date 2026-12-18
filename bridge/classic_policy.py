@@ -31,6 +31,11 @@ ACT_TECH_START = 52       # 52..67
 ACT_CIVIC_START = 68      # 68..77
 ACT_POLICY_START = 78     # 78..85
 ACT_PANTHEON_START = 86   # 86..91
+# CONTRACT v0.2 Action Indices (Stage 3 Classical Era)
+ACT_BUILD_FARM_HILLS = 92
+ACT_DECLARE_WAR = 93
+ACT_CITY_STRIKE = 94
+ACT_UNIT_UPGRADE = 95
 
 # Six axial-adjacent offsets corresponding to local_map (17x17) center=(8, 8)
 HEX_DIR_OFFSETS: tuple[tuple[int, int], ...] = (
@@ -47,15 +52,13 @@ HEX_DIR_OFFSETS: tuple[tuple[int, int], ...] = (
 class ClassicConfig:
     """Conventional Deity/Online/Rome opening preference order (slot offsets)."""
 
-    # Preferred Ancient production offsets within 30..45:
-    # 0:Scout, 1:Warrior, 2:Slinger, 3:Settler, 4:Builder, 5:Trader, ...
-    early_unit_opening: tuple[int, ...] = (0, 2, 3, 4, 1, 3, 2, 4, 9, 7)
-    # Preferred Ancient tech offsets within 52..67:
-    # Animal Husbandry(1), Mining(2), Pottery(0), Archery(6), Bronze Working(9), Writing(7)
-    tech_priority: tuple[int, ...] = (1, 2, 0, 6, 9, 7, 5, 8, 10, 3, 4)
-    # Preferred Ancient civic offsets within 68..77:
-    # Code of Laws(0), Craftsmanship(1), Foreign Trade(2), Early Empire(5), State Workforce(4)
-    civic_priority: tuple[int, ...] = (0, 1, 2, 5, 4, 3, 6)
+    # Preferred Ancient/Classical production offsets within 30..45:
+    # 0:Scout, 1:Warrior/Legion, 2:Slinger, 3:Settler, 4:Builder, 5:Trader, 6:Archer, ...
+    early_unit_opening: tuple[int, ...] = (0, 2, 3, 4, 1, 6, 3, 2, 4, 15, 11)
+    # Preferred tech offsets within 52..67 (Ancient + Classical Rome Legion/Bath):
+    tech_priority: tuple[int, ...] = (1, 2, 0, 6, 9, 12, 7, 8, 14, 11, 13, 5, 10, 15, 3, 4)
+    # Preferred civic offsets within 68..77 (Code of Laws -> Craftsmanship -> Early Empire -> Political Philosophy):
+    civic_priority: tuple[int, ...] = (0, 1, 2, 5, 4, 8, 3, 6, 7, 9)
     # Preferred Policy slots within 78..85:
     # Discipline(0), Urban Planning(3), God King(2), Agoge(4), Ilkum(5), Colonization(7)
     policy_priority: tuple[int, ...] = (0, 3, 2, 4, 5, 7, 1, 6)
@@ -64,6 +67,7 @@ class ClassicConfig:
     pantheon_priority: tuple[int, ...] = (0, 2, 1, 3, 4, 5)
     heal_hp_threshold: float = 0.45
     barb_response_radius: float = 6.0  # G10 early-game barb threat radius
+    war_defense_radius: float = 8.0    # H03 Deity AI war defense radius
 
 
 class VICClassicPolicy:
@@ -130,9 +134,29 @@ class VICClassicPolicy:
     def _choose_city_action(
         self, obs: Mapping[str, np.ndarray], mask: np.ndarray
     ) -> int | None:
+        # CONTRACT v0.2: fire walled city ranged strike immediately if legal
+        if mask[ACT_CITY_STRIKE]:
+            return ACT_CITY_STRIKE
+
         # When mask[ACT_PASS] is True, the city already has active production and is
-        # being revisited for an optional gold purchase. Do NOT overwrite production!
+        # being revisited for an optional gold purchase. Do NOT overwrite production
+        # unless defending a damaged/unwalled capital under active AI war!
         has_active_prod = bool(mask[ACT_PASS])
+        ai_war_threat = self._has_ai_war_threat(obs)
+
+        if ai_war_threat:
+            # Emergency gold purchase of melee/ranged defender during AI rush
+            for emergency_buy in (1, 2):
+                buy_idx = ACT_CITY_BUY_START + emergency_buy
+                if mask[buy_idx]:
+                    return buy_idx
+            # If production queue is empty, prioritize Walls -> Archer -> Spearman -> Warrior/Legion -> Slinger
+            if not has_active_prod:
+                for def_prod in (13, 6, 7, 1, 2):
+                    prod_idx = ACT_CITY_PROD_START + def_prod
+                    if mask[prod_idx]:
+                        self._prod_picks += 1
+                        return prod_idx
 
         # Check if barbarian threat is close (G10 response): prioritize Slinger(2)/Warrior(1)
         if self._has_nearby_barb_threat(obs):
@@ -182,14 +206,18 @@ class VICClassicPolicy:
         if mask[ACT_SETTLE]:
             return ACT_SETTLE
 
-        # 2. Take promotion immediately (+50 HP heal)
+        # 2. Take promotion immediately (+50 HP heal) or upgrade unit (v0.2)
         if mask[ACT_PROMOTE]:
             return ACT_PROMOTE
+        if mask[ACT_UNIT_UPGRADE]:
+            return ACT_UNIT_UPGRADE
 
         active_unit = self._get_active_unit(obs)
         unit_hp = float(active_unit[11]) if active_unit is not None else 1.0
+        is_settler = bool(active_unit is not None and active_unit[2] > 0.5)
         is_builder = bool(active_unit is not None and active_unit[3] > 0.5)
         is_scout = bool(active_unit is not None and active_unit[4] > 0.5)
+        is_combat = not (is_settler or is_builder or is_scout)
 
         # 3. Builder: conventional preference for permanent improvements before chopping
         if is_builder:
@@ -207,8 +235,15 @@ class VICClassicPolicy:
         if unit_hp < self.config.heal_hp_threshold and mask[ACT_FORTIFY]:
             return ACT_FORTIFY
 
-        # 6. Score legal adjacent hex moves using public local_map cues
-        best_dir = self._score_move_direction(obs, mask, is_scout=is_scout)
+        # 6. Under Deity AI war threat, hold garrison inside own capital!
+        ai_war_threat = self._has_ai_war_threat(obs)
+        if ai_war_threat and is_combat and self._is_on_own_capital(obs) and mask[ACT_FORTIFY]:
+            return ACT_FORTIFY
+
+        # 7. Score legal adjacent hex moves using public local_map + war defense cues
+        best_dir = self._score_move_direction(
+            obs, mask, is_scout=is_scout, defend_capital=ai_war_threat and is_combat
+        )
         if best_dir is not None:
             return best_dir
 
@@ -226,6 +261,36 @@ class VICClassicPolicy:
             if u_mask[idx] and units[idx, 0] > 0.5:
                 return units[idx]
         return None
+
+    @staticmethod
+    def _own_capital_rel_offset(obs: Mapping[str, np.ndarray]) -> tuple[float, float] | None:
+        """Return (rel_dr, rel_dq) in hexes from current focus to player's own capital."""
+        cities = np.asarray(obs["cities"], dtype=np.float32)
+        c_mask = np.asarray(obs["cities_mask"], dtype=bool)
+        for idx in range(cities.shape[0]):
+            if c_mask[idx] and cities[idx, 1] > 0.5 and cities[idx, 3] > 0.5:
+                # cities[idx, 4] = rel_dq/16, cities[idx, 5] = rel_dr/16
+                return float(cities[idx, 5]) * 16.0, float(cities[idx, 4]) * 16.0
+        return None
+
+    def _is_on_own_capital(self, obs: Mapping[str, np.ndarray]) -> bool:
+        rel = self._own_capital_rel_offset(obs)
+        return rel is not None and abs(rel[0]) < 0.5 and abs(rel[1]) < 0.5
+
+    def _has_ai_war_threat(self, obs: Mapping[str, np.ndarray]) -> bool:
+        """Detect active major-civ war or visible hostile AI units within defense radius."""
+        g = np.asarray(obs["global"], dtype=np.float32)
+        if float(g[24]) > 0.0:
+            return True
+        units = np.asarray(obs["units"], dtype=np.float32)
+        u_mask = np.asarray(obs["units_mask"], dtype=bool)
+        for idx in range(units.shape[0]):
+            # Hostile AI units have owner_code == -0.5 (barbarians are -1.0, own +1.0)
+            if u_mask[idx] and -0.75 <= float(units[idx, 1]) < -0.25:
+                dist = (abs(float(units[idx, 9])) + abs(float(units[idx, 10]))) * 16.0
+                if dist <= self.config.war_defense_radius:
+                    return True
+        return False
 
     def _has_nearby_barb_threat(self, obs: Mapping[str, np.ndarray]) -> bool:
         local_map = np.asarray(obs["local_map"], dtype=np.float32)
@@ -251,8 +316,10 @@ class VICClassicPolicy:
         mask: np.ndarray,
         *,
         is_scout: bool,
+        defend_capital: bool = False,
     ) -> int | None:
         local_map = np.asarray(obs["local_map"], dtype=np.float32)
+        cap_rel = self._own_capital_rel_offset(obs) if defend_capital else None
         best_action: int | None = None
         best_score = -1e9
         center_r, center_c = 8, 8
@@ -263,6 +330,11 @@ class VICClassicPolicy:
                 continue
             nr, nc = center_r + dr, center_c + dc
             score = 0.0
+            if cap_rel is not None:
+                # Pull combat units back toward capital during Deity AI war rush
+                cur_dist = abs(cap_rel[0]) + abs(cap_rel[1])
+                new_dist = abs(cap_rel[0] - dr) + abs(cap_rel[1] - dc)
+                score += (cur_dist - new_dist) * 4.0
             # Tribal village (ch 12): classic human always grabs huts
             if local_map[nr, nc, 12] > 0.5:
                 score += 5.0
@@ -273,7 +345,7 @@ class VICClassicPolicy:
             for step in (1, 2, 3):
                 fr, fc = center_r + dr * step, center_c + dc * step
                 if 0 <= fr < 17 and 0 <= fc < 17 and local_map[fr, fc, 0] < 0.5:
-                    score += 1.5 if is_scout else 0.5
+                    score += 1.5 if is_scout else (0.1 if defend_capital else 0.5)
             # Slight preference for hills (ch 3) for vision/defense
             if local_map[nr, nc, 3] > 0.5:
                 score += 0.3
