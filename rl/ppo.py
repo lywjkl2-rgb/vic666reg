@@ -14,6 +14,8 @@ from .relay import HORIZONS, TRAIN_SEED_MIN, pool_digest
 from .rewards import terminal
 from .vec_env import SubprocVecEnv, stack
 
+MINIBATCH_SIZE = 64
+
 
 def tensors(obs, device):
     import torch
@@ -255,8 +257,12 @@ class PPO:
         from torch.distributions import Categorical
 
         self.kl_stopped = False
+        self.kl_batches_completed = 0
+        self.kl_batches_total = epochs * (
+            (len(targets[0]) + MINIBATCH_SIZE - 1) // MINIBATCH_SIZE
+        )
         for _ in range(epochs):
-            for idx in torch.randperm(len(targets[0])).split(64):
+            for idx in torch.randperm(len(targets[0])).split(MINIBATCH_SIZE):
                 x = {k: v[idx].to(self.device) for k, v in batch.items()}
                 action, old, base, adv, ret = [v[idx].to(self.device) for v in targets]
                 logits, v = self.forward(x)
@@ -284,6 +290,8 @@ class PPO:
                 )
                 self.scaler.step(self.opt)
                 self.scaler.update()
+                # Count processed batches, excluding the one rejected by KL.
+                self.kl_batches_completed += 1
             if self.kl_stopped:
                 break
         self.iteration += 1
@@ -423,8 +431,10 @@ def train(
     gae_lambda=0.995,
     init_weights=None,
     relay_pool=None,
-    target_kl=None,
+    target_kl=0.02,
+    lr=None,
     max_score_drop=None,
+    rollback_patience=3,
     bootstrap_on_truncation=None,
     eval_policy="stochastic",
     temperature=1.0,
@@ -453,6 +463,10 @@ def train(
         else ("sparse", "stage1_neutral_end", "anneal")
     ):
         raise ValueError("Reward mode incompatible with stage")
+    if lr is not None and (not np.isfinite(lr) or lr <= 0):
+        raise ValueError("lr must be finite and positive")
+    if rollback_patience < 1:
+        raise ValueError("rollback_patience must be positive")
     if max_score_drop is not None and not 0 <= max_score_drop <= 2:
         raise ValueError("max_score_drop must be between 0 and 2")
     if resume and init_weights:
@@ -468,8 +482,19 @@ def train(
     archive = Archive()
     best_tie = 0.0
     best_score = -float("inf")
+    drop_streak = kl_stops = 0
     if resume:
-        previous = json.loads((out / "train.jsonl").read_text().splitlines()[-1])
+        previous = {}
+        with (out / "train.jsonl").open() as log:
+            for line in log:
+                previous = json.loads(line)
+                kl_stops += int(previous.get("kl_stopped", False))
+        if (
+            previous.get("max_score_drop") == max_score_drop
+            and previous.get("rollback_patience") == rollback_patience
+            and not previous["rolled_back"]
+        ):
+            drop_streak = previous.get("drop_streak", 0)
         if (
             previous.get("environment") != factory.__name__
             or previous.get("stage", "ancient") != stage
@@ -490,6 +515,10 @@ def train(
         raise FileExistsError("Use --resume or another --out")
     if init_weights:
         agent.restore(init_weights, weights_only=True)
+    # Rollback restores Adam state, but must preserve the active run's LR.
+    if lr is None:
+        lr = agent.opt.param_groups[0]["lr"]
+    agent.opt.param_groups[0]["lr"] = lr
     config = {
         "reward_mode": "sparse",
         "stage": stage,
@@ -535,15 +564,25 @@ def train(
                 best_tie = tie
                 best_score = score
                 agent.save(out / "best_ppo.pt")
-            rollback = (
+            below_threshold = (
                 max_score_drop is not None and best_score - score > max_score_drop
             )
+            drop_streak = drop_streak + 1 if below_threshold else 0
+            rollback = drop_streak >= rollback_patience
             if rollback:
                 iteration = agent.iteration
                 agent.restore(out / "best_ppo.pt")
                 agent.iteration = iteration
+                agent.opt.param_groups[0]["lr"] = lr
             agent.save(out / "latest.pt")
+            kl_stops += int(agent.kl_stopped)
             row = dict(
+                rollback_patience=rollback_patience,
+                drop_streak=drop_streak,
+                kl_stop_rate=kl_stops / agent.iteration,
+                kl_batches_completed=agent.kl_batches_completed,
+                kl_batches_total=agent.kl_batches_total,
+                kl_batch_fraction=agent.kl_batches_completed / agent.kl_batches_total,
                 iteration=agent.iteration,
                 rolled_back=rollback,
                 retained_fitness=best_score if rollback else score,
@@ -563,6 +602,7 @@ def train(
                 entropy_coef=entropy,
                 gamma=gamma,
                 gae_lambda=gae_lambda,
+                lr=agent.opt.param_groups[0]["lr"],
                 target_kl=target_kl,
                 kl_stopped=agent.kl_stopped,
                 approx_kl=agent.approx_kl,
@@ -581,6 +621,8 @@ def train(
                 **archive.stats(),
                 **agent.profile(batch, targets),
             )
+            if rollback:
+                drop_streak = 0
             line = json.dumps(row, allow_nan=False)
             print(line, flush=True)
             with (out / "train.jsonl").open("a") as log:
@@ -607,9 +649,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--max-score-drop",
         type=float,
-        help="Restore best PPO state when validation fitness drops by more than this margin",
+        help="Count validations this far below the best score toward rollback",
     )
-    parser.add_argument("--target-kl", type=float)
+    parser.add_argument("--target-kl", type=float, default=0.02)
+    parser.add_argument(
+        "--lr", type=float, help="Adam learning rate (default 3e-4 or resumed value)"
+    )
+    parser.add_argument(
+        "--rollback-patience",
+        type=int,
+        default=3,
+        help="Consecutive validation drops beyond --max-score-drop before restoring best (default 3)",
+    )
     parser.add_argument(
         "--eval-policy", choices=["greedy", "stochastic"], default="stochastic"
     )
