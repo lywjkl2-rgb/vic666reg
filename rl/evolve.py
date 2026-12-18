@@ -55,7 +55,9 @@ def perturb(model, std, layers="bias"):
                     param.add_(torch.randn_like(param), alpha=std / math.sqrt(fan_in))
 
 
-def evolve(out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias"):
+def evolve(
+    out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias", eval_seeds=None
+):
     import torch
 
     scales = mutation_scales(mutation_std)
@@ -66,6 +68,10 @@ def evolve(out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias"):
     rng = random.Random(seed)
     archive = Archive.load(out / "archive.json")
     settings = json.loads((out / "train.jsonl").read_text().splitlines()[-1])
+    if eval_seeds is None:
+        eval_seeds = settings["eval_seeds"]
+    if not 1 <= eval_seeds <= 100000:
+        raise ValueError("Expected 1 to 100000 validation seeds")
     if settings["environment"] != "Civ6EraEnv":
         raise ValueError("Expected a simulator run")
     if pool_digest(settings.get("relay_pool")) != settings.get("relay_sha256"):
@@ -120,7 +126,7 @@ def evolve(out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias"):
         score, bd = agent.evaluate(
             Civ6EraEnv,
             config,
-            settings["eval_seeds"],
+            eval_seeds,
             progress=settings["progress"],
             greedy=settings.get("eval_policy", "greedy") == "greedy",
             temperature=settings.get("temperature", 1.0),
@@ -128,11 +134,21 @@ def evolve(out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias"):
         rollout["fitness"] = score
         return bd, score, selection_tie(settings["mode"], agent.eval_metrics)
 
+    # Refresh incumbents on the same panel as children, including older archives.
+    refreshed = Archive(archive.axes, archive.bins)
+    for elite in archive.cells.values():
+        checkpoint = elite["checkpoint"]
+        bd, score, tie = evaluate(checkpoint)
+        refreshed.insert(bd, score, checkpoint, tie, elite["order"])
+    archive = refreshed
+    initial_cells = len(archive.cells)
+
     with SubprocVecEnv(
         Civ6EraEnv,
         config,
         settings.get("workers", 4),
         relay_pool=settings.get("relay_pool"),
+        relay_ratio=settings.get("relay_ratio", 1.0),
     ) as env:
         for i in range(rounds):
             path = out / f"mutation-{seed}-{i}.pt"
@@ -143,6 +159,8 @@ def evolve(out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias"):
             archive.save(out / "archive.json")
             line = json.dumps(
                 {
+                    "eval_seeds": eval_seeds,
+                    "initial_cells": initial_cells,
                     "child": str(path),
                     "round": i + 1,
                     "seed": seed,
@@ -164,6 +182,7 @@ def evolve(out, rounds=4, seed=73, mutation_std=0.15, mutation_layers="bias"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
+    parser.add_argument("--eval-seeds", type=int)
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument(
         "--mutation-std",

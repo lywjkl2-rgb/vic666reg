@@ -12,7 +12,10 @@ from .relay import load_pool
 class RelayEnv:
     """Reset only the training environment. The simulator restores its own RNG."""
 
-    def __init__(self, env, pool):
+    def __init__(self, env, pool, ratio=1.0):
+        if not 0 <= ratio <= 1:
+            raise ValueError("relay_ratio must be in [0,1]")
+        self.ratio = ratio
         self.env = env
         self.pool = pool
         self.rng = np.random.default_rng()
@@ -20,6 +23,8 @@ class RelayEnv:
     def reset(self, *, seed=None):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
+        if self.ratio < 1 and self.rng.random() >= self.ratio:
+            return self.env.reset(seed=seed)
         return self.env.load_snapshot(self.pool.sample(self.rng))
 
     def step(self, action):
@@ -34,12 +39,12 @@ def advance(env, action, next_seed=None):
     return obs, r, term, trunc, info
 
 
-def worker(pipe, factory, config, relay_pool):
+def worker(pipe, factory, config, relay_pool, relay_ratio):
     with pipe:
         try:
             env = factory(config)
             if relay_pool:
-                env = RelayEnv(env, load_pool(relay_pool, config["stage"]))
+                env = RelayEnv(env, load_pool(relay_pool, config["stage"]), relay_ratio)
             pipe.send("torch" in sys.modules)
             while True:
                 cmd, arg = pipe.recv()
@@ -59,25 +64,28 @@ def stack(rows):
 
 
 class SyncVecEnv:
-    def __init__(self, factory, config=None, n=4, *, relay_pool=None):
+    def __init__(self, factory, config=None, n=4, *, relay_pool=None, relay_ratio=1.0):
         self.envs = [factory(config) for _ in range(n)]
         if relay_pool:
             pool = load_pool(relay_pool, config["stage"])
-            self.envs = [RelayEnv(env, pool) for env in self.envs]
+            self.envs = [RelayEnv(env, pool, relay_ratio) for env in self.envs]
         self.n = n
         self.stage = (config or {}).get("stage", "ancient")
 
     def dispatch(self, cmd, args):
         return [
-            e.reset(seed=a)[0] if cmd == "reset" else advance(e, a)
+            e.reset(seed=a)[0] if cmd == "reset" else advance(e, *a)
             for e, a in zip(self.envs, args, strict=True)
         ]
 
     def reset(self, seed=0):
-        return stack(self.dispatch("reset", range(seed, seed + self.n)))
+        self.next_seed = seed + self.n
+        return stack(self.dispatch("reset", range(seed, self.next_seed)))
 
     def step(self, actions):
-        obs, r, term, trunc, info = zip(*self.dispatch("step", actions))
+        args = zip(actions, range(self.next_seed, self.next_seed + self.n), strict=True)
+        self.next_seed += self.n
+        obs, r, term, trunc, info = zip(*self.dispatch("step", args))
         return stack(obs), np.asarray(r), np.asarray(term), np.asarray(trunc), info
 
     def __enter__(self):
@@ -88,7 +96,7 @@ class SyncVecEnv:
 
 
 class SubprocVecEnv(SyncVecEnv):
-    def __init__(self, factory, config=None, n=4, *, relay_pool=None):
+    def __init__(self, factory, config=None, n=4, *, relay_pool=None, relay_ratio=1.0):
         ctx = mp.get_context("spawn")
         self.n = n
         self.stage = (config or {}).get("stage", "ancient")
@@ -99,7 +107,7 @@ class SubprocVecEnv(SyncVecEnv):
                 parent, child = ctx.Pipe()
                 proc = ctx.Process(
                     target=worker,
-                    args=(child, factory, config, relay_pool),
+                    args=(child, factory, config, relay_pool, relay_ratio),
                     daemon=True,
                 )
                 proc.start()
@@ -114,14 +122,6 @@ class SubprocVecEnv(SyncVecEnv):
             self.cleanup = stack.pop_all()
 
     def dispatch(self, cmd, args):
-        # Reserve a deterministic seed per worker/step, even across early defeats.
-        if cmd == "reset":
-            self.next_seed = args.stop
-        else:
-            args = zip(
-                args, range(self.next_seed, self.next_seed + self.n), strict=True
-            )
-            self.next_seed += self.n
         for pipe, arg in zip(self.pipes, args, strict=True):
             pipe.send((cmd, arg))
         rows = [p.recv() for p in self.pipes]
@@ -132,3 +132,83 @@ class SubprocVecEnv(SyncVecEnv):
 
     def __exit__(self, *args):
         self.cleanup.close()
+
+
+def _games(envs, factory, config, reset, items):
+    """One persistent simulator per active seed, without auto-reset."""
+    rows = {}
+    for i, arg in items:
+        if reset:
+            envs[i] = factory(config)
+            rows[i] = (envs[i].reset(seed=arg)[0], None)
+        else:
+            obs, _, term, trunc, info = envs[i].step(arg)
+            if term or trunc:
+                rows[i] = (None, info)
+                del envs[i]
+            else:
+                rows[i] = (obs, None)
+    return rows
+
+
+def _evaluation_worker(pipe, factory, config):
+    envs = {}
+    with pipe:
+        while True:
+            try:
+                reset, items = pipe.recv()
+            except EOFError:
+                return
+            try:
+                pipe.send(_games(envs, factory, config, reset, items))
+            except Exception as exc:  # noqa: BLE001 - propagate simulator failures
+                pipe.send(exc)
+                return
+
+
+class EvaluationPool(ExitStack):
+    """Keep Torch in the parent and partition simulator states by seed index."""
+
+    def __init__(self, factory, config, jobs):
+        super().__init__()
+        if jobs < 1:
+            raise ValueError("eval_jobs must be positive")
+        self.factory, self.config = factory, config
+        self.envs = {}
+        self.pipes = []
+        if jobs == 1:
+            return
+        ctx = mp.get_context("spawn")
+        try:
+            for _ in range(jobs):
+                parent, child = ctx.Pipe()
+                proc = ctx.Process(
+                    target=_evaluation_worker,
+                    args=(child, factory, config),
+                    daemon=True,
+                )
+                proc.start()
+                child.close()
+                self.callback(proc.join)
+                self.callback(parent.close)
+                self.pipes.append(parent)
+        except BaseException:
+            self.close()
+            raise
+
+    def exchange(self, items, *, reset=False):
+        if not self.pipes:
+            return _games(self.envs, self.factory, self.config, reset, items)
+        groups = {}
+        for i, arg in items:
+            pipe = self.pipes[i % len(self.pipes)]
+            groups.setdefault(pipe, []).append((i, arg))
+        for pipe, group in groups.items():
+            pipe.send((reset, group))
+        rows = {}
+        for pipe in groups:
+            result = pipe.recv()
+            if isinstance(result, Exception):
+                raise result
+            rows.update(result)
+        return dict(sorted(rows.items()))
