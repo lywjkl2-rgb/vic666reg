@@ -45,11 +45,23 @@ def validate(pool, stage, difficulty=None):
     if stage not in ("classical", "medieval") or not pool:
         raise ValueError("Expected a nonempty classical or medieval relay pool")
     turns = set()
+    modes = set()
+    levels = set()
     for snap in pool:
-        if snap["seed"] < TRAIN_SEED_MIN:
+        mode = snap.get("relay_mode", "era")
+        modes.add(mode)
+        if mode not in ("era", "siege_contact") or len(modes) > 1:
+            raise ValueError("Expected a single relay_mode: era or siege_contact")
+        if not isinstance(snap["seed"], int) or snap["seed"] < TRAIN_SEED_MIN:
             raise ValueError("Relay snapshots require training seeds >= 1000000")
         cfg = snap["config"]
-        if difficulty and cfg.get("difficulty", "deity").lower() != difficulty.lower():
+        level = cfg.get("difficulty", "deity").lower()
+        levels.add(level)
+        if (
+            len(levels) > 1
+            or level not in DIFFICULTIES
+            or (difficulty and level != difficulty.lower())
+        ):
             raise ValueError("Relay snapshot difficulty mismatch")
         if (
             cfg["stage"] != stage
@@ -58,15 +70,17 @@ def validate(pool, stage, difficulty=None):
         ):
             raise ValueError("Incompatible relay snapshot configuration")
         turn = snap["turn"]
+        if (
+            type(turn) is not int
+            or not 1 <= turn < HORIZONS[stage]
+            or snap["decision"]["done"]
+        ):
+            raise ValueError("Expected a live in-horizon snapshot")
+        if mode == "siege_contact":
+            continue
         turns.add(turn)
         era = {31: 1, 56: 2}.get(turn)
-        if (
-            era is None
-            or turn > HORIZONS[stage]
-            or snap["p"]["era"] != era
-            or snap["decision"]["done"]
-            or len(turns) > 1
-        ):
+        if era is None or snap["p"]["era"] != era or len(turns) > 1:
             raise ValueError(
                 "Expected live snapshots at a single era boundary (T31 or T56)"
             )
@@ -111,16 +125,25 @@ def generate(
     policies=None,
     checkpoint=None,
     difficulty="deity",
+    target="era",
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
+    from sim import snapshot_pool
     from sim.env import Civ6EraEnv
     from sim.random_agent import VICRandomPolicy
 
+    if target not in ("era", "siege_contact"):
+        raise ValueError("Unknown relay target")
+    contact = getattr(snapshot_pool, "play_to_siege_contact", None)
+    if target == "siege_contact" and contact is None:
+        raise RuntimeError(
+            "siege_contact generation requires S13 sim.snapshot_pool.play_to_siege_contact"
+        )
     if seed_start is None:
         seed_start = 1_200_000 if target_era == 2 else 1_100_000
     if seed_start < TRAIN_SEED_MIN or size < 1:
         raise ValueError("Use positive size and training seeds >= 1000000")
-    if target_era == 2 and stage != "medieval":
+    if target == "era" and target_era == 2 and stage != "medieval":
         raise ValueError("T56 requires medieval stage")
     if output.exists():
         raise FileExistsError(output)
@@ -130,7 +153,11 @@ def generate(
         "random": lambda seed: VICRandomPolicy(seed).select_action,
     }
     if policies is None:
-        names = [] if checkpoint else ["classic", "random"]
+        names = (
+            []
+            if checkpoint
+            else (["conquest"] if target == "siege_contact" else ["classic", "random"])
+        )
     else:
         names = [name.strip() for name in policies.split(",")]
         if set(names) - sources.keys() or len(names) != len(set(names)):
@@ -143,17 +170,27 @@ def generate(
     env = Civ6EraEnv(env_config(Civ6EraEnv, stage, difficulty))
     pool = SnapshotPool()
     for seed in range(seed_start, seed_start + 10 * size):
-        # Rotate successful starts, retrying failures with a fresh seed.
-        source = names[len(pool) % len(names)]
-        snap = play_to_era_relay(
-            env, sources[source](seed), seed, target_era=target_era
-        )
-        if snap is not None and not snap["decision"]["done"]:
+        if target == "siege_contact":
+            # Rotate attempts: some policies may never reach contact.
+            source = names[(seed - seed_start) % len(names)]
+            snap = contact(env, sources[source](seed), seed)
+        else:
+            source = names[len(pool) % len(names)]
+            snap = play_to_era_relay(
+                env, sources[source](seed), seed, target_era=target_era
+            )
+        if (
+            snap is not None
+            and not snap["decision"]["done"]
+            and snap["turn"] < HORIZONS[stage]
+        ):
+            if snap.get("relay_mode", "era") != target:
+                raise ValueError("Unexpected generated relay_mode")
             pool.add(snap)
         if len(pool) == size:
             break
     if len(pool) != size:
-        raise RuntimeError("Not enough games reached the requested era")
+        raise RuntimeError("Not enough games reached the requested relay target")
     validate(pool, stage, difficulty)
     output.parent.mkdir(parents=True, exist_ok=True)
     pool.save(output)
@@ -163,6 +200,7 @@ def generate(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--target", choices=("era", "siege_contact"), default="era")
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument(
         "--policies",

@@ -9,7 +9,7 @@ from pathlib import Path
 from sim.env import Civ6EraEnv
 
 from .map_elites import Archive
-from .ppo import PPO, entropy_schedule, rollout_steps, selection_tie
+from .ppo import PPO, entropy_schedule, rollout_steps
 from .relay import DIFFICULTIES, env_config, pool_digest
 from .vec_env import SubprocVecEnv
 
@@ -138,7 +138,7 @@ def evolve(
             temperature=settings.get("temperature", 1.0),
         )
         rollout["fitness"] = score
-        return bd, score, selection_tie(settings["mode"], agent.eval_metrics)
+        return bd, score, agent.eval_metrics["eval_tie"]
 
     # Refresh incumbents on the same panel as children, including older archives.
     refreshed = Archive(archive.axes, archive.bins)
