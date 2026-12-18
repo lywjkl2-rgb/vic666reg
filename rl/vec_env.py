@@ -39,6 +39,7 @@ class SyncVecEnv:
     def __init__(self, factory, config=None, n=4):
         self.envs = [factory(config) for _ in range(n)]
         self.n = n
+        self.stage = (config or {}).get("stage", "ancient")
 
     def dispatch(self, cmd, args):
         return [
@@ -64,6 +65,7 @@ class SubprocVecEnv(SyncVecEnv):
     def __init__(self, factory, config=None, n=4):
         ctx = mp.get_context("spawn")
         self.n = n
+        self.stage = (config or {}).get("stage", "ancient")
         self.pipes = []
         self.cleanup = ExitStack()
         with self.cleanup as stack:

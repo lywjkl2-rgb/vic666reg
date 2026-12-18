@@ -2,7 +2,11 @@
 
 import argparse
 import json
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +43,50 @@ def outcome(seed, info, classical):
     )
 
 
+def summarize(infos, rows, classical):
+    """Percentile intervals on whole games, using identical draws across policies."""
+    metrics = [info["episode_metrics"] for info in infos]
+    keys = ["cities_count", "total_pop", "era_score", "cumulative_science"]
+    if classical:
+        keys.extend(
+            ["captured_enemy_cities", "legions_trained", "wars_declared_by_player"]
+        )
+    samples = {
+        "score": [r.score for r in rows],
+        "survival_rate": [m["survived"] for m in metrics],
+        "conquest_rate": [classical and r.won for r in rows],
+        "zero_city_rate": [m["cities_count"] == 0 for m in metrics],
+        **{k: [m[k] for m in metrics] for k in keys},
+    }
+    indices = np.random.default_rng(0).integers(len(rows), size=(5000, len(rows)))
+    intervals = {}
+    for key, values in samples.items():
+        means = np.asarray(values, dtype=float)[indices].mean(axis=1)
+        intervals[key] = np.quantile(means, [0.025, 0.975]).tolist()
+    return {
+        "survivors": sum(samples["survival_rate"]),
+        "conquests": sum(samples["conquest_rate"]),
+        "zero_city": sum(samples["zero_city_rate"]),
+        "surviving_zero_city": sum(
+            m["cities_count"] == 0 and m["survived"] for m in metrics
+        ),
+        **{key: float(np.mean(values)) for key, values in samples.items()},
+        "ci95": intervals,
+    }
+
+
+def evaluate_group(task, *, factory, config, seeds, temperature):
+    name, path, policy = task
+    torch.set_num_threads(1)
+    if path is None:
+        return [baseline(s, name == "VIC-Classic", config, factory) for s in seeds]
+    agent = PPO()
+    agent.restore(path, weights_only=True)
+    return agent.episodes(
+        factory, config, seeds, greedy=policy == "greedy", temperature=temperature
+    )
+
+
 def compare(
     runs,
     stage="ancient",
@@ -46,81 +94,85 @@ def compare(
     temperature=1.0,
     seed_start=200000,
     factory=Civ6EraEnv,
+    jobs=1,
 ):
     seeds = range(seed_start, seed_start + 30)
     classical = stage == "classical"
     config = {"stage": stage, "max_turns": 55 if classical else 30}
 
-    torch.set_num_threads(2)
-    agent = PPO()
     groups = {}
     summaries = {}
-
-    def record(name, infos):
-        rows = [
-            outcome(seed, info, classical)
-            for seed, info in zip(seeds, infos, strict=True)
-        ]
-        groups[name] = rows
-        summaries[name] = {
-            "survivors": sum(i["episode_metrics"]["survived"] for i in infos),
-            "conquests": sum(r.won for r in rows) if classical else 0,
-            "zero_city": sum(i["episode_metrics"]["cities_count"] == 0 for i in infos),
-            "surviving_zero_city": sum(
-                i["episode_metrics"]["cities_count"] == 0
-                and i["episode_metrics"]["survived"]
-                for i in infos
-            ),
-            "score": float(np.mean([r.score for r in rows])),
-            **{
-                key: float(np.mean([i["episode_metrics"][key] for i in infos]))
-                for key in (
-                    "cities_count",
-                    "total_pop",
-                    "era_score",
-                    "cumulative_science",
-                )
-            },
-        }
-        print(name, summaries[name], flush=True)
-
-    record("VIC-Random", [baseline(s, False, config, factory) for s in seeds])
-    record("VIC-Classic", [baseline(s, True, config, factory) for s in seeds])
+    details = {}
     comparisons = []
+    baselines = ("VIC-Random", "VIC-Classic")
+    tasks = [(name, None, None) for name in baselines]
+    policies = ["greedy", "stochastic"] if eval_policy == "both" else [eval_policy]
     for run in runs:
-        archive = Archive.load(run / "archive.json")
-        best = archive.best()
+        best = Archive.load(run / "archive.json").best()
         for label, path in [
             ("VIC-Zero", run / "latest.pt"),
             ("VIC-Diversity", best["checkpoint"]),
         ]:
-            agent.restore(path)
-            policies = (
-                ["greedy", "stochastic"] if eval_policy == "both" else [eval_policy]
+            tasks.extend(
+                (f"{label}/{run.name}/{policy}", path, policy) for policy in policies
             )
-            for policy in policies:
-                name = f"{label}/{run.name}/{policy}"
-                record(
-                    name,
-                    agent.episodes(
-                        factory,
-                        config,
-                        seeds,
-                        greedy=policy == "greedy",
-                        temperature=temperature,
-                    ),
-                )
-                for ref in ("VIC-Random", "VIC-Classic"):
-                    report = compare_strategies(name, groups[name], ref, groups[ref])
-                    comparisons.append(asdict(report))
-                    print(
-                        ref,
-                        report.score_diff_mean,
-                        report.score_diff_ci95,
-                        report.score_p_value,
-                        flush=True,
+    if len({name for name, _, _ in tasks}) != len(tasks):
+        raise ValueError("Run directory names must be unique")
+    evaluate = partial(
+        evaluate_group,
+        factory=factory,
+        config=config,
+        seeds=seeds,
+        temperature=temperature,
+    )
+    # Keep complete policy batches together for reproducible stochastic actions.
+    context = (
+        ProcessPoolExecutor(jobs, mp_context=mp.get_context("spawn"))
+        if jobs > 1
+        else nullcontext()
+    )
+    with context as pool:
+        results = pool.map(evaluate, tasks) if pool else map(evaluate, tasks)
+        for (name, _, _), infos in zip(tasks, results, strict=True):
+            rows = [
+                outcome(seed, info, classical)
+                for seed, info in zip(seeds, infos, strict=True)
+            ]
+            groups[name] = rows
+            if classical:
+                details[name] = [
+                    {
+                        "seed": seed,
+                        **{
+                            key: info["episode_metrics"][key]
+                            for key in (
+                                "survived",
+                                "cities_count",
+                                "captured_ai_capitals",
+                                "captured_enemy_cities",
+                                "legions_trained",
+                                "wars_declared_by_player",
+                            )
+                        },
+                    }
+                    for seed, info in zip(seeds, infos, strict=True)
+                ]
+            summaries[name] = summarize(infos, rows, classical)
+            print(name, summaries[name], flush=True)
+            if name not in baselines:
+                for ref in baselines:
+                    comparisons.append(
+                        asdict(compare_strategies(name, rows, ref, groups[ref]))
                     )
+    if len(runs) == 2:
+        for label in ("VIC-Zero", "VIC-Diversity"):
+            for policy in policies:
+                a, b = [f"{label}/{run.name}/{policy}" for run in runs]
+                comparisons.append(
+                    asdict(compare_strategies(a, groups[a], b, groups[b]))
+                )
     return {
+        "metrics": details,
         "stage": stage,
         "environment": factory.__name__,
         "temperature": temperature,
@@ -141,6 +193,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--seed-start", type=int, default=200000)
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=1)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
@@ -152,6 +205,7 @@ if __name__ == "__main__":
                 args.temperature,
                 args.seed_start,
                 MockEnv if args.env == "mock" else Civ6EraEnv,
+                jobs=args.jobs,
             ),
             allow_nan=False,
             indent=2,

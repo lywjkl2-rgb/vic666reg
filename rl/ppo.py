@@ -55,6 +55,38 @@ def entropy_schedule(progress):
     return 0.005 + 0.015 * (1 - min(1.0, max(0.0, progress)))
 
 
+def rollout_steps(stage, steps=None):
+    if steps is not None:
+        return steps
+    return 512 if stage == "classical" else 256
+
+
+def diagnostics(metrics, progress):
+    """Separate the scheduled reward from a comparable fixed-scale tie-break."""
+
+    def mean_reward(p):
+        return float(
+            np.mean([terminal(m, "stage3_conquest_anneal", p) for m in metrics])
+        )
+
+    return {
+        **{
+            key: float(np.mean([m[key] for m in metrics]))
+            for key in (
+                "captured_enemy_cities",
+                "legions_trained",
+                "wars_declared_by_player",
+            )
+        },
+        "anneal_score": mean_reward(progress),
+        "aux_score": mean_reward(0.0),
+    }
+
+
+def selection_tie(mode, metrics):
+    return metrics["aux_score"] if mode == "stage3_conquest_anneal" else 0.0
+
+
 class PPO:
     def __init__(self, device="cpu", amp=False):
         self.device = torch.device(device)
@@ -112,16 +144,18 @@ class PPO:
         self,
         env,
         obs,
-        steps=256,
+        steps=None,
         mode="stage1_neutral_end",
         progress=0.0,
         bootstrap_on_truncation=False,
         gamma=0.99,
         gae_lambda=0.95,
     ):
+        steps = rollout_steps(getattr(env, "stage", "ancient"), steps)
         buffer = {k: np.empty((steps, *v.shape), v.dtype) for k, v in obs.items()}
         rows = []
         scores = []
+        finished = []
         for t in range(steps):
             for k, v in obs.items():
                 buffer[k][t] = v
@@ -143,6 +177,7 @@ class PPO:
                         :, 0
                     ].cpu()
             done = term | trunc
+            finished.extend(i["episode_metrics"] for i, d in zip(infos, done) if d)
             scores.extend(float(r) for r, d in zip(rewards, done) if d)
             rows.append(
                 (
@@ -155,6 +190,11 @@ class PPO:
                     final_v,
                 )
             )
+        self.rollout_metrics = (
+            diagnostics(finished, progress)
+            if finished and getattr(env, "stage", "ancient") == "classical"
+            else None
+        )
         last = self.forward(tensors(obs, self.device))[1][:, 0].cpu()
         actions, old, values, r, terms, truncs, finals = map(torch.stack, zip(*rows))
         adv, returns = gae(
@@ -258,7 +298,15 @@ class PPO:
         return results
 
     def evaluate(
-        self, factory, config, seeds, random=False, *, greedy=True, temperature=1.0
+        self,
+        factory,
+        config,
+        seeds,
+        random=False,
+        *,
+        greedy=True,
+        temperature=1.0,
+        progress=0.0,
     ):
         if not 1 <= seeds <= 100000:
             raise ValueError("validation seeds must stay below the held-out range")
@@ -287,6 +335,8 @@ class PPO:
             if classical
             else 0.0,
         }
+        if classical:
+            self.eval_metrics.update(diagnostics(metrics, progress))
         scores = [
             terminal(m, "sparse" if classical else "stage1_neutral_end")
             for m in metrics
@@ -337,11 +387,12 @@ def train(
     bootstrap_on_truncation=None,
     eval_policy="stochastic",
     temperature=1.0,
-    steps=256,
+    steps=None,
     eval_seeds=8,
     resume=False,
     amp=False,
 ):
+    steps = rollout_steps(stage, steps)
     if min(steps, eval_seeds, workers, updates) < 1 or eval_seeds > 100000:
         raise ValueError("invalid rollout or evaluation size")
     if not (0 <= gamma <= 1 and 0 <= gae_lambda <= 1):
@@ -369,19 +420,22 @@ def train(
     agent = PPO("cuda" if torch.cuda.is_available() else "cpu", amp=amp)
     path = out / "archive.json"
     archive = Archive()
+    best_tie = 0.0
     best_score = -float("inf")
     if resume:
         previous = json.loads((out / "train.jsonl").read_text().splitlines()[-1])
         if (
             previous.get("environment") != factory.__name__
             or previous.get("stage", "ancient") != stage
+            or (classical and previous.get("mode") != mode)
             or previous.get("eval_policy", "greedy") != eval_policy
             or previous.get("temperature", 1.0) != temperature
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
-                "Resume with the same environment and validation seed count"
+                "Resume with matching stage, classical reward mode and evaluation settings"
             )
+        best_tie = previous.get("best_tie", 0.0)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
         agent.restore(out / "latest.pt")
         archive = Archive.load(path)
@@ -417,14 +471,21 @@ def train(
                 eval_seeds,
                 greedy=eval_policy == "greedy",
                 temperature=temperature,
+                progress=progress,
             )
+            tie = selection_tie(mode, agent.eval_metrics)
             ckpt = out / f"elite-{agent.iteration}.pt"
-            if archive.insert(bd, score, ckpt):
+            if archive.insert(bd, score, ckpt, tie):
                 agent.save(ckpt)
             archive.save(path)
             # Keep PPO selection independent of mutated MAP-Elites candidates.
             # Rejected proposals remain visible in the log and the archive.
-            if score > best_score:
+            # On a classical tie prefer the latest equally ranked candidate.
+            improved = score > best_score or (
+                classical and score == best_score and tie >= best_tie
+            )
+            if improved:
+                best_tie = tie
                 best_score = score
                 agent.save(out / "best_ppo.pt")
             rollback = (
@@ -440,6 +501,10 @@ def train(
                 rolled_back=rollback,
                 retained_fitness=best_score if rollback else score,
                 best_ppo_fitness=best_score,
+                best_tie=best_tie,
+                best_updated=improved,
+                completed_episodes=len(scores),
+                rollout_metrics=agent.rollout_metrics,
                 max_score_drop=max_score_drop,
                 amp=amp,
                 stage=stage,
@@ -499,7 +564,9 @@ if __name__ == "__main__":
     )
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
-    parser.add_argument("--steps", type=int, default=256)
+    parser.add_argument(
+        "--steps", type=int, help="Rollout per worker (ancient 256, classical 512)"
+    )
     parser.add_argument("--eval-seeds", type=int, default=8)
     parser.add_argument("--out", default="runs/a03")
     parser.add_argument(

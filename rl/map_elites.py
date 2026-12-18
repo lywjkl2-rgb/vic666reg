@@ -5,6 +5,11 @@ import math
 from pathlib import Path
 
 
+def rank(elite):
+    """Primary fitness is the only contribution to QD."""
+    return elite["fitness"], elite["tie_break"], elite["order"]
+
+
 class Archive:
     def __init__(self, axes=(0, 1), bins=8):
         if (
@@ -17,31 +22,39 @@ class Archive:
         self.axes = tuple(axes)
         self.bins = bins
         self.cells = {}
+        self.sequence = 0
 
-    def insert(self, descriptor, fitness, checkpoint):
+    def insert(self, descriptor, fitness, checkpoint, tie_break=0.0, order=None):
         if (
             len(descriptor) != 4
             or not all(0 <= x <= 1 for x in descriptor)
             or not math.isfinite(fitness)
+            or not math.isfinite(tie_break)
         ):
             raise ValueError("invalid elite")
         cell = tuple(
             min(self.bins - 1, int(descriptor[i] * self.bins)) for i in self.axes
         )
-        if cell in self.cells and self.cells[cell]["fitness"] >= fitness:
-            return False
-        self.cells[cell] = {
+        if order is None:
+            order = self.sequence + 1
+        self.sequence = max(order, self.sequence)
+        candidate = {
+            "tie_break": float(tie_break),
+            "order": order,
             "descriptor": list(map(float, descriptor)),
             "fitness": float(fitness),
             "checkpoint": str(checkpoint),
         }
+        if cell in self.cells and rank(self.cells[cell]) >= rank(candidate):
+            return False
+        self.cells[cell] = candidate
         return True
 
     def best(self):
         """Select using archive validation scores only, before held-out evaluation."""
         if not self.cells:
             raise ValueError("Archive has no elites")
-        return max(self.cells.values(), key=lambda elite: elite["fitness"])
+        return max(self.cells.values(), key=rank)
 
     def stats(self):
         return {
@@ -88,5 +101,5 @@ class Archive:
                 weights.append(1 + empty)
             parent = rng.choices(list(self.cells.values()), weights=weights, k=1)[0]
             child = refine(mutate(parent["checkpoint"]))
-            bd, score = evaluate(child)
-            self.insert(bd, score, child)
+            bd, score, *tie = evaluate(child)
+            self.insert(bd, score, child, *tie)

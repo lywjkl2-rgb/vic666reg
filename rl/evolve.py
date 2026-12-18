@@ -10,7 +10,7 @@ import torch
 from sim.env import Civ6EraEnv
 
 from .map_elites import Archive
-from .ppo import PPO, entropy_schedule
+from .ppo import PPO, entropy_schedule, rollout_steps, selection_tie
 from .vec_env import SubprocVecEnv
 
 
@@ -36,11 +36,14 @@ def evolve(out, rounds=4, seed=73):
             agent.model.actor.bias.add_(torch.randn_like(agent.model.actor.bias) * 0.15)
         return agent
 
+    rollout = {}
+
     def refine(child):
         obs = env.reset(rng.randrange(2000000, 2**30))
-        _, batch, targets, _ = child.collect(
+        _, batch, targets, scores = child.collect(
             env,
             obs,
+            steps=rollout_steps(stage, settings.get("steps")),
             mode=settings["mode"],
             gamma=settings.get("gamma", 0.99),
             gae_lambda=settings.get("gae_lambda", 0.95),
@@ -55,6 +58,9 @@ def evolve(out, rounds=4, seed=73):
             epochs=1,
             target_kl=settings.get("target_kl", 0.01),
         )
+        rollout.update(child.profile(batch, targets))
+        rollout["completed_episodes"] = len(scores)
+        rollout["rollout_metrics"] = child.rollout_metrics
         child.save(path)
         return path
 
@@ -64,12 +70,14 @@ def evolve(out, rounds=4, seed=73):
             Civ6EraEnv,
             config,
             settings["eval_seeds"],
+            progress=settings["progress"],
             greedy=settings.get("eval_policy", "greedy") == "greedy",
             temperature=settings.get("temperature", 1.0),
         )
-        return bd, score
+        rollout["fitness"] = score
+        return bd, score, selection_tie(settings["mode"], agent.eval_metrics)
 
-    with SubprocVecEnv(Civ6EraEnv, config, 2) as env:
+    with SubprocVecEnv(Civ6EraEnv, config, settings.get("workers", 4)) as env:
         for i in range(rounds):
             path = out / f"mutation-{seed}-{i}.pt"
             if path.exists():
@@ -78,7 +86,12 @@ def evolve(out, rounds=4, seed=73):
             archive.save(out / "archive.json")
             print(
                 json.dumps(
-                    {"child": str(path), **archive.stats(), **agent.eval_metrics}
+                    {
+                        "child": str(path),
+                        **archive.stats(),
+                        **agent.eval_metrics,
+                        **rollout,
+                    }
                 ),
                 flush=True,
             )
