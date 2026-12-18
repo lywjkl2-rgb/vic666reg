@@ -20,7 +20,7 @@ PR #10은 main에 병합 완료했습니다. PR #10 리뷰/CI 대기는 종료�
 (전담 디렉터리: `sim/`, `data/`, `tests/sim/`, 보고서: `docs/submissions/S04.md`만 수정)
 
 1. `CONTRACT v0.2.1` 5대 규칙 보정 (S03.md §5~§6 H04 확정 사항)
-   - (1) 공학(`ENGINEERING`) 선행 기술: `MASONRY` → `THE_WHEEL`로 정정 (`data/tech_civic_tree.json`).
+   - (1) 공학(`ENGINEERING`) 선행 기술: `MASONRY` → `THE_WHEEL`로 정정 (`data/techs.json` `stage_overrides.classical`).
    - (2) 유닛 업그레이드 골드 공식 (`data/production_catalog.json` + `sim/world.py`):
      Civ 6 GS 공식 `(2 * (new_cost_std - old_cost_std) + 10) * speed_mult` 적용 (온라인 기준 투석병→궁수 `30G`, 전사→군단병 `75G`). `calibration_targets` 유지.
    - (3) 철기(`IRON_WORKING`) 완료 후 철 부족(`iron < 10`) 시 `slot 1 (action 31)`:
