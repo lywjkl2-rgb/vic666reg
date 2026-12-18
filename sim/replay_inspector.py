@@ -56,6 +56,7 @@ from sim.env import (
     PH_UNIT,
     Civ6EraEnv,
 )
+from sim.rules import DIFFICULTY_CHOICES
 from sim.world import PLAYER, World
 
 TRACE_SCHEMA = "vic666reg.strategy_trace/1"
@@ -510,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="S09: seed range 'start:stop' (e.g. 0:10) or list '0,3,7' -> multi-seed summary card")
     ap.add_argument("--json", default=None, help="also write the full trace (or the summary) to this JSON file")
     ap.add_argument("--max-steps", type=int, default=None)
-    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=("prince", "emperor", "deity"),
+    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=DIFFICULTY_CHOICES,
                     help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity")
     args = ap.parse_args(argv)
     env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty})

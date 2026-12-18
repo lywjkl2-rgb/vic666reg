@@ -30,6 +30,7 @@ import numpy as np
 
 from sim.env import Civ6EraEnv
 from sim.replay_inspector import POLICIES, builtin_policy, forbidden_keys_in
+from sim.rules import DIFFICULTY_CHOICES
 
 L2_SCHEMA = "vic666reg.sim_l2_trajectory/1"
 OUTCOME_FIELDS = ("survived", "won", "ended_turn", "cities_count", "techs_completed", "civics_completed",
@@ -125,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-turns", type=int, default=None, help="stop after this turn's summary")
     ap.add_argument("--out", default=None, help="JSON output path (parent folders are created); default stdout")
     ap.add_argument("--real", default=None, help="vic666idle summaries (JSON or VIC666 stream log) to calibrate")
-    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=("prince", "emperor", "deity"),
+    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=DIFFICULTY_CHOICES,
                     help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity")
     args = ap.parse_args(argv)
     env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty})
