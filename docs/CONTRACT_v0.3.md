@@ -99,9 +99,19 @@
 3. **난이도 커리큘럼 설정 (`config["difficulty"]`, `S11`/`A11`/`S12`/`A12` 확장 · 기본값 `"deity"` 100% 하위 호환)**:
    - 인간 정석 보상을 주입하지 않고 순수 승패(`+1.0 / -1.0`)만으로 초기 정복 경험을 확보하기 위해 문명 6 공개 4단계 난이도 사다리를 지원합니다(`obs`/`Discrete(96)` 무변경):
      - **표기 규약 (`S11 §6.1` 확정)**: `config["difficulty"]` 입력은 대소문자 무관(`"prince" | "king" | "emperor" | "deity"`), 내부 `env.config["difficulty"]` 및 스냅샷 저장값은 대문자 키(`"PRINCE"`, `"KING"`, `"EMPEROR"`, `"DEITY"`)로 정규화하여 기존 `DEITY` `state_hash()` 바이트 동일성을 유지합니다. CLI 인자와 결과 JSON(`difficulty` 필드)은 소문자로 표시합니다.
-     - `"prince"` (왕자): AI 시작 개척자 1 · 전사 1 · 건설자 0, 산출 보너스 `×1.0`, 전투력 `+0`, 도시국가 성벽 없음, AI 자동 수도 성벽·무료 중세 업그레이드 OFF (`S11`에서 중세 정복 9/30 = 30%, 평균 보상 `+0.200` 확인)
-     - `"king"` (왕 · **`H12`/`S12` 추가 · 왕자→황제 절벽 완화**): AI 시작 개척자 1 · 전사 2 · 건설자 0, 생산/골드 `×1.2` · 과학/문화/신앙 `×1.08`, 전투력 `+1`, 도시국가 성벽 없음, AI 수도 고전 성벽 ON (`T35`), 중세 성벽·무료 중세 업그레이드 OFF (고대 성벽 공성 학습 단계)
-     - `"emperor"` (황제): AI 시작 개척자 2 · 전사 3 · 건설자 1, 생산/골드 `×1.4` · 과학/문화/신앙 `×1.16`, 전투력 `+2`, 도시국가 성벽 없음, AI 수도 고전·중세 성벽 및 무료 업그레이드 ON
-     - `"deity"` (신 · **기본값 · 공식 평가 전용**): 기존과 100% 동일 (시작 개척자 3 · 전사 5 · 건설자 2, 생산/골드 `×2.0` · 과학/문화/신앙 `×1.4`, 전투력 `+4`, 도시국가 고대 성벽 시작)
+     - `"prince"` (왕자): AI 시작 개척자 1 · 전사 1 · 건설자 0, 산출 보너스 `×1.0`, 전투력 `+0`, 도시국가 성벽 없음, `ai_classical_capital_walls = False`, `ai_medieval_capital_walls = False`, `ai_medieval_free_upgrades = False` (`S11`에서 중세 정복 9/30 = 30%, 평균 보상 `+0.200` 확인)
+     - `"king"` (왕 · `S12` 구현 · 왕자→황제 절벽 완화): AI 시작 개척자 1 · 전사 2 · 건설자 0, 생산/골드 `×1.2` · 과학/문화/신앙 `×1.08`, 전투력 `+1`, 도시국가 성벽 없음, `ai_classical_capital_walls = True` (`T35` 고대 성벽 ON — 공성추/투석기 공성 학습 단계), `ai_medieval_capital_walls = False`, `ai_medieval_free_upgrades = False` (`S12`에서 중세 정복 4/30 = 13.3%, 평균 보상 `+0.067` 확인)
+     - `"emperor"` (황제): AI 시작 개척자 2 · 전사 3 · 건설자 1, 생산/골드 `×1.4` · 과학/문화/신앙 `×1.16`, 전투력 `+2`, 도시국가 성벽 없음, `ai_classical_capital_walls = True`, `ai_medieval_capital_walls = True`, `ai_medieval_free_upgrades = True`
+     - `"deity"` (신 · **기본값 · 공식 평가 전용**): 기존과 100% 동일 (시작 개척자 3 · 전사 5 · 건설자 2, 생산/골드 `×2.0` · 과학/문화/신앙 `×1.4`, 전투력 `+4`, 도시국가 고대 성벽 시작, 3종 AI 스위치 모두 `True`)
    - **공식 평가 가드 (`S11 §6.4` · `H12` 구현)**: `eval/discovery_report.py`는 `difficulty != "deity"` 또는 `official == False`인 평가 JSON을 `[진단용·비공식]`으로 표시하고 L3 실전 브리핑 후보에서 자동 차단합니다(`--require-official` 지정 시 즉시 오류 종료).
+4. **개발자 진단 모듈 경계 & 역방향 커리큘럼 스냅샷 규약 (`H13` 확정 · `S12 §7.3`, `S13`/`A13` 공통 계약)**:
+   - **개발자 전용 공성 해부 (`sim/siege_anatomy.py`)**: 숨은 상태를 읽어 실패 원인(공성추 돌파 타격, 도시 포격 손실 등)을 사후 분석하는 개발자 전용 진단 도구입니다. **어떠한 경우에도 `obs`, `reward`, `legal_action_mask`, 또는 정책 입력으로 노출·참조하지 않습니다**(Zero Information Leakage 절대 준수).
+   - **역방향 커리큘럼 스냅샷 풀 (`relay_mode = "siege_contact"`, `S13`/`A13` 확장)**:
+     - 기존 시대 릴레이(`T31`/`T56`) 스냅샷 풀은 `relay_mode` 생략 또는 `"era"`로 간주하며 기존 동작과 100% 호환됩니다.
+     - 희소 보상(`+1.0` 수도 정복) 초기 탐색 장벽을 **인간 정석 보상 주입 없이** 돌파하기 위해, 학습 시드(`1,000,000+`)에서 합법적으로 도달 가능한 **실제 전선 접촉 상태(`relay_mode = "siege_contact"`)** 스냅샷 풀을 허용합니다:
+       - 조건(플레이어 공개 정보 기준): 주요 AI 문명과 전쟁 중 AND 플레이어 군사 유닛 ≥ 2기가 플레이어가 이미 알고 있는(`known_cities`) 해당 적 AI 수도의 헥스 거리 ≤ 3 이내에 위치한 첫 턴의 도달 가능 스냅샷.
+       - 스냅샷 메타데이터: 기존 `seed`, `config`, `turn`, `state`를 그대로 유지하고 최상위 선택 키 `"relay_mode": "siege_contact"`를 기록합니다.
+       - `rl/relay.py` `validate()`는 `relay_mode == "siege_contact"` 풀에 대해 고정 단일 턴(`31`/`56`) 제약을 완화하되 `seed >= 1_000_000`, `1 <= turn < max_turns`, `stage`·`difficulty` 일치 검증(`SnapshotPool.load(..., difficulty=...)` + `check_env()`)은 동일하게 강제합니다.
+       - **공식 평가 불변**: `siege_contact` 풀은 오직 학습 초기 상태 커리큘럼(`--relay-pool`)으로만 사용하며, 공식 held-out 평가(`rl/eval_compare.py`, `eval/discovery_report.py --require-official`)는 반드시 `T1` 시작 · `difficulty="deity"` · 순수 `sparse` `+1/0/-1`을 유지합니다.
+
 
