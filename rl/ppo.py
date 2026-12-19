@@ -13,6 +13,7 @@ import psutil
 
 from .map_elites import Archive
 from .mock_env import MockEnv
+from .obs_layout import OBS_UNITS_LAYOUTS, validate_layout, with_layout
 from .relay import (
     DIFFICULTIES,
     HORIZONS,
@@ -136,6 +137,7 @@ class PPO:
         rollout_device="auto",
         weight_decay=0.0,
         arch="v1",
+        obs_units_layout="legacy",
     ):
         import torch
 
@@ -170,6 +172,7 @@ class PPO:
                 ),
                 self.device,
             )
+        self.obs_units_layout = validate_layout(obs_units_layout)
         self.weight_decay = weight_decay
         self._build(arch)
 
@@ -212,6 +215,7 @@ class PPO:
         torch.save(
             {
                 "arch": self.arch,
+                "obs_units_layout": self.obs_units_layout,
                 "model": self.model.state_dict(),
                 "optimizer": self.opt.state_dict(),
                 "scaler": self.scaler.state_dict(),
@@ -224,6 +228,7 @@ class PPO:
         import torch
 
         data = torch.load(path, map_location=self.device, weights_only=True)
+        self.obs_units_layout = validate_layout(data.get("obs_units_layout", "legacy"))
         arch = data.get("arch", "v1")
         if arch != self.arch:
             self._build(arch)
@@ -717,6 +722,7 @@ def train(
     sil_max_per_seed=0,
     weight_decay=0.0,
     arch=None,
+    obs_units_layout=None,
 ):
     import torch
 
@@ -900,6 +906,20 @@ def train(
         raise ValueError(
             f"Requested --arch {arch} conflicts with checkpoint {agent.arch}"
         )
+    # A warm start can deliberately change projection. A resume must keep
+    # the original projection for the replay buffer and archived policies.
+    if resume:
+        if previous.get(
+            "obs_units_layout", "legacy"
+        ) != agent.obs_units_layout or obs_units_layout not in (
+            None,
+            agent.obs_units_layout,
+        ):
+            raise ValueError(
+                "Resume requires matching obs_units_layout in log, checkpoint and CLI"
+            )
+    elif obs_units_layout is not None:
+        agent.obs_units_layout = validate_layout(obs_units_layout)
     # A repeated CLI initial rate must not reset a resumed schedule.
     if lr is None:
         lr = 1e-4 if lr_schedule == "adaptive" else agent.opt.param_groups[0]["lr"]
@@ -913,7 +933,7 @@ def train(
         "next_env_seed",
         env_seed_start + agent.iteration * (steps + 1) * workers * envs_per_worker,
     )
-    config = env_config(factory, stage, difficulty)
+    config = with_layout(env_config(factory, stage, difficulty), agent.obs_units_layout)
     total = agent.iteration + updates
     best_iteration = previous.get("best_iteration")
     with (
@@ -1028,6 +1048,7 @@ def train(
             row = dict(
                 iteration=agent.iteration,
                 arch=agent.arch,
+                obs_units_layout=agent.obs_units_layout,
                 sil_coef=sil_coef,
                 shaping_coef=shaping_coef,
                 sil_balance_pools=sil_balance_pools,
@@ -1252,6 +1273,11 @@ if __name__ == "__main__":
         "--arch",
         choices=("v1", "v2"),
         help="Default v1 for new runs, otherwise inferred from checkpoint",
+    )
+    parser.add_argument(
+        "--obs-units-layout",
+        choices=OBS_UNITS_LAYOUTS,
+        help="Default legacy for new runs, otherwise inherited from the checkpoint. nearest_14_10 requires S27.",
     )
     parser.add_argument("--init-weights", type=Path)
     parser.add_argument("--gamma", type=float, default=0.999)

@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .log_summary import number, pool_totals, read_log
+from .obs_layout import OBS_UNITS_LAYOUTS
 
 PASS, FAIL, UNSEEN = "✅ 통과", "❌ 실패", "⬜ 미관측"
 
@@ -506,7 +507,11 @@ def execute(steps, opts, emit, stamp):
             skip = False
             if train:
                 log = targets[0] / "train.jsonl"
-                total = int(option(args, "--updates"))
+                total = (
+                    opts.updates
+                    if opts.updates is not None
+                    else int(option(args, "--updates"))
+                )
                 if total < 1 or "--resume" in args:
                     raise ValueError(
                         "Use positive target --updates and let run_gate manage --resume"
@@ -524,23 +529,44 @@ def execute(steps, opts, emit, stamp):
                     raise ValueError(
                         f"{targets[0]} contains another architecture. Use a new --run-tag"
                     )
+                layout = opts.obs_units_layout
+                if layout is None and "--obs-units-layout" in args:
+                    layout = option(args, "--obs-units-layout")
+                if (
+                    rows
+                    and layout
+                    and rows[-1].get("obs_units_layout", "legacy") != layout
+                ):
+                    raise ValueError(
+                        f"{targets[0]} contains another obs_units_layout. Use a new --run-tag"
+                    )
+                if opts.updates is not None:
+                    emit(f"{name} updates completed={completed} target={total}")
                 skip = finished(rows, total)
+                # Gate budgets are absolute. The PPO child accepts additional updates.
+                child_updates = total
                 if completed and not skip:
-                    args[args.index("--updates") + 1] = str(total - completed)
+                    child_updates -= completed
                     if "--init-weights" in args:
                         pos = args.index("--init-weights")
                         del args[pos : pos + 2]
                     args.append("--resume")
+                    if layout is None:
+                        layout = rows[-1].get("obs_units_layout")
                 if opts.sil_balance_pools and "--sil-balance-pools" not in args:
                     args.append("--sil-balance-pools")
                 for flag, value in (
+                    ("--updates", child_updates),
                     ("--arch", opts.arch),
+                    ("--obs-units-layout", layout),
                     ("--shaping-coef", opts.shaping_coef),
                     ("--sil-max-per-seed", opts.sil_max_per_seed),
                     ("--weight-decay", opts.weight_decay),
                 ):
                     if value is not None:
                         if flag in args:
+                            # Validate custom flags before overriding.
+                            option(args, flag)
                             args[args.index(flag) + 1] = str(value)
                         else:
                             args.extend([flag, str(value)])
@@ -663,6 +689,16 @@ def main(argv=None):
     )
     parser.add_argument("--arch", choices=("v1", "v2"))
     parser.add_argument(
+        "--obs-units-layout",
+        choices=OBS_UNITS_LAYOUTS,
+        help="PPO projection only. nearest_14_10 requires S27. Existing pools are reused.",
+    )
+    parser.add_argument(
+        "--updates",
+        type=int,
+        help="Target total updates per PPO stage, including completed updates",
+    )
+    parser.add_argument(
         "--run-tag", help="Suffix for training directories only, keeping shared pools"
     )
     parser.add_argument("--log-dir", type=Path, default=Path("runs/gate_logs"))
@@ -684,6 +720,8 @@ def main(argv=None):
     for flag in ("--force", "--dry-run", "--no-keep-awake"):
         parser.add_argument(flag, action="store_true")
     opts = parser.parse_args(argv)
+    if opts.updates is not None and opts.updates < 1:
+        parser.error("--updates must be positive")
     if opts.sil_max_per_seed is not None and opts.sil_max_per_seed < 0:
         parser.error("--sil-max-per-seed must be nonnegative")
     if opts.weight_decay is not None and (
