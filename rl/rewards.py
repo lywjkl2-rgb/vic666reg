@@ -40,3 +40,43 @@ def terminal(metrics, mode="sparse", progress=0.0, *, draw_penalty=-0.25):
         captures = min(metrics["captured_enemy_cities"], 2)
         return scale * (0.05 + 0.1 * captures + 0.1 * neutral)
     return scale * neutral
+
+
+def known_capital_hp(obs):
+    """Minimum remembered foreign major capital HP in one public observation."""
+    if "cities" not in obs or "cities_mask" not in obs:
+        return None
+    # S16 encodes known_cities in rows [own, city-state, capital] and HP / 200.
+    return min(
+        (
+            float(row[7]) * 200.0
+            for row in obs["cities"][obs["cities_mask"]]
+            if not row[1] and not row[2] and row[3]
+        ),
+        default=None,
+    )
+
+
+def potential(obs):
+    return -(known_capital_hp(obs) or 0.0) / 200.0
+
+
+def shaping_rewards(obs, next_obs, infos, done, bootstrap, gamma, coef):
+    """Use pre-reset observations for bootstraps and zero for absorbing states."""
+    import numpy as np
+
+    def phi(batch, i):
+        if "cities" not in batch:
+            return 0.0
+        return potential({k: batch[k][i] for k in ("cities", "cities_mask")})
+
+    result = np.zeros(len(infos), dtype=np.float32)
+    if not coef:
+        return result
+    for i, info in enumerate(infos):
+        if done[i]:
+            future = potential(info["final_obs"]) if bootstrap[i] else 0.0
+        else:
+            future = phi(next_obs, i)
+        result[i] = coef * (gamma * future - phi(obs, i))
+    return result

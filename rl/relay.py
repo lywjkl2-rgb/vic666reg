@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import math
 from itertools import pairwise
 from pathlib import Path
@@ -144,7 +145,37 @@ def load_pool(path, stage, difficulty=None, relay_mode=None):
     )
 
 
-def load_pools(relay_pool, stage, difficulty=None, relay_mode=None):
+def _metadata(path):
+    """Stream only the fields used by validation and overlap checks in the parent."""
+    with Path(path).open(encoding="ascii") as source:
+        for line in source:
+            if line.strip():
+                snap = json.loads(line)
+                yield {
+                    k: snap[k]
+                    for k in (
+                        "seed",
+                        "config",
+                        "turn",
+                        "relay_mode",
+                        "contract_version",
+                    )
+                    if k in snap
+                } | {
+                    "decision": {"done": snap["decision"]["done"]},
+                    "p": {"era": snap.get("p", {}).get("era")},
+                }
+
+
+def load_pools(
+    relay_pool, stage, difficulty=None, relay_mode=None, *, metadata_only=False
+):
+    if metadata_only:
+        return [
+            validate(SnapshotPool(_metadata(p)), stage, difficulty)
+            for p in parse_relay_pools(relay_pool)
+        ]
+
     return [
         load_pool(p, stage, difficulty, relay_mode=relay_mode)
         for p in parse_relay_pools(relay_pool)
@@ -419,9 +450,7 @@ def generate(
         pools[hp].save(path)
         turns = [s["turn"] for s in pools[hp]]
         band_desc = (
-            f"band={hp[0]}..{hp[1]}"
-            if isinstance(hp, tuple)
-            else f"max_known_hp={hp}"
+            f"band={hp[0]}..{hp[1]}" if isinstance(hp, tuple) else f"max_known_hp={hp}"
         )
         print(
             f"target={target} difficulty={difficulty} {band_desc} turns={min(turns)}..{max(turns)}"
@@ -454,7 +483,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--ladder-bands",
-        help="Comma-separated disjoint public HP bands, e.g. 0:25,25:50,50:100,none",
+        help="Comma-separated disjoint public HP bands, e.g. 0:25,25:50,50:100,none. Plain contact (none) can share seeds with HP bands.",
     )
     parser.add_argument("--output-prefix", type=Path)
     parser.add_argument("--size", type=int, default=40)
