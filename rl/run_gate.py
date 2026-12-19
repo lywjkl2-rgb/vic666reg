@@ -410,7 +410,86 @@ def finished(rows, total):
     )
 
 
+def post_eval(step, opts, emit):
+    """Compare the last promoted PPO policy, never a failed successor."""
+    if step is None:
+        emit("SKIP post-eval (no passed PPO step)")
+        return
+    args = step["args"]
+    run = Path(option(args, "--out"))
+    checkpoint = run / "best_ppo.pt"
+    if not opts.dry_run and not checkpoint.is_file():
+        emit(f"SKIP post-eval (missing {checkpoint})")
+        return
+    tag = run.name
+    diff = option(args, "--difficulty") if "--difficulty" in args else "deity"
+    common = ["--stage", "medieval", "--difficulty", diff]
+    comparison = opts.log_dir / f"{tag}_eval_compare.json"
+    summary = opts.log_dir / f"{tag}_summary.json"
+    report = opts.log_dir / f"{tag}_discovery_report.md"
+    base = Path("runs") / f"base_{diff}_classic_30.json"
+
+    def invoke(module, *params):
+        cmd = [sys.executable, "-m", module, *map(str, params)]
+        emit(f"RUN {subprocess.list2cmdline(cmd)}")
+        if not opts.dry_run:
+            run_child(cmd, emit)
+
+    if opts.dry_run:
+        emit("POST-EVAL preview assumes all remaining PPO gates pass")
+    invoke(
+        "rl.eval_compare",
+        run,
+        "--env",
+        "sim",
+        *common,
+        "--ppo-checkpoint",
+        "best_ppo.pt",
+        "--eval-policy",
+        "greedy",
+        "--output",
+        comparison,
+    )
+    invoke(
+        "rl.export_summary",
+        checkpoint,
+        *common,
+        "--seeds",
+        "0:30",
+        "--policy-name",
+        f"VIC-Zero-{tag}",
+        "--eval-policy",
+        "greedy",
+        "--out",
+        summary,
+    )
+    if not base.is_file():
+        if not opts.dry_run:
+            base.parent.mkdir(parents=True, exist_ok=True)
+        invoke(
+            "sim.replay_inspector",
+            *common,
+            "--policy",
+            "classic",
+            "--seeds",
+            "0:30",
+            "--json",
+            base,
+        )
+    invoke(
+        "eval.discovery_report",
+        comparison,
+        "--strategy-diff",
+        base,
+        summary,
+        "--out",
+        report,
+    )
+    emit(f"POST-EVAL {tag} ({diff}) | {comparison} | {summary} | {base} | {report}")
+
+
 def execute(steps, opts, emit, stamp):
+    last_passed = None
     results = [(UNSEEN, {}) for _ in steps]
     try:
         for index, step in enumerate(steps):
@@ -443,11 +522,16 @@ def execute(steps, opts, emit, stamp):
                     args.append("--resume")
                 if opts.sil_balance_pools and "--sil-balance-pools" not in args:
                     args.append("--sil-balance-pools")
-                if opts.shaping_coef is not None:
-                    if "--shaping-coef" in args:
-                        args[args.index("--shaping-coef") + 1] = str(opts.shaping_coef)
-                    else:
-                        args.extend(["--shaping-coef", str(opts.shaping_coef)])
+                for flag, value in (
+                    ("--shaping-coef", opts.shaping_coef),
+                    ("--sil-max-per-seed", opts.sil_max_per_seed),
+                    ("--weight-decay", opts.weight_decay),
+                ):
+                    if value is not None:
+                        if flag in args:
+                            args[args.index(flag) + 1] = str(value)
+                        else:
+                            args.extend([flag, str(value)])
                 minimum = step.get("min_pool0_conquests", 0)
                 fitness = step.get("min_best_fitness")
                 if opts.stop_on_gate_pass:
@@ -462,6 +546,8 @@ def execute(steps, opts, emit, stamp):
                 skip = all(t.is_file() for t in targets) and not opts.force
             emit(f"{'SKIP' if skip else 'RUN'} {subprocess.list2cmdline(cmd + args)}")
             if opts.dry_run:
+                if train:
+                    last_passed = step
                 continue
             results[index] = (FAIL, {})
             if not skip:
@@ -492,8 +578,11 @@ def execute(steps, opts, emit, stamp):
                 results[index] = (FAIL, data)
                 break
             results[index] = (PASS, data)
+            last_passed = step
     finally:
         emit(table(steps, results))
+    if opts.post_eval:
+        post_eval(last_passed, opts, emit)
 
 
 def start_at(steps, name):
@@ -549,9 +638,22 @@ def main(argv=None):
     parser.add_argument("--stop-on-gate-pass", action="store_true")
     parser.add_argument("--sil-balance-pools", action="store_true")
     parser.add_argument("--shaping-coef", type=float)
+    parser.add_argument("--sil-max-per-seed", type=int)
+    parser.add_argument("--weight-decay", type=float)
+    parser.add_argument(
+        "--post-eval",
+        action="store_true",
+        help="Compare and report on the last passed PPO step",
+    )
     for flag in ("--force", "--dry-run", "--no-keep-awake"):
         parser.add_argument(flag, action="store_true")
     opts = parser.parse_args(argv)
+    if opts.sil_max_per_seed is not None and opts.sil_max_per_seed < 0:
+        parser.error("--sil-max-per-seed must be nonnegative")
+    if opts.weight_decay is not None and (
+        not math.isfinite(opts.weight_decay) or opts.weight_decay < 0
+    ):
+        parser.error("--weight-decay must be finite and nonnegative")
     if opts.init_weights and opts.preset not in ("gate_h", "gate_i"):
         parser.error("--init-weights requires --preset gate_h or gate_i")
     if opts.preset:

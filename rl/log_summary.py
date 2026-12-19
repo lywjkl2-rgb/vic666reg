@@ -91,6 +91,15 @@ def summarize(rows):
         f"| 최고 fitness (회차) | {number(best.get('fitness'))} ({best.get('iteration', '—')}) |",
         f"| 최종 fitness (회차) | {number(last.get('fitness'))} ({last.get('iteration', '—')}) |",
     ]
+    total = pool_totals(rows, "episodes").get("0", 0)
+    best_fitness = max(values("best_ppo_fitness"), default=best.get("fitness"))
+    if total and best_fitness is not None:
+        rate = pool_totals(rows, "conquests").get("0", 0) / total
+        lines.append(
+            f"| train_conq_rate − best_fitness = overfit_gap | {number(rate)} − {number(best_fitness)} = {number(rate - best_fitness)} |"
+        )
+    if "sil_unique_seeds" in rows[-1]:
+        lines.append(f"| sil_unique_seeds (최종) | {rows[-1]['sil_unique_seeds']} |")
     for key in (
         "survival_rate",
         "zero_city_rate",
