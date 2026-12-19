@@ -472,6 +472,187 @@ def format_multi_seed_card(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------- S18: two-summary comparison card
+DIFF_SCHEMA = "vic666reg.strategy_diff/1"
+
+# (key, kind, getter) — kind: "rate" (0..1), "turn" (mean turn of the episodes where it happened) or "count"
+_DIFF_METRICS: tuple[tuple[str, str, Callable[[Mapping[str, Any]], Any]], ...] = (
+    ("win_rate", "rate", lambda s: s["rates"]["won"]),
+    ("survival_rate", "rate", lambda s: s["rates"]["survived"]),
+    ("capital_capture_rate", "rate", lambda s: s["rates"]["ai_capital_captured"]),
+    ("conquest_rate", "rate", lambda s: s["rates"]["conquest"]),
+    ("declared_war_rate", "rate", lambda s: s["rates"]["declared_war"]),
+    ("mean_cities", "count", lambda s: s["per_episode_mean"]["cities_count"]),
+    ("cities_captured_per_game", "count", lambda s: s["per_episode_mean"]["cities_captured"]),
+    ("city2_turn_mean", "turn", lambda s: s["second_city_turn"]),
+    ("city3_turn_mean", "turn", lambda s: s["third_city_turn"]),
+    ("first_war_turn_mean", "turn", lambda s: s["first_war_declared_turn"]),
+    ("ended_turn_mean", "count", lambda s: s["per_episode_mean"]["ended_turn"]),
+    ("chops_per_game", "count", lambda s: s["per_episode_mean"]["chops"]),
+    ("legions_per_game", "count", lambda s: s["per_episode_mean"]["trained_legion"]),
+    ("trebuchets_per_game", "count", lambda s: s["per_episode_mean"]["trained_trebuchet"]),
+    ("battering_rams_per_game", "count", lambda s: s["per_episode_mean"]["trained_battering_ram"]),
+    ("siege_towers_per_game", "count", lambda s: s["per_episode_mean"]["trained_siege_tower"]),
+    ("upgrades_per_game", "count", lambda s: s["per_episode_mean"]["upgrades"]),
+    ("techs_completed_per_game", "count", lambda s: s["per_episode_mean"]["techs_completed"]),
+)
+_DIFF_LABELS = {
+    "win_rate": "승리율", "survival_rate": "생존율", "capital_capture_rate": "AI 수도 점령률",
+    "conquest_rate": "도시 점령(≥1)율", "declared_war_rate": "선전포고율", "mean_cities": "평균 도시 수",
+    "cities_captured_per_game": "판당 점령 도시", "city2_turn_mean": "2번째 도시 턴",
+    "city3_turn_mean": "3번째 도시 턴", "first_war_turn_mean": "첫 선전포고 턴",
+    "ended_turn_mean": "평균 종료 턴", "chops_per_game": "판당 벌목", "legions_per_game": "판당 군단병",
+    "trebuchets_per_game": "판당 트레뷰셋", "battering_rams_per_game": "판당 공성추",
+    "siege_towers_per_game": "판당 공성탑", "upgrades_per_game": "판당 업그레이드",
+    "techs_completed_per_game": "판당 완료 기술",
+}
+
+
+def _check_summary(s: Mapping[str, Any], who: str) -> None:
+    if s.get("schema") != SUMMARY_SCHEMA:
+        raise ValueError(f"{who} is not a strategy summary (schema {s.get('schema')!r})")
+    bad = forbidden_keys_in(s)
+    if bad:
+        raise ValueError(f"{who} carries forbidden keys {bad}")
+
+
+def _opening_diff(base: Sequence[Mapping[str, Any]], cand: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    b = [list(o["opening"]) for o in base]
+    c = [list(o["opening"]) for o in cand]
+    return {
+        "baseline_top": b[0] if b else None,
+        "candidate_top": c[0] if c else None,
+        "baseline_top_share": base[0]["share"] if base else None,
+        "candidate_top_share": cand[0]["share"] if cand else None,
+        "top1_match": bool(b and c and b[0] == c[0]),
+        "shared": [o for o in b if o in c],
+    }
+
+
+def compare_summary_cards(baseline: Mapping[str, Any], candidate: Mapping[str, Any], *,
+                          baseline_name: str = "baseline", candidate_name: str = "candidate") -> dict[str, Any]:
+    """Structured difference ``candidate - baseline`` of two ``summarize_traces`` results (S18).
+
+    Pure and read-only: it only reads the two summaries (themselves built from the player's own public actions
+    and outcomes), so it touches no observation, rule or RNG; summaries carrying ``FORBIDDEN_KEYS`` are rejected.
+    Rates are fractions (delta in fraction points); turn metrics are the mean over the episodes where the event
+    happened (``None`` when it never did, with the episode count in ``*_n``); ``bd`` also gives the Euclidean
+    (L2) distance between the two mean behaviour descriptors.
+    """
+    _check_summary(baseline, "baseline")
+    _check_summary(candidate, "candidate")
+    metrics: dict[str, dict[str, Any]] = {}
+    for key, kind, get in _DIFF_METRICS:
+        b, c = get(baseline), get(candidate)
+        row: dict[str, Any] = {"kind": kind}
+        if key == "ended_turn_mean":
+            row["unit"] = "turn"
+        if kind == "turn":
+            row.update(baseline_n=int(b["n"]), candidate_n=int(c["n"]))
+            b, c = b["mean"], c["mean"]
+        row.update(baseline=b, candidate=c,
+                   delta=None if b is None or c is None else round(float(c) - float(b), 4))
+        metrics[key] = row
+    bb = [float(x) for x in baseline["behavior_descriptor_mean"]]
+    cc = [float(x) for x in candidate["behavior_descriptor_mean"]]
+    if len(bb) != len(cc):
+        raise ValueError(f"behaviour descriptor sizes differ ({len(bb)} vs {len(cc)})")
+    bd_delta = [round(y - x, 4) for x, y in zip(bb, cc)]
+    l2 = float(np.sqrt(sum((y - x) ** 2 for x, y in zip(bb, cc))))
+
+    def side(s: Mapping[str, Any], name: str) -> dict[str, Any]:
+        return {"name": name, "episodes": int(s["episodes"]), "policies": list(s["policies"]),
+                "stages": list(s["stages"]), "difficulties": list(s.get("difficulties", ["deity"])),
+                "seeds": [int(x) for x in s["seeds"]]}
+
+    diff: dict[str, Any] = {
+        "schema": DIFF_SCHEMA,
+        "baseline": side(baseline, baseline_name),
+        "candidate": side(candidate, candidate_name),
+        "same_seeds": sorted(baseline["seeds"]) == sorted(candidate["seeds"]),
+        "same_setting": (list(baseline["stages"]) == list(candidate["stages"])
+                         and list(baseline.get("difficulties", ["deity"]))
+                         == list(candidate.get("difficulties", ["deity"]))),
+        "metrics": metrics,
+        "bd": {"baseline": bb, "candidate": cc, "delta": bd_delta, "l2": round(l2, 4)},
+        "openings": {
+            "build": _opening_diff(baseline["top_build_openings"], candidate["top_build_openings"]),
+            "tech": _opening_diff(baseline["top_tech_openings"], candidate["top_tech_openings"]),
+            "civic": _opening_diff(baseline.get("top_civic_openings", []), candidate.get("top_civic_openings", [])),
+        },
+    }
+    diff["forbidden_keys"] = len(forbidden_keys_in(diff))
+    return diff
+
+
+def _fmt_metric(row: Mapping[str, Any], which: str) -> str:
+    v = row[which]
+    if v is None:
+        return "없음" if row["kind"] == "turn" else "—"
+    if row["kind"] == "rate":
+        return f"{100.0 * v:.0f}%"
+    if row["kind"] == "turn":
+        return f"T{v:.1f} ({row[which + '_n']}판)"
+    if row.get("unit") == "turn":
+        return f"T{v:.1f}"
+    return f"{v:.2f}"
+
+
+def _fmt_delta(row: Mapping[str, Any]) -> str:
+    d = row["delta"]
+    if d is None:
+        return "—"
+    if row["kind"] == "rate":
+        return f"{100.0 * d:+.0f}%p"
+    if row["kind"] == "turn" or row.get("unit") == "turn":
+        return f"{d:+.1f}턴"
+    return f"{d:+.2f}"
+
+
+def format_comparison_card(diff: Mapping[str, Any]) -> str:
+    """Markdown comparison card of a ``compare_summary_cards`` result (L3 briefing / discovery report ready)."""
+    if diff.get("schema") != DIFF_SCHEMA:
+        raise ValueError(f"not a strategy diff (schema {diff.get('schema')!r})")
+    b, c = diff["baseline"], diff["candidate"]
+    bn = b["name"] or "/".join(b["policies"])
+    cn = c["name"] or "/".join(c["policies"])
+    setting = (f"{'/'.join(b['stages'])}{_diff_label([{'difficulty': d} for d in b['difficulties']])}"
+               f" · seeds {_seed_label(b['seeds'])} ({b['episodes']}판)")
+    if not (diff["same_seeds"] and diff["same_setting"]):
+        setting += (f" vs {'/'.join(c['stages'])}{_diff_label([{'difficulty': d} for d in c['difficulties']])}"
+                    f" · seeds {_seed_label(c['seeds'])} ({c['episodes']}판) ⚠️ 조건 다름")
+    lines = [
+        f"### 전략 비교 — {cn} vs {bn} · {setting}",
+        "",
+        f"| 지표 | {bn} | {cn} | Δ ({cn} − {bn}) |",
+        "|---|---|---|---|",
+    ]
+    for key, row in diff["metrics"].items():
+        lines.append(f"| {_DIFF_LABELS.get(key, key)} | {_fmt_metric(row, 'baseline')} | "
+                     f"{_fmt_metric(row, 'candidate')} | {_fmt_delta(row)} |")
+    bd = diff["bd"]
+
+    def vec(v: Sequence[float]) -> str:
+        return "[" + ", ".join(f"{x:.2f}" for x in v) + "]"
+
+    lines.append(f"| BD 평균 (확장·군사·벌목·탐험) | {vec(bd['baseline'])} | {vec(bd['candidate'])} | "
+                 f"{'[' + ', '.join(f'{x:+.2f}' for x in bd['delta']) + ']'} · L2 {bd['l2']:.3f} |")
+    lines.append("")
+    names = {"build": "빌드", "tech": "기술", "civic": "사회제도"}
+    for kind, od in diff["openings"].items():
+        if od["baseline_top"] is None and od["candidate_top"] is None:
+            continue
+
+        def op(seq: Sequence[str] | None, share: float | None) -> str:
+            return "—" if not seq else f"{' → '.join(seq)} ({100.0 * (share or 0.0):.0f}%)"
+
+        lines.append(f"- **{names[kind]} 오프닝 1위**: {bn} {op(od['baseline_top'], od['baseline_top_share'])}"
+                     f" · {cn} {op(od['candidate_top'], od['candidate_top_share'])}"
+                     f" — {'일치' if od['top1_match'] else '불일치'} (상위 공통 {len(od['shared'])}개)")
+    lines.append(f"- 공개 행동 기록 요약만 비교 (금지 키 {diff['forbidden_keys']}건)")
+    return "\n".join(lines) + "\n"
+
+
 def parse_seeds(spec: str) -> list[int]:
     """``"0:10"`` (start:stop, like ``range``) or ``"0,3,7"`` -> list of seeds."""
     spec = spec.strip()
@@ -513,9 +694,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-steps", type=int, default=None)
     ap.add_argument("--difficulty", default="deity", type=str.lower, choices=DIFFICULTY_CHOICES,
                     help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity")
+    ap.add_argument("--compare", default=None, metavar="BASE,CAND",
+                    help="S18: two policies 'baseline,candidate' (e.g. classic,conquest) -> comparison card over "
+                         "--seeds (default: --seed); --policy is ignored")
     args = ap.parse_args(argv)
     env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty})
-    if args.seeds is not None:
+    if args.compare is not None:
+        names = [x.strip() for x in args.compare.split(",")]
+        if len(names) != 2 or any(n not in POLICIES for n in names):
+            ap.error(f"--compare expects two of {POLICIES} as 'baseline,candidate', got {args.compare!r}")
+        seeds = parse_seeds(args.seeds) if args.seeds is not None else [args.seed]
+        sums = [summarize_traces([record_episode_trace(env, builtin_policy(n, sd), sd, policy_name=n,
+                                                       max_steps=args.max_steps) for sd in seeds])
+                for n in names]
+        out = compare_summary_cards(sums[0], sums[1], baseline_name=names[0], candidate_name=names[1])
+        sys.stdout.write(format_comparison_card(out))
+    elif args.seeds is not None:
         traces = [record_episode_trace(env, builtin_policy(args.policy, sd), sd, policy_name=args.policy,
                                        max_steps=args.max_steps) for sd in parse_seeds(args.seeds)]
         out: dict[str, Any] = summarize_traces(traces)
