@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #60 (A19)` + `PR #61 (S20)` + `PR #62 (H21)` 병합 기준 (`CONTRACT v0.3.5` · 2026-12-19)  
+> **최신화 기준**: `PR #63 (A20)` + `PR #64 (S21)` + `PR #65 (H22)` 병합 기준 (`CONTRACT v0.3.5` · 2026-12-19)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~12차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~13차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -17,11 +17,12 @@
 | 9차 | Gate-C (`c15_hp75→hp100→hp150→contact`) | `54.0 MiB` | `2.308 GB` (`6w×2e`) | `hp75` 71승(`best 31.25%`) → `hp100` 19승 → `hp150` 2승 → **`contact` 1승(최초 무제한 접촉 돌파!)** | ✅ 통과 |
 | 10차 | Gate-D (`A16` 다중 풀 혼합 `d16_hp100→hp150→contact`) | `54.0 MiB` | `2.344 GB` (`6w×2e`) | `d16_hp100` 52승(2.7배↑), `d16_hp150` 23승(11.5배↑ · 최초 보류 `best=6.25%` 돌파!), `d16_contact` 4승(4배↑) | ✅ 통과 (`hp150` 보류 돌파!) |
 | 11차 | Gate-E (`e17_contact` 3-풀 혼합 `50/30/20`, 40회) | `54.0 MiB` | `2.276 GiB` (`6w×2e`) | `A17` 풀별 로깅으로 SIL 독점 포착: `hp75` `21/97 (95.5%)`, `hp150` `1/128`, `contact` `0/237` | ⚠️ 확인 필요 (SIL 독점 진단 완료) |
-| **12차** | **Gate-F Step 1~2 (`f18_hp100`, `80/20`, 35회)** | **`54.0 MiB`** | **`2.336 GB` (`2228.15 MiB`, `-47.85 MiB`)** | **`A18` RAM 절감 실증** · `hp100` `38/504 (7.54%, 55.9%)` vs `hp75` `30/154 (44.1%)` · 보류 `best=0.125` 15회 정체 → Step 3 안전 보류 | ⚠️ 확인 필요 (`best < 0.18` 안전 중단) |
+| 12차 | Gate-F Step 1~2 (`f18_hp100`, `80/20`, 35회) | `54.0 MiB` | `2228.15 MiB` | `A18` RAM `-47.85 MiB` 실증 · `hp100` `38/504`, 보류 `best=0.125` 안전 중단 | ⚠️ 확인 필요 |
+| **13차** | **Gate-F2 (`rl.run_gate`, 균형 SIL + 셰이핑 `0.05`)** | **`54.0 MiB`** | **`2220.49 MiB`** (`worker_torch=false`) | **`f18_hp100` 최초 숙련도 게이트 돌파(`60/554` · 지속 `28승 46.7%` · `best=0.250`)** · 자동 승급 후 `f18_hp125` `24승(지속 10)`/`best=0.125` 안전 중단 | **✅ 통과 (`hp100` 돌파 · 무인 러너 검증!)** |
 
 ---
 
-## 1. 최신 코드 동기화 (`PR #60 + #61 + #62` 병합 후)
+## 1. 최신 코드 동기화 (`PR #63 + #64 + #65` 병합 후)
 
 ```bat
 cd %USERPROFILE%\vic666reg
@@ -31,45 +32,46 @@ git pull origin main
 
 ---
 
-## 2. [Gate-F2 · 지금 바로 무인 실행!] `rl.run_gate` + 균형 SIL + 잠재 셰이핑 (`A19`)
+## 2. [Gate-G · 지금 바로 무인 실행!] `S20` 시간 계단 + 집결 풀 6단계 (`A20`)
 
-> **필수 선행 파일 (`runs/`)**: `c15_hp75/best_ppo.pt`, `c15_tr_hp75.jsonl`, `c15_tr_hp100.jsonl`, `c15_va_hp100.jsonl`, `c15_tr_hp150.jsonl`, `c15_va_hp150.jsonl`  
-> **주의**: 12차 `f18_hp100`이 이미 35회 완료되어 있으므로, `--force` 없이 실행하면 기존 `0.125` 기록을 읽어 즉시 멈춥니다. **새 옵션(`--sil-balance-pools --shaping-coef 0.05`)으로 처음부터 재실행할 때는 `--force`를 사용하세요** (기존 결과는 `.bak-시각`으로 자동 백업됩니다!).
+> **주의**: 기존 `runs/c15_tr_contact.jsonl` · `runs/c15_va_contact.jsonl`을 자동 재사용합니다. **`--force`를 주면 이 두 파일까지 백업 후 재생성**하므로, 첫 실행에는 **`--force` 없이** 실행하세요!
 
 ```bat
-rem 1) 사전 점검 (Torch 미로드, 실행 계획 및 백업 대상 확인)
-python -m rl.run_gate --preset gate_f --sil-balance-pools --shaping-coef 0.05 --dry-run
+rem 1) 사전 점검 (Torch 미로드, 풀 생성·스텝·게이트 조건 확인)
+python -m rl.run_gate --preset gate_g --sil-balance-pools --shaping-coef 0.05 --dry-run
 
-rem 2) 무인 자동 실행 (Windows 절전 자동 방지 · 조건부 게이트 자동 분기 · runs/gate_logs/ 통합 로그)
-python -m rl.run_gate --preset gate_f --sil-balance-pools --shaping-coef 0.05 --force
-
-rem 3) 완료 후 폭발/지속 공성 및 풀별 SIL 요약 확인
-python -m rl.log_summary runs/f18_hp100/train.jsonl
+rem 2) Gate-G 6단계 무인 자동 실행 (k1 → k2 → k4 → k8 → assembly → contact)
+python -m rl.run_gate --preset gate_g --sil-balance-pools --shaping-coef 0.05
 ```
 
-- **자동 승급 조건 (`AND`)**: 주력 풀 누적 정복 `pool_conq["0"] >= 25` **AND** 보류 최고 `best_ppo_fitness >= 0.25` (4/16) 충족 시 `f18_hp100 → f18_hp125 → f18_hp150` 자동 진행, 미달 시 사유·요약 표를 출력하고 `exit 0` 안전 중단.
-- **중단 후 재개**: PC를 껐다 켠 뒤에는 `--force`를 빼고 실행하면 완료된 풀/스텝은 자동 스킵하고 미완료 스텝은 `--resume`으로 이어서 진행합니다.
+- 별도 CMD 창 실시간 감시 / 완료 후 요약:
+  ```bat
+  python -m rl.watch runs/g20_k1 --total 35 --interval 10
+  python -m rl.log_summary runs/g20_k1/train.jsonl
+  ```
+- **Gate-G 6단계 확정 조건 (`A20` · 단계당 35회, 직전 풀 `20%` 혼합 `0.80,0.20`)**:
+
+| 단계 | 턴 상한 | 승급 하한 (`best`) | 추가 조건 | 학습 풀 |
+|---|---:|---:|---|---|
+| `k1` | `4` | `0.50` | `pool_conq["0"] >= 25` | `g20_tr_cd_k1` (백지 시작) |
+| `k2` | `6` | `0.50` | — | `g20_tr_cd_k2` + `k1` |
+| `k4` | `10` | `0.45` | — | `g20_tr_cd_k4` + `k2` |
+| `k8` | `16` | `0.40` | — | `g20_tr_cd_k8` + `k4` |
+| `assembly` | `22` | `0.25` | — | `g20_tr_assembly` + `k8` |
+| `contact` | `30` | `0.1875` | — | `c15_tr_contact` + `assembly` |
 
 ---
 
-## 3. [Gate-G 예고 · `A20` 병합 직후] `S20` 역방향 $k$-턴 시간 계단 + 집결 풀 (`--preset gate_g`)
+## 3. [Gate-H 예고 · `A21` 병합 후] `difficulty="king"` (`T35` 고대 성벽 ON, `S21 §5.1`)
 
-`S20` 실측 결과, HP가 비슷한 `hp150`은 기준선도 `63%`인 반면 시간 계단 $k=1,2,4,8$은 **정복 기준선 `100% / 100% / 100% / 97%`**(중앙값 정확히 `1/2/4/8`턴)로 학습 신호 품질이 압도적이며, `assembly`(4기·2칸, `47%`)가 `contact`(`37%`)와의 위치 절벽을 절반으로 나눕니다. `A20`이 `rl/relay.py` 및 `rl/run_gate.py --preset gate_g`를 연결하면 아래 계단으로 즉시 진입합니다:
+`S21` 실측 결과 `king`은 `prince`와 함락 중앙값이 같아(`1/2/4/8`턴) 창은 동일하게 쓰되, 고대 성벽(`T35`) 때문에 시드당 점령률이 `12.6%`로 낮아져 풀 생성 시도 예산 `size × 10` 이상과 낮춘 상대 게이트가 필요합니다(`A21` `--preset gate_h`로 제공 예정):
 
-| 단계 | 풀 (`S20 §5.1` 확정) | 정복 기준선 / 무작위 | `relay_max_turns` | 상대 승급 게이트 제안 |
-|---|---|---:|---:|---|
-| 1 | $k=1$ (`turns_before_capture=1`) | `100%` / `17.7%` | `4` | 무작위 3배↑ & 기준선 50%↑ (`≥ 55%`) |
-| 2 | $k=2$ (`turns_before_capture=2`) | `100%` / `5.7%` | `6` | `≥ 50%` |
-| 3 | $k=4$ (`turns_before_capture=4`) | `100%` / `0.7%` | `10` | `≥ 50%` |
-| 4 | $k=8$ (`turns_before_capture=8`) | `97%` / `0.0%` | `16` | `≥ 45%` |
-| 5 | `assembly` (`min_units=4, max_dist=2`) | `47%` / `1.7%` | `22` | `≥ 25%` (기준선의 ~53%) |
-| 6 | `contact` (`min_units=2, max_dist=3`) | `37%` / `0.0%` | `30` | `≥ 18.75%` (3/16, 기준선의 ~50%) |
-
----
-
-## 4. [참고 · 수동 레퍼런스] Gate-F 개별 명령 (필요 시 수동 실행용)
-
-```bat
-set "OPT=--env sim --stage medieval --difficulty prince --profile local_rtx3050 --workers 6 --envs-per-worker 2 --steps 512 --mode sparse --sil-coef 0.1 --sil-capacity 8192 --sil-updates 2 --sil-balance-pools --shaping-coef 0.05 --amp --lr 1e-4 --lr-schedule adaptive --target-kl 0.02 --eval-jobs 4 --eval-interval 5 --eval-seeds 16 --compact-log"
-python -m rl.ppo %OPT% --updates 35 --env-seed-start 50000000 --relay-pool runs/c15_tr_hp100.jsonl,runs/c15_tr_hp75.jsonl --relay-pool-weights 0.80,0.20 --eval-relay-pool runs/c15_va_hp100.jsonl --relay-max-turns 14 --init-weights runs/c15_hp75/best_ppo.pt --out runs/f18_hp100
-```
+| 단계 | 풀 (`king`, `S21 §5.1`) | 정복 기준선 / 무작위 | `relay_max_turns` | 승급 게이트 |
+|---|---|---:|---:|---:|
+| 1 | $k=1$ | `100%` / `10.0%` | `4` | `0.50` |
+| 2 | $k=2$ | `100%` / `6.0%` | `6` | `0.50` |
+| 3 | $k=4$ | `97%` / `0.7%` | `10` | `0.48` |
+| 4 | $k=8$ | `93%` / `0.0%` | `16` | `0.47` |
+| (선택) 4.5 | `hp150` | `40%` / `0.7%` | `18` | `0.20` |
+| 5 | `assembly` (`4기·2칸`) | `33%` / `0.7%` | `22` | `0.17` |
+| 6 | `contact` (`2기·3칸`) | `27%` / `0.0%` | `30` | `0.13` |
