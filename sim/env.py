@@ -96,6 +96,10 @@ _ARRAY_FIELDS = (
     "explored", "visible", "mem_owner", "mem_village", "mem_camp",
 )
 _SNAPSHOT_VERSION = 1
+# S17 (S16 §6.1): the interface contract the simulator rules follow. Written as the top-level
+# ``"contract_version"`` key of export_snapshot() so that pools taken under other rules (e.g. v0.3.4 medieval
+# walls 300) can be told apart; it is NOT part of the state, so state_hash() / observations are unchanged.
+CONTRACT_VERSION = "0.3.5"
 # S08: value v in 0..3 -> one-hot of (v == 1, v == 2, v == 3); any other int8 value -> all zeros
 _ONEHOT3 = np.zeros((256, 3), dtype=np.float32)
 _ONEHOT3[1, 0] = _ONEHOT3[2, 1] = _ONEHOT3[3, 2] = 1.0
@@ -215,6 +219,12 @@ class Civ6EraEnv:
         return obs, reward, bool(self.terminated), bool(self.truncated), info
 
     def export_snapshot(self) -> dict[str, Any]:
+        """Full JSON-serialisable state plus the top-level ``"contract_version"`` key (S17)."""
+        snap = self._export_state()
+        snap["contract_version"] = CONTRACT_VERSION
+        return snap
+
+    def _export_state(self) -> dict[str, Any]:
         w = self._w()
         state = {
             "version": _SNAPSHOT_VERSION,
@@ -246,17 +256,24 @@ class Civ6EraEnv:
         }
         return state
 
-    def load_snapshot(self, snap: dict[str, Any]) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    def load_snapshot(self, snap: dict[str, Any], *,
+                      require_version: bool = False) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
         """Restore a state produced by :meth:`export_snapshot` (alias of ``reset(options={"snapshot": snap})``).
 
         Accepts the dict itself or its JSON text; the stage/config must match this env.
+        S17: ``require_version=True`` refuses (``ValueError``) a snapshot whose ``"contract_version"`` is not
+        :data:`CONTRACT_VERSION` -- including a pre-S17 snapshot without the key. The default (``False``)
+        restores every snapshot as before; the key is never read into the state.
         """
         if isinstance(snap, (str, bytes)):
             snap = json.loads(snap)
+        if require_version and snap.get("contract_version") != CONTRACT_VERSION:
+            raise ValueError(f"snapshot contract_version {snap.get('contract_version')!r} != "
+                             f"simulator {CONTRACT_VERSION!r}")
         return self.reset(options={"snapshot": snap})
 
     def state_hash(self) -> str:
-        snap = self.export_snapshot()
+        snap = self._export_state()  # S17: without the contract_version tag (pre-S17 hashes unchanged)
         blob = json.dumps(snap, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return hashlib.sha256(blob.encode("ascii")).hexdigest()
 

@@ -126,6 +126,9 @@ def test_bands_read_public_information_only(contact_world: Any) -> None:
 def test_default_ladder_is_byte_identical_to_pre_s15() -> None:
     lad = _ladder()
     assert list(lad) == [None, 100, 50, 25]
+    # S17 🔄: snapshots now carry a top-level "contract_version" tag (not part of the state); the stored pre-S15
+    # digest covers the state, so the tag is checked and set aside before hashing
+    assert {v.pop("contract_version") for v in lad.values()} == {"0.3.5"}
     digest = hashlib.sha256(json.dumps([[str(k), v] for k, v in lad.items()], sort_keys=True).encode()).hexdigest()
     assert digest[:24] == DEFAULT_LADDER_DIGEST
 
