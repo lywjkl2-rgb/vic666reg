@@ -57,6 +57,9 @@ def siege_table(rows):
                 count += size
                 weighted += size * value
         stem = (last.get("relay_pool_stems") or {}).get(key, "")
+        countdowns = last.get("relay_pool_countdowns") or []
+        if key.isdecimal() and int(key) < len(countdowns) and countdowns[int(key)]:
+            stem += " (k=" + ",".join(map(str, countdowns[int(key)])) + ")"
         cols = [
             key + " " + stem,
             str(n),

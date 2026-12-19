@@ -596,7 +596,9 @@ def adaptive_lr(lr, approx_kl, target_kl, fraction=1.0):
     return min(3e-4, max(1e-5, lr))
 
 
-def _inspect_relay_pools(pool_paths, eval_relay_pool, stage, difficulty):
+def _inspect_relay_pools(
+    pool_paths, eval_relay_pool, stage, difficulty, *, include_countdowns=False
+):
     """Extract pool metadata and seed overlap, then let training pools leave scope."""
     loaded_pools = (
         load_pools(pool_paths, stage, difficulty, metadata_only=True)
@@ -618,7 +620,16 @@ def _inspect_relay_pools(pool_paths, eval_relay_pool, stage, difficulty):
         hold = load_pool(eval_relay_pool, stage, difficulty)
         training_seeds = {s["seed"] for pool in loaded_pools for s in pool}
         overlap = len(training_seeds & {s["seed"] for s in hold})
-    return pool_modes, pool_versions, overlap, hold
+    result = pool_modes, pool_versions, overlap, hold
+    if include_countdowns:
+        countdowns = [
+            sorted(
+                {s["turns_before_capture"] for s in pool if "turns_before_capture" in s}
+            )
+            for pool in loaded_pools
+        ]
+        return *result, countdowns or None
+    return result
 
 
 def train(
@@ -691,8 +702,8 @@ def train(
     eval_hash = pool_digest(eval_relay_pool)
     overlap = None
     validation_factory = factory
-    pool_modes, pool_versions, overlap, hold = _inspect_relay_pools(
-        pool_paths, eval_relay_pool, stage, difficulty
+    pool_modes, pool_versions, overlap, hold, countdowns = _inspect_relay_pools(
+        pool_paths, eval_relay_pool, stage, difficulty, include_countdowns=True
     )
     if hold is not None:
         validation_factory = partial(
@@ -995,6 +1006,7 @@ def train(
                 relay_pools=[str(p) for p in pool_paths] if pool_paths else None,
                 relay_pool_weights=pool_weights,
                 relay_pool_modes=pool_modes,
+                relay_pool_countdowns=countdowns,
                 relay_pool_contract_versions=pool_versions,
                 relay_sha256=pool_hash,
                 relay_max_turns=relay_max_turns,
