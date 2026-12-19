@@ -185,8 +185,11 @@ def _make_strategy_summary(
         "second_city_turn": {"mean": 20.0, "n": 20},
         "third_city_turn": {"mean": None, "n": 0},
         "first_war_declared_turn": {"mean": 25.0 if cap > 0 else None, "n": 18 if cap > 0 else 0},
-        "bd_mean": bd,
-        "openings": {"build": [], "tech": [], "civic": []},
+        "behavior_descriptor_mean": bd,
+        "top_build_openings": [],
+        "top_tech_openings": [],
+        "top_civic_openings": [],
+        "forbidden_keys": 0,
     }
 
 
