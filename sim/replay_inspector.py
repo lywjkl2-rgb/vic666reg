@@ -529,6 +529,22 @@ def _opening_diff(base: Sequence[Mapping[str, Any]], cand: Sequence[Mapping[str,
     }
 
 
+def _bd_mean(s: Mapping[str, Any], who: str) -> list[float]:
+    """``behavior_descriptor_mean`` (``summarize_traces``); S19: also the ``bd_mean`` alias that the
+    ``eval/discovery_report.py`` fallback renderer and its fixtures use."""
+    v = s.get("behavior_descriptor_mean", s.get("bd_mean"))
+    if v is None:
+        raise ValueError(f"{who} summary has no behavior_descriptor_mean / bd_mean")
+    return [float(x) for x in v]
+
+
+def _openings(s: Mapping[str, Any], kind: str) -> list[Mapping[str, Any]]:
+    """``top_<kind>_openings``; S19: also ``openings[<kind>]`` (the ``eval/discovery_report.py`` fixture shape)."""
+    if f"top_{kind}_openings" in s:
+        return list(s[f"top_{kind}_openings"])
+    return list((s.get("openings") or {}).get(kind) or [])
+
+
 def compare_summary_cards(baseline: Mapping[str, Any], candidate: Mapping[str, Any], *,
                           baseline_name: str = "baseline", candidate_name: str = "candidate") -> dict[str, Any]:
     """Structured difference ``candidate - baseline`` of two ``summarize_traces`` results (S18).
@@ -553,8 +569,8 @@ def compare_summary_cards(baseline: Mapping[str, Any], candidate: Mapping[str, A
         row.update(baseline=b, candidate=c,
                    delta=None if b is None or c is None else round(float(c) - float(b), 4))
         metrics[key] = row
-    bb = [float(x) for x in baseline["behavior_descriptor_mean"]]
-    cc = [float(x) for x in candidate["behavior_descriptor_mean"]]
+    bb = _bd_mean(baseline, "baseline")
+    cc = _bd_mean(candidate, "candidate")
     if len(bb) != len(cc):
         raise ValueError(f"behaviour descriptor sizes differ ({len(bb)} vs {len(cc)})")
     bd_delta = [round(y - x, 4) for x, y in zip(bb, cc)]
@@ -575,11 +591,8 @@ def compare_summary_cards(baseline: Mapping[str, Any], candidate: Mapping[str, A
                          == list(candidate.get("difficulties", ["deity"]))),
         "metrics": metrics,
         "bd": {"baseline": bb, "candidate": cc, "delta": bd_delta, "l2": round(l2, 4)},
-        "openings": {
-            "build": _opening_diff(baseline["top_build_openings"], candidate["top_build_openings"]),
-            "tech": _opening_diff(baseline["top_tech_openings"], candidate["top_tech_openings"]),
-            "civic": _opening_diff(baseline.get("top_civic_openings", []), candidate.get("top_civic_openings", [])),
-        },
+        "openings": {k: _opening_diff(_openings(baseline, k), _openings(candidate, k))
+                     for k in ("build", "tech", "civic")},
     }
     diff["forbidden_keys"] = len(forbidden_keys_in(diff))
     return diff

@@ -712,7 +712,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--what-if", default="", help=f"S15 probe-only counterfactuals, comma list of {WHAT_IFS}")
     ap.add_argument("--no-cover-upkeep", action="store_true",
                     help="S15 probe: keep the player's gold (bankruptcy may disband the free army, S06/S07 set-up)")
+    ap.add_argument("--cliff", action="store_true",
+                    help="S19: hp75/hp100/hp125/hp150/contact cliff physics (medieval, conquest-built starts, "
+                         "--difficulty defaults to prince)")
+    ap.add_argument("--cliff-n", type=int, default=25, help="S19: starts per cliff point")
+    ap.add_argument("--cliff-seed-start", type=int, default=1_400_000)
+    ap.add_argument("--cliff-max-seeds", type=int, default=800)
+    ap.add_argument("--cliff-horizon", type=int, default=30)
+    ap.add_argument("--random-repeats", type=int, default=10)
     args = ap.parse_args(argv)
+    if args.cliff:
+        return _cliff_main(args)
     if args.probe is not None:
         return _probe_main(args)
     if args.difficulty is not None:
@@ -767,6 +777,317 @@ def _probe_main(args: argparse.Namespace) -> int:
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(recs, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+# ---------------------------------------------------------------- S19: hp75 -> contact cliff physics
+CLIFF_SCHEMA = "vic666reg.hp_cliff/1"
+CLIFF_POINTS: tuple[int | None, ...] = (75, 100, 125, 150, None)  # max_known_hp of the reverse-curriculum pools
+CLIFF_WINDOWS = (10, 14, 18, 22, 30)  # relay_max_turns used by the Gate-D/E/F ladders, and the 30-turn cap
+BOMBARD_UNITS = ("CATAPULT", "TREBUCHET")
+
+
+def cliff_label(point: int | None) -> str:
+    return "contact" if point is None else f"hp{point}"
+
+
+def collect_cliff_snapshots(*, difficulty: str = "prince", n: int = 25, seed_start: int = 1_400_000,
+                            max_seeds: int = 800, points: Sequence[int | None] = CLIFF_POINTS,
+                            max_turn: int = 79) -> dict[str, list[dict[str, Any]]]:
+    """Reverse-curriculum starts exactly as ``python -m rl.relay --target siege_contact --policies conquest
+    --max-known-hp <t>`` builds them (medieval, ``max_turn=79``, live and in-horizon only), one ladder pass per
+    seed (``play_to_siege_ladder`` is byte-identical to per-threshold ``play_to_siege_contact``).
+
+    Returns ``{"hp75": [...], ..., "contact": [...]}`` with up to ``n`` snapshots each (seeds ascending)."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.snapshot_pool import play_to_siege_ladder
+
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    out: dict[int | None, list[dict[str, Any]]] = {t: [] for t in points}
+    for seed in range(seed_start, seed_start + max_seeds):
+        pending = [t for t in points if len(out[t]) < n]
+        if not pending:
+            break
+        hits = play_to_siege_ladder(env, VICClassicConquestPolicy().select_action, seed, thresholds=pending,
+                                    max_turn=max_turn)
+        for t, snap in hits.items():
+            if snap["decision"]["done"] or snap["turn"] >= int(env.max_turns):
+                continue
+            out[t].append(snap)
+    return {cliff_label(t): v for t, v in out.items()}
+
+
+def _unit_key(w: World, u: Mapping[str, Any]) -> str:
+    return str(w.r.items[u["type"]]["key"])
+
+
+def cliff_state(w: World, point: int | None) -> dict[str, Any] | None:
+    """Physics of a cliff start (DIAGNOSTIC ONLY: reads the target capital's true HP and the AI's units).
+
+    The target is the capital that made the start a ``siege_contact`` start (public ``known_cities`` memory,
+    same bound); everything else is hidden state for the developer report."""
+    from sim.snapshot_pool import siege_contact
+    from sim.world import UNIT_CLASS_CAVALRY, UNIT_CLASS_MELEE
+
+    hit = siege_contact(w, 2, 3, point)
+    if hit is None:
+        return None
+    cid = int(hit["city_id"])
+    city = w.cities[cid]
+    r0, c0 = city["r"], city["c"]
+    own = [u for u in w.units_of(PLAYER).values() if w.is_combat(u["type"])]
+    near = [u for u in own if dist(u["r"], u["c"], r0, c0) <= 3]
+    melee_adj = [u for u in own if dist(u["r"], u["c"], r0, c0) == 1
+                 and w.it_class[u["type"]] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY)]
+    support = Counter(_unit_key(w, u) for u in w.units_of(PLAYER).values()
+                      if dist(u["r"], u["c"], r0, c0) <= 3)
+    owner = int(city["owner"])
+    return {
+        "city_id": cid,
+        "target": owner,
+        "turn": int(w.turn),
+        "known_hp": float(w.known_cities[cid]["hp"]),
+        "city_hp": int(city["hp"]),
+        "wall_hp": int(city.get("wall_hp", 0)),
+        "total_hp": int(w.city_total_hp(city)),
+        "max_total_hp": int(w.city_max_hp(city)),
+        "wall_level": int(w.wall_level(city)),
+        "under_siege": bool(w.under_siege(city)),
+        "own_combat_r3": len(near),
+        "own_combat_total": len(own),
+        "own_melee_adjacent": len(melee_adj),
+        "own_hp_r3": int(sum(int(u["hp"]) for u in near)),
+        "siege_tower_r3": int(support.get("SIEGE_TOWER", 0)),
+        "ram_r3": int(support.get("BATTERING_RAM", 0)),
+        "bombard_r3": int(sum(support.get(k, 0) for k in BOMBARD_UNITS)),
+        "ai_combat_r3": _combat_units(w, owner, city, 3),
+        "ai_combat_total": _combat_units(w, owner),
+    }
+
+
+def cliff_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
+                  point: int | None, *, horizon: int = 30) -> dict[str, Any] | None:
+    """Load ``snap`` and play ``policy_fn`` for at most ``horizon`` turns (or to the episode end).
+
+    Records the target capital's fall (owner -> player, or razed) and its HP budget: damage the player dealt
+    (city / wall HP), damage from others, and end-of-turn regeneration. Read-only: per-instance wrappers call
+    the original ``_damage_city`` / ``_heal_city`` with the same arguments and draw no random numbers, so the
+    trajectory is identical with or without them."""
+    obs, _ = env.load_snapshot(dict(snap))
+    w = env.world
+    st = cliff_state(w, point)
+    if st is None:
+        return None
+    cid, t0 = st["city_id"], int(w.turn)
+    acc = Counter()
+    orig_damage, orig_heal = w._damage_city, w._heal_city
+
+    def damage(city: dict[str, Any], dmg: float, attacker: int, *args: Any, **kw: Any) -> None:
+        if city["id"] != cid:
+            return orig_damage(city, dmg, attacker, *args, **kw)
+        hp0, wall0 = int(city["hp"]), int(city.get("wall_hp", 0))
+        orig_damage(city, dmg, attacker, *args, **kw)
+        who = "player" if attacker == PLAYER else "other"
+        acc[f"{who}_city_dmg"] += hp0 - int(city["hp"])
+        acc[f"{who}_wall_dmg"] += wall0 - int(city.get("wall_hp", 0))
+        acc[f"{who}_hits"] += 1
+
+    def heal(city: dict[str, Any]) -> None:
+        if city["id"] != cid:
+            return orig_heal(city)
+        hp0, wall0 = int(city["hp"]), int(city.get("wall_hp", 0))
+        sieged = w.medieval and w.under_siege(city)
+        orig_heal(city)
+        acc["city_heal"] += int(city["hp"]) - hp0
+        acc["wall_heal"] += int(city.get("wall_hp", 0)) - wall0
+        acc["heal_turns"] += 1
+        acc["sieged_turns"] += int(sieged)
+
+    w._damage_city, w._heal_city = damage, heal  # type: ignore[method-assign]
+    fell_turn: int | None = None
+    hp_by_turn = [st["total_hp"]]
+    last_turn = t0
+    try:
+        while not env.done and w.turn - t0 < horizon:
+            obs, *_ = env.step(int(policy_fn(obs)))
+            city = w.cities.get(cid)
+            if city is None or int(city["owner"]) != st["target"]:  # taken (or razed / lost to someone else)
+                fell_turn = int(w.turn) - t0
+                break
+            if w.turn != last_turn:
+                hp_by_turn.append(int(w.city_total_hp(city)))
+                last_turn = int(w.turn)
+    finally:
+        del w._damage_city, w._heal_city
+    city = w.cities.get(cid)
+    taken = city is not None and int(city["owner"]) == PLAYER
+    elapsed = max(1, int(w.turn) - t0 + (1 if taken else 0))
+    return {
+        **st,
+        "fell": bool(taken),
+        "fell_turn": fell_turn if taken else None,
+        "turns_played": int(w.turn) - t0,
+        "remaining_turns": int(env.max_turns) - t0 + 1,
+        "end_total_hp": None if taken or city is None else int(w.city_total_hp(city)),
+        "player_city_dmg": int(acc["player_city_dmg"]),
+        "player_wall_dmg": int(acc["player_wall_dmg"]),
+        "player_hits": int(acc["player_hits"]),
+        "other_dmg": int(acc["other_city_dmg"] + acc["other_wall_dmg"]),
+        "city_heal": int(acc["city_heal"]),
+        "wall_heal": int(acc["wall_heal"]),
+        "heal_turns": int(acc["heal_turns"]),
+        "sieged_turns": int(acc["sieged_turns"]),
+        "dmg_per_turn": round((acc["player_city_dmg"] + acc["player_wall_dmg"]) / elapsed, 3),
+        "heal_per_turn": round((acc["city_heal"] + acc["wall_heal"]) / elapsed, 3),
+        "hp_by_turn": hp_by_turn,
+    }
+
+
+def _mean(xs: Sequence[float]) -> float | None:
+    return round(float(np.mean(xs)), 3) if xs else None
+
+
+def _median(xs: Sequence[float]) -> float | None:
+    return round(float(np.median(xs)), 3) if xs else None
+
+
+def summarize_cliff(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequence[Mapping[str, Any]]],
+                    *, windows: Sequence[int] = CLIFF_WINDOWS) -> dict[str, Any]:
+    """Per-point start physics (``starts``: ``cliff_state`` dicts) and per-policy outcome rows."""
+    def frac(xs: Sequence[bool]) -> float | None:
+        return round(sum(1 for x in xs if x) / len(xs), 4) if xs else None
+
+    phys = {
+        "n": len(starts),
+        "turn_mean": _mean([s["turn"] for s in starts]),
+        "remaining_turns_mean": _mean([80 - s["turn"] + 1 for s in starts]),
+        "known_hp_mean": _mean([s["known_hp"] for s in starts]),
+        "total_hp_mean": _mean([s["total_hp"] for s in starts]),
+        "total_hp_median": _median([s["total_hp"] for s in starts]),
+        "city_hp_mean": _mean([s["city_hp"] for s in starts]),
+        "wall_hp_mean": _mean([s["wall_hp"] for s in starts]),
+        "walls_standing_rate": frac([s["wall_hp"] > 0 for s in starts]),
+        "medieval_walls_rate": frac([s["wall_level"] >= 2 for s in starts]),
+        "known_vs_true_gap_mean": _mean([s["total_hp"] - s["known_hp"] for s in starts]),
+        "own_combat_r3_mean": _mean([s["own_combat_r3"] for s in starts]),
+        "own_melee_adjacent_mean": _mean([s["own_melee_adjacent"] for s in starts]),
+        "under_siege_rate": frac([s["under_siege"] for s in starts]),
+        "siege_tower_rate": frac([s["siege_tower_r3"] > 0 for s in starts]),
+        "bombard_rate": frac([s["bombard_r3"] > 0 for s in starts]),
+        "ai_combat_r3_mean": _mean([s["ai_combat_r3"] for s in starts]),
+        "ai_combat_total_mean": _mean([s["ai_combat_total"] for s in starts]),
+    }
+    pol: dict[str, Any] = {}
+    for name, rs in runs.items():
+        rs = [r for r in rs if r is not None]
+        fell = [r for r in rs if r["fell"]]
+        pol[name] = {
+            "runs": len(rs),
+            "fell": len(fell),
+            "fall_rate": frac([r["fell"] for r in rs]),
+            "fall_within": {str(k): frac([r["fell"] and r["fell_turn"] is not None and r["fell_turn"] <= k
+                                          for r in rs]) for k in windows},
+            "fall_turn_median": _median([r["fell_turn"] for r in fell if r["fell_turn"] is not None]),
+            "dmg_per_turn_mean": _mean([r["dmg_per_turn"] for r in rs]),
+            "heal_per_turn_mean": _mean([r["heal_per_turn"] for r in rs]),
+            "net_per_turn_mean": _mean([r["dmg_per_turn"] - r["heal_per_turn"] for r in rs]),
+            "sieged_turn_share": (round(sum(r["sieged_turns"] for r in rs) / max(1, sum(r["heal_turns"] for r in rs)), 4)
+                                  if rs else None),
+            "fall_rate_by_start": {
+                "melee_adjacent>=1": frac([r["fell"] for r in rs if r["own_melee_adjacent"] >= 1]),
+                "melee_adjacent=0": frac([r["fell"] for r in rs if r["own_melee_adjacent"] == 0]),
+                "under_siege": frac([r["fell"] for r in rs if r["under_siege"]]),
+                "not_under_siege": frac([r["fell"] for r in rs if not r["under_siege"]]),
+                "own_r3>=4": frac([r["fell"] for r in rs if r["own_combat_r3"] >= 4]),
+                "own_r3<4": frac([r["fell"] for r in rs if r["own_combat_r3"] < 4]),
+            },
+            "wall_dmg_share": (round(sum(r["player_wall_dmg"] for r in rs)
+                                     / max(1, sum(r["player_wall_dmg"] + r["player_city_dmg"] for r in rs)), 4)
+                               if rs else None),
+        }
+    return {"schema": CLIFF_SCHEMA, "physics": phys, "policies": pol}
+
+
+def run_cliff(snaps: Mapping[str, Sequence[Mapping[str, Any]]], *, difficulty: str = "prince",
+              random_repeats: int = 10, horizon: int = 30) -> dict[str, Any]:
+    """``collect_cliff_snapshots`` output -> ``{label: summarize_cliff(...)}`` with VIC-Random (``random_repeats``
+    seeds per start) and VIC-Classic conquest (one deterministic run per start)."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.random_agent import VICRandomPolicy
+
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    out: dict[str, Any] = {}
+    for label, pool in snaps.items():
+        point = None if label == "contact" else int(label[2:])
+        starts: list[dict[str, Any]] = []
+        runs: dict[str, list[dict[str, Any] | None]] = {"conquest": [], "random": []}
+        for snap in pool:
+            env.load_snapshot(dict(snap))
+            st = cliff_state(env.world, point)
+            if st is None:
+                continue
+            starts.append(st)
+            runs["conquest"].append(cliff_rollout(env, snap, VICClassicConquestPolicy().select_action, point,
+                                                  horizon=horizon))
+            for k in range(random_repeats):
+                runs["random"].append(cliff_rollout(env, snap, VICRandomPolicy(k).select_action, point,
+                                                    horizon=horizon))
+        out[label] = summarize_cliff(starts, runs)
+    return out
+
+
+def format_cliff_tables(res: Mapping[str, Mapping[str, Any]]) -> str:
+    labels = list(res)
+    p = {k: v["physics"] for k, v in res.items()}
+
+    def f(x: Any, pct: bool = False) -> str:
+        if x is None:
+            return "—"
+        return f"{100.0 * x:.0f}%" if pct else f"{x:g}"
+
+    rows = [
+        ("스냅샷 수", "n", False), ("시작 턴 평균", "turn_mean", False), ("남은 턴 평균", "remaining_turns_mean", False),
+        ("공개 기억 HP 평균", "known_hp_mean", False), ("실제 총 HP 평균", "total_hp_mean", False),
+        ("실제 총 HP 중앙값", "total_hp_median", False), ("도시 HP 평균", "city_hp_mean", False),
+        ("성벽 HP 평균", "wall_hp_mean", False), ("성벽 잔존 비율", "walls_standing_rate", True),
+        ("실제 − 기억 HP 평균", "known_vs_true_gap_mean", False),
+        ("거리≤3 아군 전투 유닛", "own_combat_r3_mean", False), ("인접 근접/기병", "own_melee_adjacent_mean", False),
+        ("포위(under_siege) 성립", "under_siege_rate", True), ("공성탑 동반", "siege_tower_rate", True),
+        ("투석기/트레뷰셋 동반", "bombard_rate", True), ("AI 전투 유닛 (수도 3칸)", "ai_combat_r3_mean", False),
+        ("AI 전투 유닛 (전체)", "ai_combat_total_mean", False),
+    ]
+    lines = ["| 시작 물리 | " + " | ".join(labels) + " |", "|---|" + "---|" * len(labels)]
+    for name, key, pct in rows:
+        lines.append(f"| {name} | " + " | ".join(f(p[k][key], pct) for k in labels) + " |")
+    lines.append("")
+    for pol in ("conquest", "random"):
+        lines.append(f"| {pol} | " + " | ".join(labels) + " |")
+        lines.append("|---|" + "---|" * len(labels))
+        q = {k: res[k]["policies"][pol] for k in labels}
+        lines.append("| 함락 / 실행 | " + " | ".join(f"{q[k]['fell']}/{q[k]['runs']}" for k in labels) + " |")
+        for wdw in CLIFF_WINDOWS:
+            lines.append(f"| ≤{wdw}턴 함락률 | " + " | ".join(f(q[k]["fall_within"][str(wdw)], True)
+                                                       for k in labels) + " |")
+        for name, key, pct in (("함락 턴 중앙값", "fall_turn_median", False),
+                               ("턴당 아군 피해량", "dmg_per_turn_mean", False),
+                               ("턴당 회복량", "heal_per_turn_mean", False),
+                               ("턴당 순감소 (피해−회복)", "net_per_turn_mean", False),
+                               ("포위로 회복 차단된 턴 비율", "sieged_turn_share", True),
+                               ("피해 중 성벽 몫", "wall_dmg_share", True)):
+            lines.append(f"| {name} | " + " | ".join(f(q[k][key], pct) for k in labels) + " |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _cliff_main(args: argparse.Namespace) -> int:
+    snaps = collect_cliff_snapshots(difficulty=args.difficulty or "prince", n=args.cliff_n,
+                                    seed_start=args.cliff_seed_start, max_seeds=args.cliff_max_seeds)
+    res = run_cliff(snaps, difficulty=args.difficulty or "prince", random_repeats=args.random_repeats,
+                    horizon=args.cliff_horizon)
+    sys.stdout.write(format_cliff_tables(res) + "\n")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
     return 0
 
 
