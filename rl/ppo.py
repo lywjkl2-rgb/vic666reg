@@ -83,6 +83,37 @@ def entropy_schedule(progress):
     return 0.005 + 0.015 * (1 - min(1.0, max(0.0, progress)))
 
 
+def frontline_stats(obs):
+    """Return active decision count and frontline share over public rollout rows."""
+    # Minimal diagnostic environments may omit entity observations entirely.
+    if not {"units", "units_mask", "cities", "cities_mask"}.issubset(obs):
+        return 0, None
+    units, cities = obs["units"], obs["cities"]
+    active = obs["units_mask"][..., 0].astype(bool) & (units[..., 0, 0] > 0.5)
+    count = int(active.sum())
+    if not count:
+        return 0, None
+
+    def nearby(offsets, radius):
+        dr, dc = np.moveaxis(np.rint(offsets * 16), -1, 0)
+        return (abs(dr) <= radius) & (abs(dc) <= radius) & (abs(dr + dc) <= radius)
+
+    capitals = (
+        obs["cities_mask"].astype(bool)
+        & (cities[..., 1] < 0.5)
+        & (cities[..., 2] < 0.5)
+        & (cities[..., 3] > 0.5)
+        & nearby(cities[..., 4:6], 3)
+    )
+    enemies = (
+        obs["units_mask"].astype(bool)
+        & (units[..., 1] < 0)
+        & nearby(units[..., 9:11], 2)
+    )
+    frontline = active & (capitals.any(axis=-1) | enemies.any(axis=-1))
+    return count, int(frontline.sum()) / count
+
+
 def rollout_steps(stage, steps=None):
     if steps is not None:
         return steps
@@ -381,6 +412,9 @@ class PPO:
             and getattr(env, "stage", "ancient") in ("classical", "medieval")
             else None
         )
+        self.rollout_unit_decisions, self.rollout_frontline_unit_ratio = (
+            frontline_stats(buffer)
+        )
         last = forward(tensors(obs, self.rollout_device))[1][:, 0].cpu()
         actions, old, values, r, terms, truncs, finals = map(torch.stack, zip(*rows))
         adv, returns = gae(
@@ -631,13 +665,13 @@ class PPO:
         }
 
 
-def adaptive_lr(lr, approx_kl, target_kl, fraction=1.0):
+def adaptive_lr(lr, approx_kl, target_kl, fraction=1.0, *, max_lr=3e-4):
     """Use a stronger reduction when the guard rejects most of an update."""
     if approx_kl > target_kl:
         lr *= 0.5 if fraction < 0.25 else 0.7
     elif approx_kl < 0.5 * target_kl:
         lr *= 1.1
-    return min(3e-4, max(1e-5, lr))
+    return min(max_lr, max(1e-5, lr))
 
 
 def _inspect_relay_pools(
@@ -723,6 +757,7 @@ def train(
     weight_decay=0.0,
     arch=None,
     obs_units_layout=None,
+    lr_max=None,
 ):
     import torch
 
@@ -819,6 +854,10 @@ def train(
         env_seed_start = previous.get("env_seed_start", TRAIN_SEED_MIN)
     if env_seed_start < TRAIN_SEED_MIN:
         raise ValueError("Training environment seeds must be >= 1000000")
+    if lr_max is None:
+        lr_max = previous.get("lr_max")
+    if lr_max is not None and (not np.isfinite(lr_max) or lr_max <= 0):
+        raise ValueError("lr_max must be finite and positive")
     if lr_schedule is None:
         lr_schedule = previous.get("lr_schedule", "constant")
     if lr_schedule not in ("constant", "adaptive", "linear"):
@@ -927,8 +966,12 @@ def train(
     if lr_schedule != "constant":
         initial_lr = previous.get("initial_lr", lr)
         lr = previous.get("next_lr", initial_lr)
-    if lr_schedule == "adaptive" and not 1e-5 <= lr <= 3e-4:
-        raise ValueError("adaptive lr must be in [1e-5, 3e-4]")
+    if lr_max is not None:
+        initial_lr = min(initial_lr, lr_max)
+        lr = min(lr, lr_max)
+    adaptive_max = lr_max if lr_max is not None else 3e-4
+    if lr_schedule == "adaptive" and not min(1e-5, adaptive_max) <= lr <= adaptive_max:
+        raise ValueError(f"adaptive lr outside allowed range up to {adaptive_max}")
     first_seed = previous.get(
         "next_env_seed",
         env_seed_start + agent.iteration * (steps + 1) * workers * envs_per_worker,
@@ -1037,7 +1080,9 @@ def train(
             fraction = agent.kl_batches_completed / agent.kl_batches_total
             next_lr = lr
             if lr_schedule == "adaptive":
-                next_lr = adaptive_lr(lr, agent.approx_kl, target_kl, fraction)
+                next_lr = adaptive_lr(
+                    lr, agent.approx_kl, target_kl, fraction, max_lr=adaptive_max
+                )
             elif lr_schedule == "linear":
                 next_lr = initial_lr * max(0.1, 1 - agent.iteration / 100)
             # The latest optimizer is ready for the next update, even after rollback.
@@ -1064,6 +1109,7 @@ def train(
                 sil_loss=imitation,
                 difficulty=difficulty,
                 lr_schedule=lr_schedule,
+                lr_max=lr_max,
                 initial_lr=initial_lr,
                 next_lr=next_lr,
                 seed=seed,
@@ -1090,6 +1136,8 @@ def train(
                 rollout_mean_ep_steps=agent.rollout_mean_ep_steps,
                 # Pre-action global[11:17] is the public phase one-hot (unit = 5).
                 rollout_unit_phase_ratio=batch["global"][:, 16].mean().item(),
+                rollout_unit_decisions=agent.rollout_unit_decisions,
+                rollout_frontline_unit_ratio=agent.rollout_frontline_unit_ratio,
                 rollout_conquests=agent.rollout_conquests,
                 rollout_pool_episodes=agent.rollout_pool_episodes,
                 rollout_pool_burst_conquests=agent.rollout_pool_burst_conquests,
@@ -1292,6 +1340,11 @@ if __name__ == "__main__":
         "--env-seed-start", type=int, help="First training environment seed (>=1000000)"
     )
     parser.add_argument("--lr-schedule", choices=("constant", "linear", "adaptive"))
+    parser.add_argument(
+        "--lr-max",
+        type=float,
+        help="Cap initial, resumed and scheduled LR (adaptive default 3e-4)",
+    )
     parser.add_argument("--target-kl", type=float, default=0.02)
     parser.add_argument(
         "--lr",

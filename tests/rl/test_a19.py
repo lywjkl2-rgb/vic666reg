@@ -198,11 +198,13 @@ def test_dry_run_and_light_import(tmp_path):
     text = subprocess.check_output(
         [
             sys.executable,
+            "-X",
+            "utf8",
             "-c",
             "import sys,rl.run_gate as g; g.main(['--preset','gate_f','--dry-run','--sil-balance-pools','--shaping-coef','.05','--log-dir',sys.argv[1]]); assert 'torch' not in sys.modules",
             str(tmp_path / "logs"),
         ],
-        text=True,
+        encoding="utf-8",
     )
     assert (
         "f18_hp150" in text
@@ -282,7 +284,7 @@ def test_gate_skip_resume_stop(tmp_path, monkeypatch, wins, best, passed):
     assert "--resume" in commands[0] and "--init-weights" not in commands[0]
     assert run_gate.option(commands[0], "--updates") == "1"
     for path in (tmp_path / "logs").glob("*.log"):
-        assert ("STOP" in path.read_text()) != passed
+        assert ("STOP" in path.read_text(encoding="utf-8")) != passed
 
 
 def test_awake_finally(monkeypatch):
