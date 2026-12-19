@@ -126,6 +126,10 @@ def validate(pool, stage, difficulty=None):
             or snap["decision"]["done"]
         ):
             raise ValueError("Expected a live in-horizon snapshot")
+        if "turns_before_capture" in snap:
+            k = snap["turns_before_capture"]
+            if type(k) is not int or k < 1:
+                raise ValueError("turns_before_capture must be a positive integer")
         if mode == "siege_contact":
             continue
         turns.add(turn)
@@ -159,6 +163,7 @@ def _metadata(path):
                         "turn",
                         "relay_mode",
                         "contract_version",
+                        "turns_before_capture",
                     )
                     if k in snap
                 } | {
@@ -263,6 +268,18 @@ def _band_suffix(spec):
     return f"hp{spec}"
 
 
+def countdown_keys(spec):
+    tokens = [x.strip() for x in spec.split(",")]
+    if not all(x.isdecimal() for x in tokens):
+        raise ValueError("Expected positive integers for --turns-before-capture")
+    keys = list(map(int, tokens))
+    if min(keys) < 1 or len(keys) != len(set(keys)):
+        raise ValueError(
+            "Expected distinct positive integers for --turns-before-capture"
+        )
+    return keys
+
+
 def generate(
     output=None,
     size=40,
@@ -279,6 +296,9 @@ def generate(
     ladder_bands=None,
     output_prefix=None,
     max_seeds=None,
+    turns_before_capture="1,2,4,8",
+    min_units=2,
+    max_dist=3,
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim import snapshot_pool
@@ -289,7 +309,22 @@ def generate(
         raise ValueError("Choose --ladder-hp or --ladder-bands, not both")
     ladder = ladder_hp is not None or ladder_bands is not None
     target = target or ("siege_contact" if ladder else "era")
-    if ladder:
+    countdown = target == "capture_countdown"
+    mode = "siege_contact" if countdown else target
+    if min_units < 1 or max_dist < 1:
+        raise ValueError("Expected positive --min-units and --max-dist")
+    if target != "siege_contact" and (min_units, max_dist) != (2, 3):
+        raise ValueError("--min-units and --max-dist require siege_contact")
+    if countdown:
+        if output is not None or not output_prefix or ladder:
+            raise ValueError(
+                "capture_countdown requires --output-prefix without HP ladders or --output"
+            )
+        paths = {
+            k: Path(f"{output_prefix}_k{k}.jsonl")
+            for k in countdown_keys(turns_before_capture)
+        }
+    elif ladder:
         if (
             output is not None
             or not output_prefix
@@ -338,7 +373,7 @@ def generate(
             )
         if max_known_hp is not None and min_known_hp >= max_known_hp:
             raise ValueError("min_known_hp must be strictly less than max_known_hp")
-    if target not in ("era", "siege_contact"):
+    if mode not in ("era", "siege_contact"):
         raise ValueError("Unknown relay target")
     contact = getattr(snapshot_pool, "play_to_siege_contact", None)
     if not ladder and target == "siege_contact" and contact is None:
@@ -363,7 +398,7 @@ def generate(
         names = (
             []
             if checkpoint
-            else (["conquest"] if target == "siege_contact" else ["classic", "random"])
+            else (["conquest"] if mode == "siege_contact" else ["classic", "random"])
         )
     else:
         names = [name.strip() for name in policies.split(",")]
@@ -381,6 +416,8 @@ def generate(
         if type(max_seeds) is not int or max_seeds < size:
             raise ValueError("max_seeds must be an integer >= size")
         attempts = max_seeds
+    elif countdown:
+        attempts = max(size * 6, 200)
     elif target == "siege_contact" and difficulty == "king":
         # S15 §7.2: king (0, 25] hit rate is ~7.3%; search generously to reach target size.
         attempts = max((100 if ladder else 20) * size, 600)
@@ -399,11 +436,21 @@ def generate(
             source = names[(seed - seed_start) % len(names)]
             policy = sources[source](seed)
             limit = HORIZONS[stage] - 1
-            if ladder:
+            if countdown:
+                hits = snapshot_pool.play_to_capture_countdown(
+                    env,
+                    policy,
+                    seed,
+                    turns_before_capture=[k for k in paths if k not in last_seed],
+                    max_turn=limit,
+                )
+            elif ladder:
                 hits = snapshot_pool.play_to_siege_ladder(
                     env,
                     policy,
                     seed,
+                    min_units=min_units,
+                    max_dist=max_dist,
                     thresholds=[t for t in paths if t not in last_seed],
                     max_turn=limit,
                 )
@@ -421,6 +468,8 @@ def generate(
                         env,
                         policy,
                         seed,
+                        min_units=min_units,
+                        max_dist=max_dist,
                         max_known_hp=max_known_hp,
                         max_turn=limit,
                         **extra,
@@ -433,7 +482,9 @@ def generate(
                 or snap["turn"] >= HORIZONS[stage]
             ):
                 continue
-            if snap.get("relay_mode", "era") != target:
+            if countdown and snap.get("turns_before_capture") != hp:
+                raise ValueError("Countdown snapshot does not match requested k")
+            if snap.get("relay_mode", "era") != mode:
                 raise ValueError("Unexpected generated relay_mode")
             pools[hp].add(snap)
             if len(pools[hp]) == size:
@@ -452,6 +503,10 @@ def generate(
         band_desc = (
             f"band={hp[0]}..{hp[1]}" if isinstance(hp, tuple) else f"max_known_hp={hp}"
         )
+        if countdown:
+            band_desc = f"turns_before_capture={hp}"
+        elif target == "siege_contact":
+            band_desc += f" min_units={min_units} max_dist={max_dist}"
         print(
             f"target={target} difficulty={difficulty} {band_desc} turns={min(turns)}..{max(turns)}"
         )
@@ -466,7 +521,16 @@ if __name__ == "__main__":
         type=float,
         help="Exclusive public HP lower bound for siege_contact (S15)",
     )
-    parser.add_argument("--target", choices=("era", "siege_contact"))
+    parser.add_argument(
+        "--target", choices=("era", "siege_contact", "capture_countdown")
+    )
+    parser.add_argument(
+        "--turns-before-capture",
+        default="1,2,4,8",
+        help="Distinct positive offsets for capture_countdown with --output-prefix",
+    )
+    parser.add_argument("--min-units", type=int, default=2)
+    parser.add_argument("--max-dist", type=int, default=3)
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument(
         "--policies",

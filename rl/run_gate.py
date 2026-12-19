@@ -30,33 +30,8 @@ def keep_awake(enabled=True):
         state(0x80000000)
 
 
-def gate_f():
-    common = ["--stage", "medieval", "--difficulty", "prince"]
-    steps = []
-    for split, n, seed in [("tr", 32, 3700000), ("va", 16, 3800000)]:
-        name = f"f18_{split}_hp125"
-        steps.append(
-            {
-                "name": name,
-                "module": "relay",
-                "args": common
-                + [
-                    "--target",
-                    "siege_contact",
-                    "--policies",
-                    "conquest",
-                    "--max-known-hp",
-                    "125",
-                    "--size",
-                    str(n),
-                    "--seed-start",
-                    str(seed),
-                    "--output",
-                    f"runs/{name}.jsonl",
-                ],
-            }
-        )
-    opts = common + [
+def training_args(common):
+    return common + [
         "--env",
         "sim",
         "--profile",
@@ -91,6 +66,36 @@ def gate_f():
         "--compact-log",
         "--updates",
         "35",
+    ]
+
+
+def gate_f():
+    common = ["--stage", "medieval", "--difficulty", "prince"]
+    steps = []
+    for split, n, seed in [("tr", 32, 3700000), ("va", 16, 3800000)]:
+        name = f"f18_{split}_hp125"
+        steps.append(
+            {
+                "name": name,
+                "module": "relay",
+                "args": common
+                + [
+                    "--target",
+                    "siege_contact",
+                    "--policies",
+                    "conquest",
+                    "--max-known-hp",
+                    "125",
+                    "--size",
+                    str(n),
+                    "--seed-start",
+                    str(seed),
+                    "--output",
+                    f"runs/{name}.jsonl",
+                ],
+            }
+        )
+    opts = training_args(common) + [
         "--relay-pool-weights",
         "0.80,0.20",
     ]
@@ -126,10 +131,125 @@ def gate_f():
     return steps
 
 
+def gate_g():
+    common = ["--stage", "medieval", "--difficulty", "prince"]
+    steps = []
+    for split, n, seed in [("tr", 32, 4100000), ("va", 16, 4200000)]:
+        for i, (name, target, flags) in enumerate(
+            [
+                (
+                    f"g20_{split}_cd",
+                    "capture_countdown",
+                    ["--turns-before-capture", "1,2,4,8"],
+                ),
+                (
+                    f"g20_{split}_assembly",
+                    "siege_contact",
+                    ["--min-units", "4", "--max-dist", "2"],
+                ),
+                (f"c15_{split}_contact", "siege_contact", []),
+            ]
+        ):
+            output = (
+                ["--output-prefix", f"runs/{name}"]
+                if target == "capture_countdown"
+                else ["--output", f"runs/{name}.jsonl"]
+            )
+            steps.append(
+                {
+                    "name": name,
+                    "module": "relay",
+                    "args": common
+                    + [
+                        "--target",
+                        target,
+                        "--policies",
+                        "conquest",
+                        "--size",
+                        str(n),
+                        "--seed-start",
+                        str(seed + i * 10000),
+                    ]
+                    + flags
+                    + output,
+                }
+            )
+
+    previous = None
+    for i, (label, limit, threshold) in enumerate(
+        [
+            ("k1", 4, 0.50),
+            ("k2", 6, 0.50),
+            ("k4", 10, 0.45),
+            ("k8", 16, 0.40),
+            ("assembly", 22, 0.25),
+            ("contact", 30, 0.1875),
+        ]
+    ):
+        name = f"g20_{label}"
+        prefix = "c15" if label == "contact" else "g20"
+        suffix = "cd_" + label if label.startswith("k") else label
+        pool = f"runs/{prefix}_tr_{suffix}.jsonl"
+        args = training_args(common) + [
+            "--env-seed-start",
+            str(60000000 + i * 1000000),
+            "--out",
+            f"runs/{name}",
+            "--relay-max-turns",
+            str(limit),
+            "--eval-relay-pool",
+            f"runs/{prefix}_va_{suffix}.jsonl",
+        ]
+        if previous:
+            prior_name, prior_pool = previous
+            args += [
+                "--relay-pool",
+                f"{pool},{prior_pool}",
+                "--relay-pool-weights",
+                "0.80,0.20",
+                "--init-weights",
+                f"runs/{prior_name}/best_ppo.pt",
+            ]
+        else:
+            args += ["--relay-pool", pool]
+        steps.append(
+            {
+                "name": name,
+                "module": "ppo",
+                "args": args,
+                "min_pool0_conquests": 25 if i == 0 else 0,
+                "min_best_fitness": threshold,
+            }
+        )
+        previous = name, pool
+    return steps
+
+
 def option(args, key):
     if args.count(key) != 1 or args.index(key) + 1 >= len(args):
         raise ValueError(f"Expected one {key} value")
     return args[args.index(key) + 1]
+
+
+def relay_outputs(args, force):
+    if "--output-prefix" not in args:
+        return [Path(option(args, "--output"))]
+    from .relay import countdown_keys
+
+    prefix = option(args, "--output-prefix")
+    flag = "--turns-before-capture"
+    keys = countdown_keys(option(args, flag) if flag in args else "1,2,4,8")
+    paths = {k: Path(f"{prefix}_k{k}.jsonl") for k in keys}
+    pending = [str(k) for k, p in paths.items() if not p.is_file()]
+    if not force and pending and len(pending) < len(paths):
+        if flag in args:
+            args[args.index(flag) + 1] = ",".join(pending)
+        else:
+            args.extend([flag, ",".join(pending)])
+    return list(paths.values())
+
+
+POOL_METRICS = ("conquests", "burst_conquests", "sustained_conquests", "hp_delta_count")
 
 
 def metrics(rows):
@@ -139,23 +259,20 @@ def metrics(rows):
     )
     return {
         "best": best,
-        **{
-            k: pool_totals(rows, k)
-            for k in ("conquests", "burst_conquests", "sustained_conquests")
-        },
+        **{k: pool_totals(rows, k) for k in POOL_METRICS},
     }
 
 
 def table(steps, results):
     lines = [
-        "| 단계 | pool_conq | burst | sustained | best | 판정 |",
-        "|---|---|---|---|---:|---|",
+        "| 단계 | pool_conq | burst | sustained | hp_delta_count | best | 판정 |",
+        "|---|---|---|---|---|---:|---|",
     ]
     for step, (status, data) in zip(steps, results, strict=True):
         cols = [step["name"]]
         cols.extend(
             json.dumps(data[key], sort_keys=True) if key in data else "—"
-            for key in ("conquests", "burst_conquests", "sustained_conquests")
+            for key in POOL_METRICS
         )
         cols.extend([number(data.get("best")), status])
         lines.append("| " + " | ".join(cols) + " |")
@@ -196,11 +313,15 @@ def execute(steps, opts, emit, stamp):
             module = step["module"]
             args = list(step["args"])
             train = module == "ppo"
-            target = Path(option(args, "--out" if train else "--output"))
-            log = target / "train.jsonl"
+            targets = (
+                [Path(option(args, "--out"))]
+                if train
+                else relay_outputs(args, opts.force)
+            )
             cmd = [sys.executable, "-m", "rl." + module]
             skip = False
             if train:
+                log = targets[0] / "train.jsonl"
                 total = int(option(args, "--updates"))
                 if total < 1 or "--resume" in args:
                     raise ValueError(
@@ -228,18 +349,20 @@ def execute(steps, opts, emit, stamp):
                     f"{name} gate pool_conq[0] >= {minimum} AND best >= {fitness if fitness is not None else 'off'}"
                 )
             else:
-                skip = target.is_file() and not opts.force
+                skip = all(t.is_file() for t in targets) and not opts.force
             emit(f"{'SKIP' if skip else 'RUN'} {subprocess.list2cmdline(cmd + args)}")
             if opts.dry_run:
                 continue
             results[index] = (FAIL, {})
             if not skip:
-                if opts.force and target.exists():
-                    backup(target, stamp)
+                for target in targets:
+                    if opts.force and target.exists():
+                        backup(target, stamp)
                 run_child(cmd + args, emit)
             if not train:
-                if not target.is_file() or not target.stat().st_size:
-                    raise ValueError(f"Missing relay output {target}")
+                for target in targets:
+                    if not target.is_file() or not target.stat().st_size:
+                        raise ValueError(f"Missing relay output {target}")
                 results[index] = (PASS, {})
                 continue
             if not skip:
@@ -266,7 +389,7 @@ def execute(steps, opts, emit, stamp):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     src = parser.add_mutually_exclusive_group(required=True)
-    src.add_argument("--preset", choices=["gate_f"])
+    src.add_argument("--preset", choices=["gate_f", "gate_g"])
     src.add_argument("--config", type=Path)
     parser.add_argument("--log-dir", type=Path, default=Path("runs/gate_logs"))
     parser.add_argument("--sil-balance-pools", action="store_true")
@@ -275,7 +398,7 @@ def main(argv=None):
         parser.add_argument(flag, action="store_true")
     opts = parser.parse_args(argv)
     steps = (
-        gate_f()
+        {"gate_f": gate_f, "gate_g": gate_g}[opts.preset]()
         if opts.preset
         else json.loads(opts.config.read_text(encoding="utf-8-sig"))["steps"]
     )

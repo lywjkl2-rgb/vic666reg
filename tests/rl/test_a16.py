@@ -104,12 +104,8 @@ def test_relay_env_mixture_weights_and_determinism():
 def test_ladder_bands_and_min_known_hp(bands, tmp_path):
     b0_25 = load_pool(f"{bands}_b0_25.jsonl", "medieval", "prince", "siege_contact")
     b25_50 = load_pool(f"{bands}_b25_50.jsonl", "medieval", "prince", "siege_contact")
-    b50_100 = load_pool(
-        f"{bands}_b50_100.jsonl", "medieval", "prince", "siege_contact"
-    )
-    contact = load_pool(
-        f"{bands}_contact.jsonl", "medieval", "prince", "siege_contact"
-    )
+    b50_100 = load_pool(f"{bands}_b50_100.jsonl", "medieval", "prince", "siege_contact")
+    contact = load_pool(f"{bands}_contact.jsonl", "medieval", "prince", "siege_contact")
     assert len(b0_25) == len(b25_50) == len(b50_100) == len(contact) == 1
     env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", "max_turns": 80})
     for pool, lo, hi in [(b0_25, 0, 25), (b25_50, 25, 50), (b50_100, 50, 100)]:
