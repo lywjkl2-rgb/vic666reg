@@ -881,6 +881,7 @@ def cliff_state(w: World, point: int | None, *, min_units: int = 2, max_dist: in
                  and w.it_class[u["type"]] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY)]
     support = Counter(_unit_key(w, u) for u in w.units_of(PLAYER).values()
                       if dist(u["r"], u["c"], r0, c0) <= 3)
+    owned = Counter(_unit_key(w, u) for u in w.units_of(PLAYER).values())
     owner = int(city["owner"])
     return {
         "city_id": cid,
@@ -900,6 +901,11 @@ def cliff_state(w: World, point: int | None, *, min_units: int = 2, max_dist: in
         "siege_tower_r3": int(support.get("SIEGE_TOWER", 0)),
         "ram_r3": int(support.get("BATTERING_RAM", 0)),
         "bombard_r3": int(sum(support.get(k, 0) for k in BOMBARD_UNITS)),
+        "catapult_r3": int(support.get("CATAPULT", 0)),
+        "wall_max_hp": int(city.get("walls_hp", 0)) if city.get("walls") else 0,
+        "ram_owned": int(owned.get("BATTERING_RAM", 0)),
+        "catapult_owned": int(owned.get("CATAPULT", 0)),
+        "siege_tower_owned": int(owned.get("SIEGE_TOWER", 0)),
         "ai_combat_r3": _combat_units(w, owner, city, 3),
         "ai_combat_total": _combat_units(w, owner),
     }
@@ -970,6 +976,7 @@ def cliff_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[
         "turns_played": int(w.turn) - t0,
         "remaining_turns": int(env.max_turns) - t0 + 1,
         "end_total_hp": None if taken or city is None else int(w.city_total_hp(city)),
+        "end_wall_hp": None if taken or city is None else int(city.get("wall_hp", 0)),
         "player_city_dmg": int(acc["player_city_dmg"]),
         "player_wall_dmg": int(acc["player_wall_dmg"]),
         "player_hits": int(acc["player_hits"]),
@@ -990,6 +997,16 @@ def _mean(xs: Sequence[float]) -> float | None:
 
 def _median(xs: Sequence[float]) -> float | None:
     return round(float(np.median(xs)), 3) if xs else None
+
+
+def _elapsed(r: Mapping[str, Any]) -> int:
+    """Turns over which ``cliff_rollout`` averaged its per-turn rates (same definition)."""
+    return max(1, int(r["turns_played"]) + (1 if r["fell"] else 0))
+
+
+def _walls_down(r: Mapping[str, Any]) -> bool:
+    """Walls broken during the rollout (or the city fell, which resets them): last wall HP of the target 0."""
+    return bool(r["fell"]) or int(r.get("end_wall_hp") or 0) == 0
 
 
 def summarize_cliff(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -1017,6 +1034,13 @@ def summarize_cliff(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequ
         "under_siege_rate": frac([s["under_siege"] for s in starts]),
         "siege_tower_rate": frac([s["siege_tower_r3"] > 0 for s in starts]),
         "bombard_rate": frac([s["bombard_r3"] > 0 for s in starts]),
+        # S21 (king: ancient capital walls from T35) -- additive keys
+        "walls_built_rate": frac([s.get("wall_level", 0) >= 1 for s in starts]),
+        "wall_max_hp_mean": _mean([s.get("wall_max_hp", 0) for s in starts]),
+        "ram_rate": frac([s.get("ram_r3", 0) > 0 for s in starts]),
+        "catapult_rate": frac([s.get("catapult_r3", 0) > 0 for s in starts]),
+        "ram_owned_rate": frac([s.get("ram_owned", 0) > 0 for s in starts]),
+        "catapult_owned_rate": frac([s.get("catapult_owned", 0) > 0 for s in starts]),
         "ai_combat_r3_mean": _mean([s["ai_combat_r3"] for s in starts]),
         "ai_combat_total_mean": _mean([s["ai_combat_total"] for s in starts]),
     }
@@ -1034,6 +1058,11 @@ def summarize_cliff(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequ
             "dmg_per_turn_mean": _mean([r["dmg_per_turn"] for r in rs]),
             "heal_per_turn_mean": _mean([r["heal_per_turn"] for r in rs]),
             "net_per_turn_mean": _mean([r["dmg_per_turn"] - r["heal_per_turn"] for r in rs]),
+            # S21: wall / city split of the per-turn ledger (additive keys)
+            "wall_dmg_per_turn_mean": _mean([r["player_wall_dmg"] / _elapsed(r) for r in rs]),
+            "city_dmg_per_turn_mean": _mean([r["player_city_dmg"] / _elapsed(r) for r in rs]),
+            "wall_heal_per_turn_mean": _mean([r["wall_heal"] / _elapsed(r) for r in rs]),
+            "walls_down_rate": frac([_walls_down(r) for r in rs if r.get("wall_max_hp", 0) > 0]),
             "sieged_turn_share": (round(sum(r["sieged_turns"] for r in rs) / max(1, sum(r["heal_turns"] for r in rs)), 4)
                                   if rs else None),
             "fall_rate_by_start": {
@@ -1106,7 +1135,10 @@ def format_cliff_tables(res: Mapping[str, Mapping[str, Any]]) -> str:
         ("실제 − 기억 HP 평균", "known_vs_true_gap_mean", False),
         ("거리≤3 아군 전투 유닛", "own_combat_r3_mean", False), ("인접 근접/기병", "own_melee_adjacent_mean", False),
         ("포위(under_siege) 성립", "under_siege_rate", True), ("공성탑 동반", "siege_tower_rate", True),
-        ("투석기/트레뷰셋 동반", "bombard_rate", True), ("AI 전투 유닛 (수도 3칸)", "ai_combat_r3_mean", False),
+        ("투석기/트레뷰셋 동반", "bombard_rate", True), ("성벽 건설됨", "walls_built_rate", True),
+        ("성벽 최대 HP 평균", "wall_max_hp_mean", False), ("공성추 동반 (3칸)", "ram_rate", True),
+        ("투석기 동반 (3칸)", "catapult_rate", True), ("공성추 보유", "ram_owned_rate", True),
+        ("투석기 보유", "catapult_owned_rate", True), ("AI 전투 유닛 (수도 3칸)", "ai_combat_r3_mean", False),
         ("AI 전투 유닛 (전체)", "ai_combat_total_mean", False),
     ]
     lines = ["| 시작 물리 | " + " | ".join(labels) + " |", "|---|" + "---|" * len(labels)]
@@ -1125,6 +1157,10 @@ def format_cliff_tables(res: Mapping[str, Mapping[str, Any]]) -> str:
                                ("턴당 아군 피해량", "dmg_per_turn_mean", False),
                                ("턴당 회복량", "heal_per_turn_mean", False),
                                ("턴당 순감소 (피해−회복)", "net_per_turn_mean", False),
+                               ("턴당 성벽 피해", "wall_dmg_per_turn_mean", False),
+                               ("턴당 본체 피해", "city_dmg_per_turn_mean", False),
+                               ("턴당 성벽 회복", "wall_heal_per_turn_mean", False),
+                               ("성벽 붕괴율 (성벽 있던 시작)", "walls_down_rate", True),
                                ("포위로 회복 차단된 턴 비율", "sieged_turn_share", True),
                                ("피해 중 성벽 몫", "wall_dmg_share", True)):
             lines.append(f"| {name} | " + " | ".join(f(q[k][key], pct) for k in labels) + " |")
