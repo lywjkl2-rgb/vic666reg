@@ -725,11 +725,18 @@ def main(argv: list[str] | None = None) -> int:
                          "line's capture; assembly = contact vs the public assembled start vs hp150")
     ap.add_argument("--assembly-min-units", type=int, default=4)
     ap.add_argument("--assembly-max-dist", type=int, default=2)
+    ap.add_argument("--tower-probe", action="store_true",
+                    help="S23: siege tower / ram / trebuchet breach probe on the medieval-walls (level 2) public "
+                         "assembly starts of --seeds (--difficulty defaults to emperor)")
+    ap.add_argument("--breach-base", type=int, default=6, help="S23: MAN_AT_ARMS spawned on ring 1")
+    ap.add_argument("--breach-horizon", type=int, default=15)
     ap.add_argument("--yield-json", default=None,
                     help="S22: also write the collection yield per pool (seeds tried, hits, hit seeds) to this file")
     args = ap.parse_args(argv)
     if args.cliff:
         return _cliff_main(args)
+    if args.tower_probe:
+        return _tower_main(args)
     if args.probe is not None:
         return _probe_main(args)
     if args.difficulty is not None:
@@ -1277,6 +1284,422 @@ def _cliff_main(args: argparse.Namespace) -> int:
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+# ============================================================ S23: siege tower vs medieval walls (emperor)
+TOWER_ARMS: dict[str, tuple[tuple[str, int], ...]] = {
+    "none": (),
+    "ram": (("BATTERING_RAM", 1),),
+    "tower": (("SIEGE_TOWER", 1),),
+    "trebuchet": (("TREBUCHET", 1),),
+    "trebuchet2": (("TREBUCHET", 2),),
+    "tower+trebuchet": (("SIEGE_TOWER", 1), ("TREBUCHET", 1)),
+}
+BREACH_BASE: tuple[tuple[str, int], ...] = (("MAN_AT_ARMS", 6),)  # one per ring-1 tile
+
+
+def _grant_tech(w: World, key: str) -> bool:
+    """Diagnostic counterfactual: mark tech ``key`` researched for the player; returns whether it was already."""
+    i = w.r.tech_by_key[key]
+    had = bool(w.p["tech_done"][i])
+    w.p["tech_done"][i] = True
+    return had
+
+
+def tower_mask_check(snap: Mapping[str, Any], *, difficulty: str = "emperor") -> dict[str, Any]:
+    """S23 (diagnostic): the CITY_PRODUCE slot 9 (action 39) mask of every player city in ``snap``, through the
+    env's own ``_compute_mask``, before and after a counterfactual CONSTRUCTION grant (state copy only).
+
+    Returns per-city rows ``{city_id, before: {item, legal}, after: {item, legal}}`` plus ``construction_done``."""
+    from sim.env import A_PRODUCE, PH_CITY
+
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env.load_snapshot(dict(snap))
+    w = env.world
+
+    def slot9(ct: dict[str, Any]) -> dict[str, Any]:
+        env.phase, env.active_city, env.active_unit = PH_CITY, ct["id"], -1
+        m = env._compute_mask()
+        return {"item": w.r.items[w.slot_item(PLAYER, 9, ct)]["key"], "legal": bool(m[A_PRODUCE + 9])}
+
+    own = [w.cities[c] for c in w.owner_alive_cities(PLAYER)]
+    rows = [{"city_id": int(ct["id"]), "before": slot9(ct)} for ct in own]
+    had = _grant_tech(w, "CONSTRUCTION")
+    for row, ct in zip(rows, own):
+        row["after"] = slot9(ct)
+    return {"seed": int(snap.get("seed", -1)), "turn": int(snap["turn"]), "construction_done": had, "cities": rows}
+
+
+def tower_production_trace(snap: Mapping[str, Any], *, difficulty: str = "emperor", horizon: int = 30,
+                           policy: str = "conquest") -> dict[str, Any]:
+    """S23 (diagnostic): continue the conquest (or ``policy``) line from ``snap`` for ``horizon`` turns through
+    ``env.step`` and record what it does with slot 9: the turn CONSTRUCTION is done, every city decision with
+    action 39 legal (and what slot 9 builds then), how often 39 is chosen, and siege towers produced."""
+    from sim.env import A_PRODUCE, PH_CITY
+
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    obs, _ = env.load_snapshot(dict(snap))
+    w = env.world
+    pol = (_conquest_select() if policy == "conquest" else builtin_policy(policy, 0))
+    ci = w.r.tech_by_key["CONSTRUCTION"]
+    t0 = int(w.turn)
+    out: dict[str, Any] = {
+        "seed": int(snap.get("seed", -1)), "turn": t0,
+        "construction_at_start": bool(w.p["tech_done"][ci]), "construction_turn": None,
+        "city_decisions": 0, "slot9_legal": 0, "slot9_legal_tower": 0, "slot9_chosen": 0, "slot9_chosen_tower": 0,
+        "towers_produced": 0, "rams_produced": 0, "tech_chosen": [],
+    }
+    tower_ids = {u for u, x in w.units_of(PLAYER).items() if x["type"] == w.TOWER}
+    ram_ids = {u for u, x in w.units_of(PLAYER).items() if x["type"] == w.RAM}
+    while not env.done and int(w.turn) < t0 + horizon:
+        if out["construction_turn"] is None and w.p["tech_done"][ci]:
+            out["construction_turn"] = int(w.turn)
+        a = int(pol(obs))
+        if env.phase == PH_CITY:
+            ct = w.cities[env.active_city]
+            tower = w.slot_item(PLAYER, 9, ct) == w.TOWER
+            out["city_decisions"] += 1
+            if obs["action_mask"][A_PRODUCE + 9]:
+                out["slot9_legal"] += 1
+                out["slot9_legal_tower"] += int(tower)
+            if a == A_PRODUCE + 9:
+                out["slot9_chosen"] += 1
+                out["slot9_chosen_tower"] += int(tower)
+        elif env.phase == 0 and 52 <= a < 68:  # PH_TECH: record the research order (slot keys)
+            out["tech_chosen"].append(w.r.techs[w.tech_for_slot(a - 52)]["key"])
+        obs, *_ = env.step(a)
+        for uid, u in w.units_of(PLAYER).items():
+            if u["type"] == w.TOWER and uid not in tower_ids:
+                tower_ids.add(uid)
+                out["towers_produced"] += 1
+            elif u["type"] == w.RAM and uid not in ram_ids:
+                ram_ids.add(uid)
+                out["rams_produced"] += 1
+    if out["construction_turn"] is None and w.p["tech_done"][ci]:
+        out["construction_turn"] = int(w.turn)
+    out["turns_played"] = int(w.turn) - t0
+    return out
+
+
+def _conquest_select() -> Callable[[Mapping[str, np.ndarray]], int]:
+    from bridge.classic_policy import VICClassicConquestPolicy
+
+    return VICClassicConquestPolicy().select_action
+
+
+def tower_escort_reach(snap: Mapping[str, Any], *, difficulty: str = "emperor", horizon: int = 12,
+                       city_id: int | None = None, min_units: int = 4, max_dist: int = 2) -> dict[str, Any] | None:
+    """S23 (diagnostic): can a siege tower reach a tile adjacent to the target through LEGAL actions only?
+
+    Counterfactual start: CONSTRUCTION granted and one SIEGE_TOWER completed in the player's capital through
+    the city completion path (``_complete_item``, as a purchase would). Then ``env.step`` runs as usual: the
+    conquest policy decides for every unit except the tower, whose move is the legal step (action mask) that
+    most reduces the distance to the target, preferring a tile it can share with a friendly combat unit
+    (escort stacking). Records per turn the tower's distance, whether it is escorted, and its survival."""
+    from sim.env import A_FORTIFY, A_MOVE, A_PASS, PH_UNIT
+
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    obs, _ = env.load_snapshot(dict(snap))
+    w = env.world
+    st = cliff_state(w, None, min_units=min_units, max_dist=max_dist, city_id=city_id)
+    if st is None:
+        return None
+    tgt = w.cities[st["city_id"]]
+    _grant_tech(w, "CONSTRUCTION")
+    cap = w.cities[w.players[PLAYER]["capital"]] if w.players[PLAYER]["capital"] >= 0 else None
+    if cap is None:
+        return None
+    before = set(w.units_of(PLAYER))
+    w._complete_item(cap, 9)
+    new = [u for u in w.units_of(PLAYER) if u not in before and w.units[u]["type"] == w.TOWER]
+    if not new:
+        return None
+    tid = new[0]
+    pol = _conquest_select()
+    t0 = int(w.turn)
+    start_dist = dist(w.units[tid]["r"], w.units[tid]["c"], tgt["r"], tgt["c"])
+    track: list[dict[str, Any]] = []
+    reached = None
+    decisions = 0
+    last_turn = t0 - 1
+    while not env.done and int(w.turn) < t0 + horizon:
+        if int(w.turn) != last_turn:
+            last_turn = int(w.turn)
+            u = w.units.get(tid)
+            if u is None:
+                track.append({"turn": last_turn, "alive": False})
+            else:
+                d = dist(u["r"], u["c"], tgt["r"], tgt["c"])
+                track.append({"turn": last_turn, "alive": True, "dist": d,
+                              "escorted": int(w.sup[u["r"], u["c"]]) == tid})
+                if reached is None and d == 1:
+                    reached = last_turn - t0
+        if tgt["owner"] == PLAYER:
+            break
+        if env.phase == PH_UNIT and env.active_unit == tid:
+            decisions += 1
+            u = w.units[tid]
+            mask = obs["action_mask"]
+            best: tuple[int, int, int] | None = None
+            for k, (dr, dc) in enumerate(DIRS):
+                if not mask[A_MOVE + k]:
+                    continue
+                nr, nc = u["r"] + dr, u["c"] + dc
+                d = dist(nr, nc, tgt["r"], tgt["c"])
+                if d < 1:
+                    continue
+                stack = 0 if w.can_stack(u["type"], PLAYER, nr, nc) else 1
+                cand = (d, stack, k)
+                if best is None or cand < best:
+                    best = cand
+            cur = dist(u["r"], u["c"], tgt["r"], tgt["c"])
+            if best is not None and (best[0] < cur or (best[0] == cur and best[1] == 0
+                                                       and int(w.sup[u["r"], u["c"]]) != tid)):
+                a = A_MOVE + best[2]
+            else:
+                a = A_FORTIFY if mask[A_FORTIFY] else A_PASS
+        else:
+            a = int(pol(obs))
+        obs, *_ = env.step(a)
+    u = w.units.get(tid)
+    alive_rows = [r for r in track if r["alive"]]
+    return {
+        "seed": int(snap.get("seed", -1)), "turn": t0, "city_id": int(tgt["id"]),
+        "wall_level": st["wall_level"], "start_dist": int(start_dist),
+        "reached_adjacent_after": reached, "alive_end": u is not None,
+        "min_dist": min((r["dist"] for r in alive_rows), default=None),
+        "escorted_turns": sum(1 for r in alive_rows if r["escorted"]),
+        "alone_turns": sum(1 for r in alive_rows if not r["escorted"]),
+        "turns": len(track), "captured": int(tgt["owner"]) == PLAYER,
+        "dist_by_turn": [r.get("dist") for r in track], "tower_decisions": decisions,
+    }
+
+
+def breach_expected(snap: Mapping[str, Any], *, difficulty: str = "emperor", city_id: int | None = None,
+                    min_units: int = 4, max_dist: int = 2) -> dict[str, Any] | None:
+    """S23 (diagnostic, RNG-free): expected damage of ONE attack on the target city of ``snap`` per mode, from the
+    combat formula :math:`30 e^{0.04 (S_a - S_d)} \\bar U` (:math:`\\bar U` = mean of the random factor) and the
+    v0.3.5 wall rules -- MAN_AT_ARMS melee (x0.15 to the walls; a ram changes nothing on medieval walls),
+    MAN_AT_ARMS melee with an adjacent siege tower (85% city / 15% walls), TREBUCHET bombard (x1.0 to the walls,
+    then the city). Strengths come from the world's own ``unit_strength`` / ``city_strength`` (no promotions)."""
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env.load_snapshot(dict(snap))
+    w = env.world
+    st = cliff_state(w, None, min_units=min_units, max_dist=max_dist, city_id=city_id)
+    if st is None:
+        return None
+    tgt = w.cities[st["city_id"]]
+    cb, wd = w.combat, w.wall_dmg
+    ubar = (float(cb["rand_low"]) + float(cb["rand_high"])) / 2.0
+
+    def strength(key: str, ranged: bool) -> float:
+        ut = w.r.item_by_key[key]
+        u = {"id": -1, "owner": PLAYER, "type": ut, "hp": 100, "lvl": 0, "xp": 0, "fort": False,
+             "r": tgt["r"], "c": tgt["c"]}
+        s_ = w.unit_strength(u, False, int(tgt["owner"]), ranged=ranged)
+        return float(s_)
+
+    sd = float(w.city_strength(tgt))
+    rows = {}
+    for mode, key, ranged in (("melee", "MAN_AT_ARMS", False), ("melee+ram", "MAN_AT_ARMS", False),
+                              ("melee+tower", "MAN_AT_ARMS", False), ("trebuchet", "TREBUCHET", True)):
+        sa = strength(key, ranged)
+        base = float(cb["base_damage"]) * float(np.exp(float(cb["exponent"]) * (sa - sd))) * ubar
+        lvl = st["wall_level"]
+        if mode == "melee+tower" and lvl >= 1:
+            city, wall = float(wd["siege_tower_city_share"]) * base, float(wd["siege_tower_wall_share"]) * base
+        elif mode == "trebuchet":
+            city, wall = (0.0, float(wd["bombard"]) * base) if lvl >= 1 else (float(wd["bombard"]) * base, 0.0)
+        elif mode == "melee+ram" and lvl == 1:
+            city, wall = 0.0, float(wd["melee_with_ram"]) * base
+        else:
+            city, wall = (0.0, float(wd["melee"]) * base) if lvl >= 1 else (base, 0.0)
+        counter = float(cb["base_damage"]) * float(np.exp(float(cb["exponent"]) * (sd - sa))) * ubar \
+            if not ranged else 0.0
+        rows[mode] = {"attacker": key, "s_att": round(sa, 2), "base": round(base, 2),
+                      "city_per_hit": round(city, 2), "wall_per_hit": round(wall, 2),
+                      "counter_per_hit": round(counter, 2)}
+    return {"seed": int(snap.get("seed", -1)), "turn": int(snap["turn"]), "city_id": int(tgt["id"]),
+            "wall_level": st["wall_level"], "wall_hp": st["wall_hp"], "city_hp": st["city_hp"],
+            "city_strength": round(sd, 2), "rand_mean": ubar, "modes": rows}
+
+
+def wall_breach_probe(snap: Mapping[str, Any], arm: str, *, difficulty: str = "emperor", horizon: int = 15,
+                      city_id: int | None = None, base: Sequence[tuple[str, int]] = BREACH_BASE,
+                      min_units: int = 4, max_dist: int = 2, cover_upkeep: bool = True) -> dict[str, Any] | None:
+    """S23 (diagnostic, scripted -- never a training input): the S15 ``siege_probe`` driver started from a real
+    snapshot. ``base`` (default 6 MAN_AT_ARMS) is spawned on ring 1 of the target, plus ``TOWER_ARMS[arm]``:
+    support units (ram, siege tower) stacked under a ring-1 escort, TREBUCHETs on ring 2. Every turn the spawned
+    ranged units fire at the city, the spawned melee units attack it at >= 50 HP (or at 0 city HP) and otherwise
+    fortify; then the normal end of turn runs (AI turns, city strikes, healing, wall repair). The player's
+    pre-existing units do not act. Every arm starts from the same state and RNG."""
+    from sim.world import MK_ATTACK_CITY, MK_CAPTURE_CITY
+
+    if arm not in TOWER_ARMS:
+        raise ValueError(f"unknown arm {arm!r}; expected one of {tuple(TOWER_ARMS)}")
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env.load_snapshot(dict(snap))
+    w = env.world
+    st = cliff_state(w, None, min_units=min_units, max_dist=max_dist, city_id=city_id)
+    if st is None:
+        return None
+    tgt = w.cities[st["city_id"]]
+    pid = int(tgt["owner"])
+    w.players[pid]["met"] = True
+    w.players[pid]["at_war"] = True
+    rec = _Recorder(w)
+    rows, cols = w.grid.disk(tgt["r"], tgt["c"], 2)
+    ring = {k: [(r, c) for r, c in zip(rows.tolist(), cols.tolist()) if dist(r, c, tgt["r"], tgt["c"]) == k]
+            for k in (1, 2)}
+
+    def place(ut: int, k: int) -> int:
+        for r, c in ring[k]:
+            if _free(w, r, c):
+                return w.spawn_unit(PLAYER, ut, r, c, near=False)
+        return w.spawn_unit(PLAYER, ut, tgt["r"], tgt["c"], near=True, radius=3)
+
+    ids: list[int] = []
+    support: list[int] = []
+    n_support: list[int] = []
+    for key, n in list(base) + list(TOWER_ARMS[arm]):
+        ut = w.r.item_by_key[key]
+        if w.it_support[ut]:
+            n_support.extend([ut] * n)
+            continue
+        for _ in range(n):
+            ids.append(place(ut, 2 if w.it_ranged[ut] > 0 else 1))
+    ids = [u for u in ids if u >= 0]
+    escorts = [u for u in ids if w.it_ranged[w.units[u]["type"]] == 0
+               and dist(w.units[u]["r"], w.units[u]["c"], tgt["r"], tgt["c"]) == 1]
+    for i, ut in enumerate(n_support):
+        if i < len(escorts):
+            e = w.units[escorts[i]]
+            support.append(w.spawn_unit(PLAYER, ut, e["r"], e["c"], near=False))
+        else:
+            support.append(place(ut, 1))
+    support = [u for u in support if u >= 0]
+    ids.sort(key=lambda u: (-w.it_ranged[w.units[u]["type"]], u))
+    rec.scope = set(ids) | set(support)
+    if cover_upkeep:
+        w.p["gold"] = max(float(w.p["gold"]), 5000.0)
+    start = {"wall_level": w.wall_level(tgt), "wall_hp": int(tgt.get("wall_hp", 0)), "city_hp": int(tgt["hp"]),
+             "city_strength": round(w.city_strength(tgt), 1), "ai_army_near": _combat_units(w, pid, tgt, 3),
+             "support_escorted": sum(1 for x in support if int(w.sup[w.units[x]["r"], w.units[x]["c"]]) == x)}
+    took = wall_down = None
+    hp_by_turn = [w.city_total_hp(tgt)]
+    t = 0
+    for t in range(1, horizon + 1):
+        w.refresh_vision()
+        for uid in ids:
+            u = w.units.get(uid)
+            if u is None or tgt["owner"] == PLAYER:
+                continue
+            if w.it_ranged[u["type"]] > 0:
+                if any((x[1], x[2]) == (tgt["r"], tgt["c"]) for x in w.ranged_targets(u)):
+                    w.ranged_attack(u, tgt["r"], tgt["c"])
+                elif dist(u["r"], u["c"], tgt["r"], tgt["c"]) > 2:
+                    w._step_toward(u, tgt["r"], tgt["c"])
+                continue
+            if dist(u["r"], u["c"], tgt["r"], tgt["c"]) != 1:
+                w._step_toward(u, tgt["r"], tgt["c"])
+                continue
+            if tgt["hp"] <= 0 or u["hp"] >= 50:
+                k = w.move_kind(u, tgt["r"], tgt["c"])
+                if k in (MK_ATTACK_CITY, MK_CAPTURE_CITY):
+                    w.do_move(u, tgt["r"], tgt["c"], k)
+                    continue
+            u["fort"] = True
+        if wall_down is None and tgt["walls"] and int(tgt.get("wall_hp", 0)) <= 0:
+            wall_down = t
+        if tgt["owner"] == PLAYER:
+            took = t
+            break
+        w.end_turn()
+        hp_by_turn.append(w.city_total_hp(tgt) if tgt["owner"] != PLAYER else 0)
+        if tgt["owner"] == PLAYER:
+            took = t
+            break
+    played = t
+    return {
+        "schema": ANATOMY_SCHEMA, "diagnostic_only": True, "probe": "wall_breach", "arm": arm,
+        "seed": int(snap.get("seed", -1)), "turn": int(snap["turn"]), "difficulty": difficulty,
+        "horizon": int(horizon), "start": start, "taken_turn": took, "wall_down_turn": wall_down,
+        "turns_played": played, "hits": dict(sorted(rec.hits.items())),
+        "city_damage_dealt": int(rec.city_damage), "wall_damage_dealt": int(rec.wall_damage),
+        "city_dmg_per_turn": round(rec.city_damage / max(1, played), 2),
+        "wall_dmg_per_turn": round(rec.wall_damage / max(1, played), 2),
+        "units_lost": len(rec.killed), "support_alive": sum(1 for x in support if x in w.units),
+        "end": {"wall_hp": int(tgt.get("wall_hp", 0)), "city_hp": int(tgt["hp"]), "owner": int(tgt["owner"])},
+        "hp_by_turn": hp_by_turn,
+    }
+
+
+def summarize_breach(records: Sequence[Mapping[str, Any] | None]) -> dict[str, Any]:
+    """Per arm: starts, captures (rate), median capture turn, mean city / wall damage per turn, units lost."""
+    out: dict[str, Any] = {}
+    by: dict[str, list[Mapping[str, Any]]] = {}
+    for r in records:
+        if r is not None:
+            by.setdefault(r["arm"], []).append(r)
+    for arm, rs in by.items():
+        caps = [r["taken_turn"] for r in rs if r["taken_turn"] is not None]
+        out[arm] = {
+            "n": len(rs), "captured": len(caps), "capture_rate": round(len(caps) / len(rs), 4),
+            "taken_turn_median": _median(caps), "wall_down": sum(1 for r in rs if r["wall_down_turn"] is not None),
+            "city_dmg_per_turn_mean": _mean([r["city_dmg_per_turn"] for r in rs]),
+            "wall_dmg_per_turn_mean": _mean([r["wall_dmg_per_turn"] for r in rs]),
+            "units_lost_mean": _mean([r["units_lost"] for r in rs]),
+            "support_alive_mean": _mean([r["support_alive"] for r in rs]),
+            "tower_hits_mean": _mean([r["hits"].get("melee_siege_tower", 0) for r in rs]),
+        }
+    return out
+
+
+def format_breach_table(summ: Mapping[str, Mapping[str, Any]]) -> str:
+    arms = [a for a in TOWER_ARMS if a in summ]
+    lines = ["| 지표 | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+    for name, key in (("시작 수", "n"), ("함락", "captured"), ("함락률", "capture_rate"),
+                      ("함락 턴 중앙값", "taken_turn_median"), ("성벽 붕괴", "wall_down"),
+                      ("턴당 본체 피해", "city_dmg_per_turn_mean"), ("턴당 성벽 피해", "wall_dmg_per_turn_mean"),
+                      ("공성탑 경유 타격 (판당)", "tower_hits_mean"), ("잃은 유닛 (판당)", "units_lost_mean"),
+                      ("지원 유닛 생존", "support_alive_mean")):
+        vals = []
+        for a in arms:
+            v = summ[a][key]
+            vals.append("—" if v is None else (f"{100 * v:.0f}%" if key == "capture_rate" else str(v)))
+        lines.append(f"| {name} | " + " | ".join(vals) + " |")
+    return "\n".join(lines)
+
+
+def _tower_main(args: argparse.Namespace) -> int:
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.snapshot_pool import play_to_siege_contact
+
+    diff = args.difficulty or "emperor"
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": diff})
+    recs: list[dict[str, Any] | None] = []
+    used: list[int] = []
+    for seed in parse_seeds(args.seeds):
+        snap = play_to_siege_contact(env, VICClassicConquestPolicy().select_action, seed, max_turn=79,
+                                     min_units=args.assembly_min_units, max_dist=args.assembly_max_dist)
+        if snap is None or snap["decision"]["done"]:
+            continue
+        env.load_snapshot(dict(snap))
+        st = cliff_state(env.world, None, min_units=args.assembly_min_units, max_dist=args.assembly_max_dist)
+        if st is None or st["wall_level"] < 2:
+            continue
+        used.append(seed)
+        for arm in TOWER_ARMS:
+            recs.append(wall_breach_probe(snap, arm, difficulty=diff, horizon=args.breach_horizon,
+                                          base=(("MAN_AT_ARMS", args.breach_base),),
+                                          min_units=args.assembly_min_units, max_dist=args.assembly_max_dist))
+    summ = summarize_breach(recs)
+    sys.stdout.write(f"medieval-walls starts: {len(used)} {used}\n" + format_breach_table(summ) + "\n")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump({"seeds": used, "summary": summ, "records": recs}, fh, ensure_ascii=False, indent=1,
+                      sort_keys=True)
     return 0
 
 
