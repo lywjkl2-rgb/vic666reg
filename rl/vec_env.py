@@ -9,11 +9,21 @@ import numpy as np
 
 from .relay import SnapshotPool, load_pool, validate
 
+VALIDATION_START = 100_000
+
+
+def check_turn_limit(pool, limit):
+    if limit is not None and (not pool or not isinstance(limit, int) or limit < 1):
+        raise ValueError("relay_max_turns requires a relay_pool and a positive integer")
+
 
 class RelayEnv:
-    """Reset only the training environment. The simulator restores its own RNG."""
+    """Restore training or selection snapshots, never official evaluation games."""
 
-    def __init__(self, env, pool, ratio=1.0):
+    def __init__(self, env, pool, ratio=1.0, relay_max_turns=None, *, validation=False):
+        check_turn_limit(pool, relay_max_turns)
+        self.limit = relay_max_turns
+        self.validation = validation
         if not 0 <= ratio <= 1:
             raise ValueError("relay_ratio must be in [0,1]")
         if isinstance(pool, SnapshotPool):
@@ -27,12 +37,37 @@ class RelayEnv:
     def reset(self, *, seed=None):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
+        self.deadline = None
         if self.ratio < 1 and self.rng.random() >= self.ratio:
             return self.env.reset(seed=seed)
-        return self.env.load_snapshot(self.pool.sample(self.rng))
+        if self.validation:
+            # PPO validation starts at seed 100000. Visit each snapshot before repeating.
+            snap = self.pool.snaps[(seed - VALIDATION_START) % len(self.pool)]
+        else:
+            snap = self.pool.sample(self.rng)
+        if self.limit is not None:
+            self.deadline = snap["turn"] + self.limit
+        return self.env.load_snapshot(snap)
 
     def step(self, action):
-        return self.env.step(action)
+        obs, r, term, trunc, info = self.env.step(action)
+        if (
+            not (term or trunc)
+            and self.deadline is not None
+            and info["turn"] >= self.deadline
+        ):
+            info = dict(
+                info,
+                relay_cutoff=True,
+                episode_metrics=self.env.episode_metrics(),
+                behavior_descriptor=self.env.behavior_descriptor(),
+            )
+            return obs, 0.0, False, True, info
+        return obs, r, term, trunc, info
+
+
+def validation_relay(config, *, factory, pool, limit):
+    return RelayEnv(factory(config), pool, relay_max_turns=limit, validation=True)
 
 
 def advance(env, action, next_seed=None):
@@ -43,12 +78,17 @@ def advance(env, action, next_seed=None):
     return obs, r, term, trunc, info
 
 
-def worker(pipe, factory, config, relay_pool, relay_ratio, count):
+def worker(pipe, factory, config, relay_pool, relay_ratio, count, limit):
     with pipe:
         try:
             # One pool per process, independent envs and reset streams per lane.
             local = SyncVecEnv(
-                factory, config, count, relay_pool=relay_pool, relay_ratio=relay_ratio
+                factory,
+                config,
+                count,
+                relay_pool=relay_pool,
+                relay_ratio=relay_ratio,
+                relay_max_turns=limit,
             )
             pipe.send("torch" in sys.modules)
             while True:
@@ -76,7 +116,9 @@ class SyncVecEnv:
         relay_pool=None,
         relay_ratio=1.0,
         envs_per_worker=1,
+        relay_max_turns=None,
     ):
+        check_turn_limit(relay_pool, relay_max_turns)
         if envs_per_worker < 1:
             raise ValueError("envs_per_worker must be positive")
         self.envs_per_worker = envs_per_worker
@@ -85,7 +127,9 @@ class SyncVecEnv:
             pool = load_pool(
                 relay_pool, config["stage"], config.get("difficulty", "deity")
             )
-            self.envs = [RelayEnv(env, pool, relay_ratio) for env in self.envs]
+            self.envs = [
+                RelayEnv(env, pool, relay_ratio, relay_max_turns) for env in self.envs
+            ]
         self.n = n * envs_per_worker
         self.stage = (config or {}).get("stage", "ancient")
 
@@ -122,7 +166,9 @@ class SubprocVecEnv(SyncVecEnv):
         relay_pool=None,
         relay_ratio=1.0,
         envs_per_worker=1,
+        relay_max_turns=None,
     ):
+        check_turn_limit(relay_pool, relay_max_turns)
         if envs_per_worker < 1:
             raise ValueError("envs_per_worker must be positive")
         self.envs_per_worker = envs_per_worker
@@ -143,6 +189,7 @@ class SubprocVecEnv(SyncVecEnv):
                         relay_pool,
                         relay_ratio,
                         envs_per_worker,
+                        relay_max_turns,
                     ),
                     daemon=True,
                 )
