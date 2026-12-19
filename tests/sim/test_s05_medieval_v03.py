@@ -59,7 +59,7 @@ def test_medieval_config_tensors_and_tables(menv: Civ6EraEnv) -> None:
         ("STIRRUPS", 11), ("APPRENTICESHIP", 12), ("MACHINERY", 14), ("CASTLES", 15)]
     assert [it["key"] for it in rm.items[:18]] == [it["key"] for it in rc.items]
     online = {it["key"]: it["cost_standard"] * rm.speed for it in rm.items[18:]}
-    assert online == {"MAN_AT_ARMS": 80, "CROSSBOWMAN": 90, "KNIGHT": 110, "SIEGE_TOWER": 50, "MEDIEVAL_WALLS": 112.5,
+    assert online == {"MAN_AT_ARMS": 80, "CROSSBOWMAN": 90, "KNIGHT": 110, "SIEGE_TOWER": 50, "MEDIEVAL_WALLS": 110,
                       "CATAPULT": 60, "TREBUCHET": 100}  # v0.3.1 adds the bombard units
     w = menv.world
     assert (w.it_combat[w.MAN_AT_ARMS], w.it_combat[w.KNIGHT], w.it_moves[w.KNIGHT]) == (45, 50, 4)
@@ -193,16 +193,16 @@ def test_medieval_walls_need_ancient_walls_and_castles(menv: Civ6EraEnv) -> None
     w._complete_item(cap, 13)
     assert (cap["walls"], cap["wall_hp"], cap["walls_hp"]) == (True, 100, 100)
     assert w.slot_item(PLAYER, 13, cap) == mw and w.can_produce(cap, 13)
-    assert w.item_cost_for(PLAYER, 13, cap) == pytest.approx(112.5)
+    assert w.item_cost_for(PLAYER, 13, cap) == pytest.approx(110.0)  # S16 🔄 v0.3.5: GS 220 (online 110), was 112.5
     cap["wall_hp"] = 70
     w._complete_item(cap, 13)
     assert "MEDIEVAL_WALLS" in cap["bld"] and w.wall_level(cap) == 2
-    assert (cap["wall_hp"], cap["walls_hp"]) == (270, 300)
+    assert (cap["wall_hp"], cap["walls_hp"]) == (170, 200)  # S16 🔄 v0.3.5: +100 (pool 200), was (270, 300)
     assert w.city_strength(cap) == pytest.approx(s0 + 6.0)  # +3 ancient, +3 medieval
     assert not w.can_produce(cap, 13)
-    cap["hp"], cap["wall_hp"] = 200, 290
+    cap["hp"], cap["wall_hp"] = 200, 190
     w._city_turn(cap, w.city_yields(cap))
-    assert cap["wall_hp"] == 300
+    assert cap["wall_hp"] == 200  # S16 🔄 v0.3.5: repair capped at 200 (was 290 -> 300)
 
 
 def test_medieval_upgrade_gold(menv: Civ6EraEnv) -> None:
@@ -237,7 +237,7 @@ def _siege(env: Civ6EraEnv, medieval_walls: bool, seed: int = 5) -> tuple[World,
     _clear_tile(w, ai["r"], ai["c"])
     w._add_walls(ai)
     if medieval_walls:
-        w._add_medieval_walls(ai, 200)
+        w._add_medieval_walls(ai, 100)  # S16 🔄 v0.3.5: +100 (pool 200)
     r, c = ai["r"] + DIRS[3][0], ai["c"] + DIRS[3][1]
     _clear_tile(w, r, c)
     uid = w.spawn_unit(PLAYER, w.MAN_AT_ARMS, r, c, near=False)
@@ -258,13 +258,13 @@ def _hit(w: World, att: dict, city: dict) -> None:
 
 def test_rams_do_not_breach_medieval_walls(menv: Civ6EraEnv) -> None:
     w, ai, maa = _siege(menv, medieval_walls=True)
-    assert (ai["hp"], ai["wall_hp"], w.wall_level(ai)) == (200, 300, 2)
+    assert (ai["hp"], ai["wall_hp"], w.wall_level(ai)) == (200, 200, 2)  # S16 🔄 v0.3.5 (was 300)
     _support(w, ai, 0, w.RAM)
     _hit(w, maa, ai)
-    assert ai["wall_hp"] == 294  # 40 * 0.15, the ram is ignored
+    assert ai["wall_hp"] == 194  # 40 * 0.15, the ram is ignored (S16 🔄 v0.3.5: pool 200, was 294)
     _support(w, ai, 5, w.TOWER)
     _hit(w, maa, ai)
-    assert (ai["hp"], ai["wall_hp"]) == (166, 288)  # v0.3.1 siege tower: 85% city HP / 15% walls
+    assert (ai["hp"], ai["wall_hp"]) == (166, 188)  # v0.3.1 siege tower: 85% city HP / 15% walls (S16: was 288)
 
 
 def test_siege_tower_also_breaches_ancient_walls(menv: Civ6EraEnv) -> None:
@@ -283,7 +283,7 @@ def test_ranged_vs_medieval_walls(menv: Civ6EraEnv) -> None:
     xb = w.units[w.spawn_unit(PLAYER, w.CROSSBOWMAN, r, c, near=False)]
     _support(w, ai, 5, w.TOWER)
     w.ranged_attack(xb, ai["r"], ai["c"])
-    assert (ai["hp"], ai["wall_hp"]) == (200, 280)
+    assert (ai["hp"], ai["wall_hp"]) == (200, 180)  # S16 🔄 v0.3.5 (was 280)
 
 
 # ---------------------------------------------------------------- T55 -> T56 transition
@@ -341,7 +341,7 @@ def test_ai_medieval_tier_up(menv: Civ6EraEnv) -> None:
     ai_cap["prog"][13] = 1000.0
     w.turn = 62  # v0.3.1: capital Medieval Walls from T62
     w._ai_turn()
-    assert "MEDIEVAL_WALLS" in ai_cap["bld"] and ai_cap["walls_hp"] == 300
+    assert "MEDIEVAL_WALLS" in ai_cap["bld"] and ai_cap["walls_hp"] == 200  # S16 🔄 v0.3.5 (was 300)
 
 
 # ---------------------------------------------------------------- T56 relay snapshot
@@ -386,8 +386,8 @@ def test_t56_snapshot_keeps_medieval_state(menv: Civ6EraEnv) -> None:
     w.p.update(iron=20.0, classical_era_score=11)
     cap = _cap(w)
     w._add_walls(cap)
-    w._add_medieval_walls(cap, 200)
-    cap["wall_hp"] = 222
+    w._add_medieval_walls(cap, 100)
+    cap["wall_hp"] = 122  # S16 🔄 v0.3.5: pool 200 (was +200 / 222)
     tower = w.spawn_unit(PLAYER, w.TOWER, cap["r"], cap["c"], near=True)
     snap = json.loads(json.dumps(menv.export_snapshot()))
     envs = [Civ6EraEnv({"stage": "medieval"}) for _ in range(2)]
@@ -397,7 +397,7 @@ def test_t56_snapshot_keeps_medieval_state(menv: Civ6EraEnv) -> None:
     assert w2.p["tech_done"][w2.r.tech_by_key["CASTLES"]] and w2.p["tech_boost"][w2.r.tech_by_key["STIRRUPS"]]
     assert (w2.p["iron"], w2.p["classical_era_score"], w2.p["era"]) == (20.0, 11, 2)
     cap2 = w2.cities[cap["id"]]
-    assert (w2.wall_level(cap2), cap2["wall_hp"], cap2["walls_hp"]) == (2, 222, 300)
+    assert (w2.wall_level(cap2), cap2["wall_hp"], cap2["walls_hp"]) == (2, 122, 200)  # S16 🔄 v0.3.5
     assert tower < 0 or w2.units[tower]["type"] == w2.TOWER
     assert _hash_run(envs[0], obs[0], 300, 2) == _hash_run(envs[1], obs[1], 300, 2)
 

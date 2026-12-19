@@ -44,7 +44,7 @@ CONTACT_SEEDS = (1_000_002, 1_000_005, 1_000_007)
 DEITY_FINGERPRINTS = {
     "ancient": (20, "522adbe59994506f4e863abd"),
     "classical": (15, "4c70e4350cc987b356eb48ee"),
-    "medieval": (10, "a6db0673082f9a3b1df9a870"),
+    "medieval": (10, "8df6b35e20d7fa73cd062995"),  # S16 🔄 v0.3.5 MEDIEVAL_WALLS 200 / 220 (was a6db0673082f9a3b1df9a870)
 }
 
 
