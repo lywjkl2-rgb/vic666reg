@@ -1,25 +1,37 @@
 # 진행 상황 및 인수인계 (docs/HANDOFF.md)
 
-[프로젝트 개요 및 전체 로드맵](../README.md) · [협업 헌장](../AGENTS.md) · [아키텍처](ARCHITECTURE.md) · [계약서 v0.2.1](CONTRACT_v0.2.md) · [계약서 v0.3.5](CONTRACT_v0.3.md) · [16단계 프롬프트](PROMPTS_PHASE16.md) · [로컬 GPU 장기 학습 가이드](LOCAL_RTX3050_GUIDE.md)
+[프로젝트 개요 및 전체 로드맵](../README.md) · [협업 헌장](../AGENTS.md) · [아키텍처](ARCHITECTURE.md) · [계약서 v0.2.1](CONTRACT_v0.2.md) · [계약서 v0.3.5](CONTRACT_v0.3.md) · [17단계 프롬프트](PROMPTS_PHASE17.md) · [로컬 GPU 장기 학습 가이드](LOCAL_RTX3050_GUIDE.md)
 
 ---
 
-## 1. 현재 단계: `15단계 완료 (A15 PR #46 · S15 PR #47 · RTX 3050 Gate-A 103회 돌파 & Gate-B 6w×2e 통과)` → `H16 완료 (PR #48)` → `16단계 병렬 (S16 ∥ A16 ∥ RTX 3050 Gate-C)`
+## 1. 현재 단계: `16단계 완료 (S16 PR #49 · A16 PR #50 대행 · RTX 3050 Gate-C 최초 contact 돌파!)` → `H17 완료 (PR #51)` → `17단계 (Claude S17 ∥ RTX 3050 Gate-D 혼합 징검다리)`
 
 | 단계 | 과제 ID | 담당 | 작업 요약 | 실행 순서 | 상태 |
 |---|---|---|---|---|---|
-| **0~14단계** | `H00~H15` | 3-AI | 고대·고전·중세(`T1~T80`), 4단계 난이도, 최초 실환경 `+1.0` 돌파(`A14`), `6w×2e` 가속, `play_to_siege_ladder`, PR #1~#45 | 완료 | ✅ 통과 |
-| **15단계** | `A15` | 6.3 아스트라 | **`--relay-max-turns 10` 완료 에피소드 3.05배(`38→116판`) · `HP25 PPO+SIL 46.88%` · `HP50 29.17%`** · `--eval-relay-pool` · `--ladder-hp` CLI · 140테스트 (PR #46) | 병렬 1 (병합 준비 완료) | ✅ 통과 |
-| **15단계** | `S15` | Claude | **비중복 HP 구간(`min_known_hp`)** · `king (0,25]` `19.7%` · **`S07` 신 공성 불가=유지비 탐침 버그 규명(집중 편성 `20/20` 함락)** · **중세 성벽 `300→200` 오기 포착** · `deity 90/90` 불변 · 444테스트 (PR #47) | 병렬 2 (병합 준비 완료) | ✅ 통과 |
-| **실기 GPU** | `GPU-6` | 사용자 (RTX 3050) | **Gate-A 103회 정복 돌파(`hp25` 63 + `hp50` 40 · `sil_buf 3,091/2,728`)** + **Gate-B Windows `6w×2e` `607~657 steps/s` (RAM `2.29 GB`, VRAM `54 MiB`)** · `hp50→contact` 절벽(`0`회) 포착 | 완료 | ✅ 통과 (절벽 → Gate-C/`A16`) |
-| **15단계-마감** | `H16` | Gemini | **`S15+A15+Gate-A/B` 통합 감사, Civ 6 GS 위키 검증(`MEDIEVAL_WALLS` `300→200`, `225→220`), `CONTRACT v0.3.5`, Gate-C 가이드, 16단계 프롬프트 (PR #48)** | 선행 (완료 · PR 검토 대기) | ✅ 통과 |
-| **16단계** | `S16` | Claude | **`CONTRACT v0.3.5` `MEDIEVAL_WALLS` (`wall_hp 300→200`, 비용 `225→220`) 보정** + `ancient/classical` 불변 + `medieval` 지문 재기준화 + 60시드 사다리 재측정 | **병렬 1 (PR #46+#47+#48 병합 직후)** | ⬜ 대기 |
-| **16단계** | `A16` | 6.3 아스트라 | **다중 풀 혼합(`--relay-pool-weights`)으로 `hp50→contact` 절벽(파국적 망각) 해소** + `S15` 비중복 HP 구간(`--min-known-hp`/`--ladder-bands`) + `king` `--max-seeds` 탐색 | **병렬 2 (PR #46+#47+#48 병합 직후)** | ⬜ 대기 |
+| **0~15단계** | `H00~H16` | 3-AI | 고대·고전·중세(`T1~T80`), 4단계 난이도, 최초 실환경 `+1.0` 돌파, `6w×2e` 가속, `--relay-max-turns` (3.05배), `min_known_hp`, PR #1~#48 | 완료 | ✅ 통과 |
+| **16단계** | `S16` | Claude | **`CONTRACT v0.3.5` `MEDIEVAL_WALLS` 공개 위키 보정(`300→200`, `225→220`)** · `ancient/classical` 100% 불변 · `medieval` 재기준화(`8df6b35e20d7fa73cd062995`) · T65 신 공성 `56/60` · 458테스트 (PR #49) | 병렬 1 (병합 준비 완료) | ✅ 통과 (`medieval` 🔄) |
+| **16단계** | `A16` | **Gemini (임시 대행)** | **다중 풀 혼합(`--relay-pool-weights`) · `S15` 비중복 HP 구간(`--min-known-hp`/`--ladder-bands`) · `king` `--max-seeds`** · 145테스트 + Ruff 통과 · 혼합 실환경 `conq 0→6, sil_buf 0→438` (PR #50) | 병렬 2 (병합 준비 완료) | **⚠️ 확인 필요** (Claude `S17` 독립 검토 대기) |
+| **실기 GPU** | `GPU-7` | 사용자 (RTX 3050) | **Gate-C (`A15`) 완주**: **`c15_hp75` 71회(`best=31.25%`) → `c15_hp100` 19회(`6.25%`) → `c15_hp150` 2회 → `c15_contact` 1회!** **최초 무제한 `contact` 돌파!** (RAM `2.31 GB`, VRAM `54 MiB`) | 완료 | ✅ 통과 |
+| **16단계-마감** | `H17` | Gemini | **`S16+A16(대행)+Gate-C` 통합 감사, `S16 §6` 반영, `AGENTS.md` §5 위임 기록, Gate-D 혼합 가이드, `S17` 프롬프트 (PR #51)** | 선행 (완료 · PR 검토 대기) | ✅ 통과 |
+| **17단계** | `S17` | Claude | **`A16` (PR #50) 제3 AI 독립 코드 검토(`AGENTS.md` §5)** + **스냅샷 `contract_version = "0.3.5"` 메타데이터 가드(`S16 §6.1`)** + `v0.3.5` L2/전략 카드 기준선 | **PR #49+#50+#51 병합 직후** | ⬜ 대기 |
 
 ---
 
-## 2. 다음 실행 순서 (병렬 유지!)
+## 2. `AGENTS.md` §5 임시 위임 기록 (활성)
 
-1. **`[선행 · 지금 사용자 진행]`** 열려 있는 **`A15` (PR #46)**, **`S15` (PR #47)**, **`H16` (PR #48)** 세 PR을 모두 `main`에 병합합니다 (충돌 0건 확인 완료, 순서 무관).
-2. **`[16단계 · 병렬 · 세 PR 병합 직후 동시 전달]`** [docs/PROMPTS_PHASE16.md](PROMPTS_PHASE16.md)의 **Claude (`S16`)** 와 **6.3 아스트라 (`A16`)** 프롬프트를 **서로 기다리지 않고 동시에 전달**합니다.
-3. **`[병행 · 사용자 RTX 3050 Gate-C]`** PR #46·#47·#48 병합 후 노트북에서 `git pull origin main`을 실행하고, [docs/LOCAL_RTX3050_GUIDE.md](LOCAL_RTX3050_GUIDE.md) §3 **Gate-C (`runs/rtx13_hp50/latest.pt` → `hp75 → hp100 → hp150 → contact`, `--relay-max-turns` + `--eval-relay-pool`)**를 단계별 `rollout_conquests > 0` 게이트로 바로 진행하실 수 있습니다 (`rtx_t1` `eval_compare`는 생략).
+| 항목 | 내용 |
+|---|---|
+| **원담당** | 6.3 아스트라 (`A*`, `rl/`, `tests/rl/`) |
+| **1순위 대행자** | Gemini (`H*`) |
+| **사유 및 기간** | 사용자 통보 — 6.3 아스트라 주간 한도 소진 (**2026-12-23 05:00 KST까지 작업 중단**) |
+| **기준 커밋** | `2baf445` (`PR #46~#48` 병합 완료) |
+| **대행 산출물** | `A16` (PR #50, 커밋 `77b9bac`) — 확정된 계약(`CONTRACT v0.3.5`)의 다중 풀 혼합 CLI·`S15` 구간 CLI·`--max-seeds`·L1 테스트(`tests/rl/test_a16.py`) 정비 |
+| **남은 작업 / 인수인계 조건** | ① Claude (`S17`)의 독립 코드 검토로 `A16`의 `⚠️ 확인 필요` 해소, ② 사용자 RTX 3050 Gate-D 실기 검증, ③ **2026-12-23 05:00 KST 아스트라 복귀 시 `A17`부터 원담당 복귀 및 최종 검토 인계** |
+
+---
+
+## 3. 다음 실행 순서
+
+1. **`[선행 · 지금 사용자 진행]`** 열려 있는 **`S16` (PR #49)**, **`A16` (PR #50)**, **`H17` (PR #51)** 세 PR을 모두 `main`에 병합합니다 (충돌 0건 확인 완료, 순서 무관).
+2. **`[17단계 · Claude 전달]`** [docs/PROMPTS_PHASE17.md](PROMPTS_PHASE17.md)의 **Claude (`S17`)** 프롬프트를 전달합니다 (6.3 아스트라는 12/23 05:00까지 대기).
+3. **`[병행 · 사용자 RTX 3050 Gate-D]`** PR #49·#50·#51 병합 후 노트북에서 `git pull origin main`을 실행하고, [docs/LOCAL_RTX3050_GUIDE.md](LOCAL_RTX3050_GUIDE.md) §3 **Gate-D 혼합 징검다리(`runs/c15_hp75/best_ppo.pt` → `d16_hp100 → d16_hp150 → d16_contact`, `75%` 다음 구간 + `25%` `c15_tr_hp75.jsonl`)**를 바로 시작하실 수 있습니다!
