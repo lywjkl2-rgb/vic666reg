@@ -68,7 +68,7 @@
 
 ## 3. 시대 릴레이 커리큘럼 (`Era Relay`) 계약 (`sim/snapshot_pool.py` ↔ `rl/ppo.py`)
 
-1. **스냅샷 풀 형식**: `sim/snapshot_pool.py` JSONL (`play_to_era_relay(env, policy, seed, target_era=1|2)`). `S17`부터 `export_snapshot()`은 최상위 선택 키 `"contract_version": "0.3.5"`를 기록하며, 키가 없는 구형 스냅샷도 기본 모드에서 100% 하위 호환 로드합니다(`S16 §6.1`).
+1. **스냅샷 풀 형식**: `sim/snapshot_pool.py` JSONL (`play_to_era_relay(env, policy, seed, target_era=1|2)`). `S17`부터 `export_snapshot()`은 최상위 선택 키 `"contract_version": "0.3.5"`를 기록합니다(`state_hash()` 계산에서 제외되어 90/90 지문 100% 불변; 키가 없으면 `v0.3.4` 이하 구형으로 간주하며 기본 모드에서 100% 하위 호환 로드, `SnapshotPool.load(..., contract_version=...)` / `load_snapshot(..., require_version=True)` 지정 시에만 불일치 `ValueError` — `S16 §6.1` · `S17 §5.1`).
 2. **환경 복원**: `env.load_snapshot(snap)` / `env.reset(options={"snapshot": snap})`, 단계 불일치 시 `ValueError`.
 3. **학습기 연동**: `--relay-pool <path.jsonl>`(또는 다중 풀 혼합 `a.jsonl,b.jsonl` + `--relay-pool-weights`)로 학습 시드 `1000000+` 대역 스냅샷만 샘플링하며, 공식 held-out 평가(`rl/eval_compare.py`)는 반드시 `T1` 시작 미학습 시드(`200000+`)와 순수 `sparse` 점수로 수행합니다.
 
