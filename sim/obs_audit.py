@@ -710,16 +710,19 @@ def cities_cut_scan(seed: int, *, difficulty: str, t_from: int = 50, t_to: int =
     return {"seed": seed, "difficulty": difficulty, "max_candidates": worst, **dict(out)}
 
 
-def stage_fingerprint(stage: str, n: int, *, obs_units_layout: str = "legacy") -> str:
+def stage_fingerprint(stage: str, n: int, *, obs_units_layout: str = "legacy", cities_layout: str = "A") -> str:
     """S28 (read only): the deity 90/90 digest of ``tests/sim/test_s16_medieval_walls_v035._stage_digest`` (random +
     classic policies, every obs / action / info / periodic state hash) on an env with ``obs_units_layout``.
-    With ``"legacy"`` it reproduces the pinned fingerprints; other layouts give the expected v0.4 values."""
+    With ``"legacy"`` it reproduces the pinned fingerprints; other layouts give the expected v0.4 values.
+    S29: ``cities_layout`` ``"B"`` / ``"C"`` builds ``obs["cities"]`` with :func:`layout_cities` on the audit-only
+    :class:`CitiesLayoutEnv` (expected values of a reservation bundle; ``sim/env.py`` is not changed)."""
     import hashlib
 
     from bridge.classic_policy import VICClassicPolicy
     from sim.random_agent import VICRandomPolicy
 
-    env = Civ6EraEnv({"stage": stage, "obs_units_layout": obs_units_layout})
+    env = Civ6EraEnv({"stage": stage, "obs_units_layout": obs_units_layout}) if cities_layout == "A" else \
+        CitiesLayoutEnv({"stage": stage, "obs_units_layout": obs_units_layout}, cities_layout=cities_layout)
     out: dict[str, str] = {}
     for name in ("random", "classic"):
         for s in range(n):
@@ -774,6 +777,299 @@ def baseline_scores(*, stage: str = "medieval", difficulty: str = "prince", seed
                      "steps_mean": round(sum(r["steps"] for r in rows) / len(rows), 1),
                      "killed_mean": round(sum(r["killed"] for r in rows) / len(rows), 2),
                      "lost_mean": round(sum(r["lost"] for r in rows) / len(rows), 2), "rows": rows}
+    return res
+
+
+# ---------------------------------------------------------------- S29: obs["cities"] capital-row reservation (counterfactual)
+CITY_RESERVE = {"A": 0, "B": 1, "C": 2}  # A = current legacy rows, B = cap_reserve_1, C = cap_reserve_2
+CITY_LAYOUT_NOTES = {
+    "A": "active city -> own cities by distance -> known foreign cities by distance, cut at 8 (current)",
+    "B": "cap_reserve_1: >= 1 row for a known major-AI capital (at war first, then nearest), rest as A",
+    "C": "cap_reserve_2: >= 2 rows for known major-AI capitals (at war first, then nearest), rest as A",
+}
+
+
+def city_candidates(env: Civ6EraEnv, centre: tuple[int, int] | None = None) -> dict[str, Any]:
+    """S29 (read only): every row ``env._obs_cities`` could emit at the current decision, with the same public
+    inputs (the player's live cities + ``world.known_cities`` memory of foreign cities), the same 16 features and
+    the same order (``rows`` is the legacy sort, so ``rows[:8]`` *is* the current observation).
+
+    Per row it adds the public facts a reservation may use: ``own``, ``active``, ``major_capital`` (remembered
+    ``capital`` flag of a city whose remembered owner is a major AI), ``at_war`` (the player's own diplomatic state
+    with that major AI), ``hostile`` (the player's diplomatic state with the remembered owner of any foreign row), ``d`` (the legacy sort distance) and the city id. Nothing hidden is read: no unmet AI, no
+    unexplored city, no private yields of a foreign city. ``centre`` defaults to ``env._center()``."""
+    w = env.world
+    cr, cc = env._center() if centre is None else centre
+    rows: list[tuple[int, int, list[float], dict[str, Any]]] = []
+    py = w.player_yields()["per"]
+    for cid in w.owner_alive_cities(PLAYER):
+        ct = w.cities[cid]
+        y = py.get(cid)
+        if y is None:
+            y = w.city_yields(ct)
+        slot = ct["prod"]
+        prog = 0.0
+        if slot >= 0:
+            prog = min(1.0, ct["prog"][slot] / max(1e-6, w.item_cost_for(PLAYER, slot, ct)))
+        active = bool(env.phase == PH_CITY and cid == env.active_city)
+        f = [
+            1.0 if active else 0.0,
+            1.0, 0.0, 1.0 if ct["capital"] else 0.0,
+            (ct["r"] - cr) / 16.0, (ct["c"] - cc) / 16.0,
+            ct["pop"] / 15.0, w.city_total_hp(ct) / 200.0, w.city_strength(ct) / 50.0,
+            1.0 if ct["walls"] else 0.0,
+            y["food"] / 20.0, y["prod"] / 20.0, y["sci"] / 20.0, y["cul"] / 20.0,
+            prog, 1.0 if "MONUMENT" in ct["bld"] else 0.0,
+        ]
+        d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
+        rows.append((0 if active else 1, d, f, {"cid": int(cid), "own": True, "active": active,
+                                                "major_capital": False, "at_war": False, "hostile": False,
+                                                "r": int(ct["r"]), "c": int(ct["c"])}))
+    foreign: list[tuple[int, int, list[float], dict[str, Any]]] = []
+    for cid in sorted(w.known_cities):
+        kc = w.known_cities[cid]
+        if cid not in w.cities or w.cities[cid]["owner"] == PLAYER:
+            continue
+        f = [
+            0.0, 0.0, 1.0 if kc["owner"] >= w.n_major else 0.0, 1.0 if kc["capital"] else 0.0,
+            (kc["r"] - cr) / 16.0, (kc["c"] - cc) / 16.0,
+            kc["pop"] / 15.0, kc["hp"] / 200.0, kc["def"] / 50.0, 1.0 if kc["walls"] else 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]
+        d = abs(kc["r"] - cr) + abs(kc["c"] - cc) + abs(kc["r"] - cr + kc["c"] - cc)
+        pid = int(kc["owner"])
+        major_cap = bool(kc["capital"]) and 1 <= pid < w.n_major
+        foreign.append((2, d, f, {"cid": int(cid), "own": False, "active": False, "major_capital": major_cap,
+                                  "at_war": bool(major_cap and w.players[pid]["at_war"]),
+                                  "hostile": bool(w.hostile(PLAYER, pid)),
+                                  "r": int(kc["r"]), "c": int(kc["c"])}))
+    allr = sorted(rows + foreign, key=lambda x: (x[0], x[1]))
+    return {"centre": (int(cr), int(cc)),
+            "rows": [{**meta, "d": int(d), "f": f} for _k, d, f, meta in allr]}
+
+
+def layout_cities(cands: Mapping[str, Any], layout: str, cap: int = 8) -> tuple[list[int], np.ndarray, np.ndarray]:
+    """S29 (read only): ``(chosen candidate indices, cities, cities_mask)`` of layout ``A`` / ``B`` / ``C``.
+
+    ``B`` / ``C`` first reserve ``CITY_RESERVE[layout]`` rows for known major-AI capitals (capitals of an AI the
+    player is at war with first, then by the legacy distance), then fill the remaining rows -- and any reserved
+    row with no capital to hold -- with the legacy order. The chosen rows keep the legacy order among themselves,
+    so the active city stays row 0 and nothing but *which* rows survive the cut of 8 changes."""
+    if layout not in CITY_RESERVE:
+        raise ValueError(f"unknown cities layout {layout!r}")
+    rows = cands["rows"]
+    caps = sorted((i for i, x in enumerate(rows) if x["major_capital"]),
+                  key=lambda i: (0 if rows[i]["at_war"] else 1, rows[i]["d"], i))
+    reserved = caps[: CITY_RESERVE[layout]]
+    rest = [i for i in range(len(rows)) if i not in reserved][: max(0, cap - len(reserved))]
+    chosen = sorted(reserved + rest)[:cap]
+    arr = np.zeros((cap, 16), dtype=np.float32)
+    msk = np.zeros(cap, dtype=np.bool_)
+    for k, i in enumerate(chosen):
+        arr[k] = rows[i]["f"]
+        msk[k] = True
+    return chosen, arr, msk
+
+
+class CitiesLayoutEnv(Civ6EraEnv):
+    """S29 audit-only env whose ``obs["cities"]`` is :func:`layout_cities` of ``cities_layout`` (``"A"`` is
+    byte-identical to :class:`Civ6EraEnv`). Used only to compute expected fingerprints; never a training default."""
+
+    def __init__(self, config: Mapping[str, Any] | None = None, *, cities_layout: str = "A") -> None:
+        if cities_layout not in CITY_RESERVE:
+            raise ValueError(f"unknown cities layout {cities_layout!r}")
+        self.cities_layout = cities_layout
+        super().__init__(dict(config or {}))
+
+    def _obs_cities(self, cr: int, cc: int) -> tuple[np.ndarray, np.ndarray]:
+        _chosen, arr, msk = layout_cities(city_candidates(self, centre=(cr, cc)), self.cities_layout)
+        return arr, msk
+
+
+def _true_ai_capitals(w: Any) -> list[int]:
+    """The S28 audit target: known cities flagged capital whose live owner is a major AI (not the player)."""
+    return [int(cid) for cid, kc in w.known_cities.items()
+            if kc["capital"] and cid in w.cities and w.cities[cid]["owner"] != PLAYER
+            and 1 <= int(w.cities[cid]["owner"]) < w.n_major]
+
+
+def cities_reserve_step(env: Civ6EraEnv, obs: Mapping[str, np.ndarray], *, target: int | None = None,
+                        out: Counter[str], prefix: str = "") -> None:
+    """S29: grade one decision for layouts A / B / C into ``out`` (keys ``prefix + name``).
+
+    ``a_match`` counts steps where layout A equals ``obs["cities"]`` / ``obs["cities_mask"]`` byte for byte."""
+    w = env.world
+    cands = city_candidates(env)
+    rows = cands["rows"]
+    cr, cc = cands["centre"]
+    caps = _true_ai_capitals(w)
+    near = min(caps, key=lambda c: (hex_dist(w.known_cities[c]["r"] - cr, w.known_cities[c]["c"] - cc), c)) \
+        if caps else None
+    own_idx = [i for i, x in enumerate(rows) if x["own"]]
+    out[prefix + "steps"] += 1
+    out[prefix + "over8"] += int(len(rows) > 8)
+    out[prefix + "own_total"] += len(own_idx)
+    if near is not None:
+        out[prefix + "with_capital"] += 1
+    if target is not None:
+        out[prefix + "with_target"] += 1
+    out[prefix + "capitals"] += len(caps)
+    a_chosen = set(layout_cities(cands, "A")[0])
+    for lay in CITY_RESERVE:
+        chosen, arr, msk = layout_cities(cands, lay)
+        if lay == "A":
+            out[prefix + "a_match"] += int(arr.tobytes() == np.ascontiguousarray(obs["cities"]).tobytes()
+                                           and msk.tobytes() == np.ascontiguousarray(obs["cities_mask"]).tobytes())
+        ids = {rows[i]["cid"] for i in chosen}
+        own_in = sum(1 for i in own_idx if i in chosen)
+        out[prefix + f"{lay}:own_in"] += own_in
+        out[prefix + f"{lay}:own_dropped_steps"] += int(own_in < len(own_idx))
+        out[prefix + f"{lay}:active_in"] += int(any(rows[i]["active"] for i in chosen)
+                                                == any(x["active"] for x in rows))
+        if near is not None:
+            out[prefix + f"{lay}:nearest_in"] += int(near in ids)
+        out[prefix + f"{lay}:capitals_in"] += sum(1 for c in caps if c in ids)
+        if target is not None:
+            out[prefix + f"{lay}:target_in"] += int(target in ids)
+        lost = [rows[i] for i in a_chosen - set(chosen)]  # rows of the current observation this layout drops
+        out[prefix + f"{lay}:displaced_rows"] += len(lost)
+        out[prefix + f"{lay}:displaced_steps"] += int(bool(lost))
+        out[prefix + f"{lay}:displaced_near6_steps"] += int(any(x["d"] <= 2 * REAR_DIST for x in lost))
+        out[prefix + f"{lay}:displaced_hostile_near6_steps"] += int(any(x["d"] <= 2 * REAR_DIST and x["hostile"]
+                                                                        for x in lost))
+        out[prefix + f"{lay}:displaced_city_state_rows"] += sum(1 for x in lost if x["f"][2] > 0)
+
+
+def cities_reserve_scan(seed: int, *, difficulty: str, t_from: int = 50, t_to: int = 79) -> dict[str, Any]:
+    """S29 (read only): the S28 ``cities_cut_scan`` sample (conquest baseline, legacy env, every decision of turns
+    ``t_from..t_to``) graded for layouts A / B / C. The game is played on the real observation (layout A)."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    pol = VICClassicConquestPolicy().select_action
+    obs, _ = env.reset(seed=seed)
+    out: Counter[str] = Counter()
+    while not env.done and int(env.world.turn) <= t_to:
+        if int(env.world.turn) >= t_from:
+            cities_reserve_step(env, obs, out=out)
+        obs, *_ = env.step(int(pol(obs)))
+    return {"seed": seed, "difficulty": difficulty, **dict(out)}
+
+
+def cities_reserve_trace(snap: Mapping[str, Any], target: int, *, difficulty: str, max_turns: int = 4,
+                         policy: str = "random", policy_seed: int = 0) -> dict[str, Any]:
+    """S29 (read only): the S28 ``trace_density`` relay replay of ``snap`` (stops at episode end, a major AI capital
+    capture or ``max_turns`` turns) graded for layouts A / B / C, split by decision zone (``unit_front`` /
+    ``unit_mid`` / ``unit_rear`` / ``unit_civilian`` / other phases). ``target`` is the snapshot's contact capital."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.random_agent import VICRandomPolicy
+
+    pol = VICClassicConquestPolicy().select_action if policy == "conquest" else VICRandomPolicy(policy_seed).select_action
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    obs, _ = env.load_snapshot(dict(snap))
+    w = env.world
+    t0 = int(w.turn)
+    before = int(w.p["captured_ai_capitals"])
+    tgt_rc = (int(w.known_cities[target]["r"]), int(w.known_cities[target]["c"]))
+    out: Counter[str] = Counter()
+    while not env.done and int(w.turn) < t0 + max_turns and int(w.p["captured_ai_capitals"]) == before:
+        a = int(pol(obs))
+        ph = int(env.phase)
+        if ph == PH_UNIT and env.active_unit in w.units:
+            u = w.units[env.active_unit]
+            zone = _unit_zone(w, u, tgt_rc)[0] if w.it_military[u["type"]] else "civilian"
+            key = "unit_" + zone
+        else:
+            key = PHASE_NAMES[ph]
+        one: Counter[str] = Counter()
+        cities_reserve_step(env, obs, target=target if target in w.cities else None, out=one)
+        for pre in (key + "|", "all|"):
+            out.update({pre + k: v for k, v in one.items()})
+        obs, *_ = env.step(a)
+    return {"turns_elapsed": int(w.turn) - t0, **dict(out)}
+
+
+POOL_MAX_SEEDS = {"contact": 70, "assembly": 800}  # S28 §1.1 sample (deity contact: 28 starts in 70 seeds)
+
+
+def collect_contact_pool(pool: str, *, difficulty: str, n: int = 30, seed_start: int | None = None,
+                         max_seeds: int | None = None) -> list[tuple[dict[str, Any], int]]:
+    """S29: the S28 §1.1 ``contact`` (2 units within 3) / ``assembly`` (4 units within 2) pools, the first ``n``
+    conquest-baseline starts among ``max_seeds`` seeds (default ``POOL_MAX_SEEDS[pool]``, which reproduces the S28
+    pools: 30 starts each, deity ``contact`` 28) from the S28 seed base of ``difficulty``
+    -> ``[(snapshot, target city id), ...]``."""
+    from sim.siege_anatomy import collect_cliff_snapshots
+    from sim.snapshot_pool import siege_contact
+
+    base = {"prince": 1_400_000, "king": 1_500_000, "emperor": 1_600_000, "deity": 1_700_000}
+    mu, md = {"contact": (2, 3), "assembly": (4, 2)}[pool]
+    start = base[difficulty] if seed_start is None else seed_start
+    budget = POOL_MAX_SEEDS[pool] if max_seeds is None else max_seeds
+    snaps = collect_cliff_snapshots(difficulty=difficulty, n=n, seed_start=start, max_seeds=budget, points=(None,),
+                                    min_units=mu, max_dist=md)["contact"]
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    res = []
+    for s in snaps:
+        env.load_snapshot(dict(s))
+        hit = siege_contact(env.world, mu, md)
+        assert hit is not None
+        res.append((s, int(hit["city_id"])))
+    return res
+
+
+def _pct(a: int, b: int) -> float | None:
+    return None if b == 0 else round(a / b, 4)
+
+
+def summarize_reserve(c: Mapping[str, int], prefix: str = "") -> dict[str, Any]:
+    """S29: rates per layout from a merged ``cities_reserve_step`` counter."""
+    def g(k: str) -> int:
+        return int(c.get(prefix + k, 0))
+
+    res: dict[str, Any] = {"steps": g("steps"), "a_match": g("a_match"), "over8": _pct(g("over8"), g("steps")),
+                           "with_capital": g("with_capital"), "with_target": g("with_target")}
+    for lay in CITY_RESERVE:
+        res[lay] = {"nearest_in": _pct(g(f"{lay}:nearest_in"), g("with_capital")),
+                    "nearest_out": g("with_capital") - g(f"{lay}:nearest_in"),
+                    "capitals_in": _pct(g(f"{lay}:capitals_in"), g("capitals")),
+                    "target_in": _pct(g(f"{lay}:target_in"), g("with_target")),
+                    "own_in": _pct(g(f"{lay}:own_in"), g("own_total")),
+                    "own_dropped_steps": _pct(g(f"{lay}:own_dropped_steps"), g("steps")),
+                    "own_dropped_n": g(f"{lay}:own_dropped_steps"),
+                    "active_kept": _pct(g(f"{lay}:active_in"), g("steps")),
+                    "displaced_steps": _pct(g(f"{lay}:displaced_steps"), g("steps")),
+                    "displaced_rows": g(f"{lay}:displaced_rows"),
+                    "displaced_city_state_share": _pct(g(f"{lay}:displaced_city_state_rows"),
+                                                       g(f"{lay}:displaced_rows")),
+                    "displaced_near6_steps": _pct(g(f"{lay}:displaced_near6_steps"), g("steps")),
+                    "displaced_hostile_near6_steps": _pct(g(f"{lay}:displaced_hostile_near6_steps"), g("steps"))}
+    return res
+
+
+def run_cities_reserve_compare(*, difficulties: Sequence[str] = ("prince", "king", "emperor", "deity"),
+                               n_scan: int = 30, n_pool: int = 30, policies: Sequence[str] = ("random", "conquest"),
+                               ) -> dict[str, Any]:
+    """S29: the full counterfactual on the S28 samples: the late-game scan (``n_scan`` seeds per difficulty) and the
+    ``assembly`` / ``contact`` relay replays (random policy seeded with the snapshot seed, plus the conquest
+    baseline), every decision graded for layouts A / B / C."""
+    base = {"prince": 1_400_000, "king": 1_500_000, "emperor": 1_600_000, "deity": 1_700_000}
+    res: dict[str, Any] = {"late": {}, "relay": {}}
+    for dif in difficulties:
+        tot: Counter[str] = Counter()
+        for s in range(base[dif], base[dif] + n_scan):
+            r = cities_reserve_scan(s, difficulty=dif)
+            tot.update({k: v for k, v in r.items() if isinstance(v, int) and k != "seed"})
+        res["late"][dif] = summarize_reserve(tot)
+        for pool in ("assembly", "contact"):
+            items = collect_contact_pool(pool, difficulty=dif, n=n_pool)
+            for pol in policies:
+                tr: Counter[str] = Counter()
+                for snap, tgt in items:
+                    r = cities_reserve_trace(snap, tgt, difficulty=dif, policy=pol, policy_seed=int(snap["seed"]))
+                    tr.update({k: v for k, v in r.items() if k != "turns_elapsed"})
+                res["relay"][f"{dif}:{pool}:{pol}"] = {
+                    "n": len(items),
+                    **{z: summarize_reserve(tr, z + "|") for z in ("all", "unit_front", "unit_mid", "unit_rear")}}
     return res
 
 
