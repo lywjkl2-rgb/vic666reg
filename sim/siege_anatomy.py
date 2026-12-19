@@ -725,6 +725,8 @@ def main(argv: list[str] | None = None) -> int:
                          "line's capture; assembly = contact vs the public assembled start vs hp150")
     ap.add_argument("--assembly-min-units", type=int, default=4)
     ap.add_argument("--assembly-max-dist", type=int, default=2)
+    ap.add_argument("--yield-json", default=None,
+                    help="S22: also write the collection yield per pool (seeds tried, hits, hit seeds) to this file")
     args = ap.parse_args(argv)
     if args.cliff:
         return _cliff_main(args)
@@ -798,54 +800,115 @@ def cliff_label(point: int | None) -> str:
 
 def collect_cliff_snapshots(*, difficulty: str = "prince", n: int = 25, seed_start: int = 1_400_000,
                             max_seeds: int = 800, points: Sequence[int | None] = CLIFF_POINTS,
-                            max_turn: int = 79, min_units: int = 2,
-                            max_dist: int = 3) -> dict[str, list[dict[str, Any]]]:
+                            max_turn: int = 79, min_units: int = 2, max_dist: int = 3,
+                            stats: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
     """Reverse-curriculum starts exactly as ``python -m rl.relay --target siege_contact --policies conquest
     --max-known-hp <t>`` builds them (medieval, ``max_turn=79``, live and in-horizon only), one ladder pass per
     seed (``play_to_siege_ladder`` is byte-identical to per-threshold ``play_to_siege_contact``).
 
-    Returns ``{"hp75": [...], ..., "contact": [...]}`` with up to ``n`` snapshots each (seeds ascending)."""
+    Returns ``{"hp75": [...], ..., "contact": [...]}`` with up to ``n`` snapshots each (seeds ascending).
+
+    S22: if ``stats`` is a dict it receives the collection yield per label (``_yield_stats``); the snapshots are
+    unchanged."""
     from bridge.classic_policy import VICClassicConquestPolicy
     from sim.snapshot_pool import play_to_siege_ladder
 
     env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
     out: dict[int | None, list[dict[str, Any]]] = {t: [] for t in points}
+    tally = {cliff_label(t): _YieldTally(seed_start) for t in points}
     for seed in range(seed_start, seed_start + max_seeds):
         pending = [t for t in points if len(out[t]) < n]
         if not pending:
             break
         hits = play_to_siege_ladder(env, VICClassicConquestPolicy().select_action, seed, thresholds=pending,
                                     max_turn=max_turn, min_units=min_units, max_dist=max_dist)
-        for t, snap in hits.items():
-            if snap["decision"]["done"] or snap["turn"] >= int(env.max_turns):
-                continue
-            out[t].append(snap)
+        for t in pending:
+            snap = hits.get(t)
+            ok = snap is not None and not snap["decision"]["done"] and snap["turn"] < int(env.max_turns)
+            tally[cliff_label(t)].add(seed, snap["turn"] if ok and snap is not None else None)
+            if ok and snap is not None:
+                out[t].append(snap)
+    if stats is not None:
+        stats.update({k: v.as_dict() for k, v in tally.items()})
     return {cliff_label(t): v for t, v in out.items()}
 
 
 def collect_countdown_snapshots(*, difficulty: str = "prince", n: int = 25, seed_start: int = 1_400_000,
                                 max_seeds: int = 800, ks: Sequence[int] = (1, 2, 4, 8),
-                                max_turn: int = 79) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[int]]]:
+                                max_turn: int = 79, stats: dict[str, Any] | None = None,
+                                ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[int]]]:
     """S20: ``play_to_capture_countdown`` starts of the conquest line (medieval) -> ``({"k1": [...], ...},
-    {"k1": [captured city id, ...], ...})``, up to ``n`` per ``k`` (seeds ascending, ``max_turn=79``)."""
+    {"k1": [captured city id, ...], ...})``, up to ``n`` per ``k`` (seeds ascending, ``max_turn=79``).
+
+    S22: if ``stats`` is a dict it receives the yield per ``k`` label and ``"capture"`` (seeds whose conquest
+    line took an AI capital by ``max_turn``, with the capture turn)."""
     from bridge.classic_policy import VICClassicConquestPolicy
     from sim.snapshot_pool import play_to_capture_countdown
 
     env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
     snaps: dict[int, list[dict[str, Any]]] = {int(k): [] for k in ks}
     cids: dict[int, list[int]] = {int(k): [] for k in ks}
+    tally = {f"k{k}": _YieldTally(seed_start) for k in snaps}
+    tally["capture"] = _YieldTally(seed_start)
     for seed in range(seed_start, seed_start + max_seeds):
         if all(len(v) >= n for v in snaps.values()):
             break
         info: dict[str, Any] = {}
         out = play_to_capture_countdown(env, VICClassicConquestPolicy().select_action, seed,
                                         turns_before_capture=ks, max_turn=max_turn, info=info)
+        tally["capture"].add(seed, info.get("capture_turn"))
         for k, snap in out.items():
-            if snap is None or len(snaps[k]) >= n:
+            if len(snaps[k]) >= n:
+                continue
+            tally[f"k{k}"].add(seed, None if snap is None else snap["turn"])
+            if snap is None:
                 continue
             snaps[k].append(snap)
             cids[k].append(int(info["city_id"]))
+    if stats is not None:
+        stats.update({k: v.as_dict() for k, v in tally.items()})
     return {f"k{k}": v for k, v in snaps.items()}, {f"k{k}": v for k, v in cids.items()}
+
+
+class _YieldTally:
+    """S22: seeds played while a pool was still collecting, and the seeds (with turns) that produced a start."""
+
+    def __init__(self, seed_start: int) -> None:
+        self.seed_start = int(seed_start)
+        self.tried = 0
+        self.hit_seeds: list[int] = []
+        self.hit_turns: list[int] = []
+
+    def add(self, seed: int, turn: int | None) -> None:
+        self.tried += 1
+        if turn is not None:
+            self.hit_seeds.append(int(seed))
+            self.hit_turns.append(int(turn))
+
+    def as_dict(self) -> dict[str, Any]:
+        hits = len(self.hit_seeds)
+        return {"seed_start": self.seed_start, "seeds_tried": self.tried, "hits": hits,
+                "yield": round(hits / self.tried, 4) if self.tried else None,
+                "hit_seeds": list(self.hit_seeds), "turn_mean": _mean(self.hit_turns)}
+
+
+def seeds_needed(rate: float | None, n: int, *, confidence: float = 0.95) -> int | None:
+    """S22 budget helper: smallest ``m`` with :math:`P(\\mathrm{Bin}(m, p) \\ge n) \\ge` ``confidence``
+    (``None`` when ``rate`` is 0 or unknown)."""
+    if not rate or rate <= 0:
+        return None
+    p = min(1.0, float(rate))
+    m = n
+    while True:
+        # P(X >= n) = 1 - sum_{i<n} C(m,i) p^i (1-p)^(m-i), computed with a running term
+        term = (1.0 - p) ** m
+        cdf = 0.0
+        for i in range(n):
+            cdf += term
+            term *= (m - i) / (i + 1) * p / (1.0 - p) if p < 1.0 else 0.0
+        if 1.0 - cdf >= confidence:
+            return m
+        m += 1
 
 
 def _unit_key(w: World, u: Mapping[str, Any]) -> str:
@@ -1041,6 +1104,8 @@ def summarize_cliff(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequ
         "catapult_rate": frac([s.get("catapult_r3", 0) > 0 for s in starts]),
         "ram_owned_rate": frac([s.get("ram_owned", 0) > 0 for s in starts]),
         "catapult_owned_rate": frac([s.get("catapult_owned", 0) > 0 for s in starts]),
+        # S22 (emperor: medieval walls ignore rams, only an adjacent siege tower lifts melee) -- additive keys
+        "siege_tower_owned_rate": frac([s.get("siege_tower_owned", 0) > 0 for s in starts]),
         "ai_combat_r3_mean": _mean([s["ai_combat_r3"] for s in starts]),
         "ai_combat_total_mean": _mean([s["ai_combat_total"] for s in starts]),
     }
@@ -1138,7 +1203,8 @@ def format_cliff_tables(res: Mapping[str, Mapping[str, Any]]) -> str:
         ("투석기/트레뷰셋 동반", "bombard_rate", True), ("성벽 건설됨", "walls_built_rate", True),
         ("성벽 최대 HP 평균", "wall_max_hp_mean", False), ("공성추 동반 (3칸)", "ram_rate", True),
         ("투석기 동반 (3칸)", "catapult_rate", True), ("공성추 보유", "ram_owned_rate", True),
-        ("투석기 보유", "catapult_owned_rate", True), ("AI 전투 유닛 (수도 3칸)", "ai_combat_r3_mean", False),
+        ("투석기 보유", "catapult_owned_rate", True), ("공성탑 보유", "siege_tower_owned_rate", True),
+        ("AI 전투 유닛 (수도 3칸)", "ai_combat_r3_mean", False),
         ("AI 전투 유닛 (전체)", "ai_combat_total_mean", False),
     ]
     lines = ["| 시작 물리 | " + " | ".join(labels) + " |", "|---|" + "---|" * len(labels)]
@@ -1170,13 +1236,18 @@ def format_cliff_tables(res: Mapping[str, Mapping[str, Any]]) -> str:
 
 def collect_assembly_snapshots(*, difficulty: str = "prince", n: int = 25, seed_start: int = 1_400_000,
                                max_seeds: int = 800, min_units: int = 4,
-                               max_dist: int = 3) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict]]:
+                               max_dist: int = 3, stats: dict[str, Any] | None = None,
+                               ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict]]:
     """S20 (S19 §6.1 #4): ``contact`` (2 units within 3), ``hp150`` and the public "assembled" start
     ``assembly`` (``min_units`` units within ``max_dist``, no HP bound) side by side -> ``(snaps, specs)``."""
     base = collect_cliff_snapshots(difficulty=difficulty, n=n, seed_start=seed_start, max_seeds=max_seeds,
-                                   points=(150, None))
+                                   points=(150, None), stats=stats)
+    asm_stats: dict[str, Any] = {}
     asm = collect_cliff_snapshots(difficulty=difficulty, n=n, seed_start=seed_start, max_seeds=max_seeds,
-                                  points=(None,), min_units=min_units, max_dist=max_dist)["contact"]
+                                  points=(None,), min_units=min_units, max_dist=max_dist,
+                                  stats=asm_stats)["contact"]
+    if stats is not None:
+        stats["assembly"] = asm_stats["contact"]
     snaps = {"contact": base["contact"], "assembly": asm, "hp150": base["hp150"]}
     specs = {"assembly": {"point": None, "min_units": min_units, "max_dist": max_dist}}
     return snaps, specs
@@ -1188,13 +1259,18 @@ def _cliff_main(args: argparse.Namespace) -> int:
               "max_seeds": args.cliff_max_seeds}
     specs: dict[str, Any] | None = None
     targets: dict[str, list[int]] | None = None
+    stats: dict[str, Any] = {}
     if args.cliff_set == "countdown":
-        snaps, targets = collect_countdown_snapshots(**common)
+        snaps, targets = collect_countdown_snapshots(**common, stats=stats)
     elif args.cliff_set == "assembly":
         snaps, specs = collect_assembly_snapshots(**common, min_units=args.assembly_min_units,
-                                                  max_dist=args.assembly_max_dist)
+                                                  max_dist=args.assembly_max_dist, stats=stats)
     else:
-        snaps = collect_cliff_snapshots(**common)
+        snaps = collect_cliff_snapshots(**common, stats=stats)
+    if args.yield_json:
+        with open(args.yield_json, "w", encoding="utf-8") as fh:
+            json.dump({"difficulty": diff, "cliff_set": args.cliff_set, "n": args.cliff_n, "pools": stats}, fh,
+                      ensure_ascii=False, indent=1, sort_keys=True)
     res = run_cliff(snaps, difficulty=diff, random_repeats=args.random_repeats, horizon=args.cliff_horizon,
                     specs=specs, targets=targets)
     sys.stdout.write(format_cliff_tables(res) + "\n")
