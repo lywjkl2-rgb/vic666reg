@@ -71,6 +71,7 @@ class RelayEnv:
         self.deadline = None
         if self.ratio < 1 and self.rng.random() >= self.ratio:
             self.active_pool_idx = None
+            self.source_seed = seed
             return self._start(self.env.reset(seed=seed), 1)
         if self.validation:
             # PPO validation starts at seed 100000. Visit each snapshot before repeating.
@@ -83,6 +84,7 @@ class RelayEnv:
             idx = int(self.rng.choice(len(self.pools), p=self.weights))
             self.active_pool_idx = idx
             snap = self.pools[idx].sample(self.rng)
+        self.source_seed = snap.get("seed") if isinstance(snap, dict) else None
         if self.limit is not None:
             self.deadline = snap["turn"] + self.limit
         return self._start(
@@ -119,6 +121,7 @@ class RelayEnv:
                 info,
                 relay_pool_idx=self.active_pool_idx,
                 relay_elapsed_turns=elapsed,
+                relay_source_seed=self.source_seed,
                 burst_conquest=won and elapsed <= 3,
                 sustained_conquest=won and elapsed >= 4,
                 hp_delta=delta,
@@ -207,6 +210,7 @@ class SyncVecEnv:
         ]
 
     def reset(self, seed=0):
+        self.episode_seeds = list(range(seed, seed + self.n))
         self.next_seed = seed + self.n
         return stack(self.dispatch("reset", range(seed, self.next_seed)))
 
@@ -214,6 +218,10 @@ class SyncVecEnv:
         args = zip(actions, range(self.next_seed, self.next_seed + self.n), strict=True)
         self.next_seed += self.n
         obs, r, term, trunc, info = zip(*self.dispatch("step", args))
+        for i, details in enumerate(info):
+            if term[i] or trunc[i]:
+                details.setdefault("relay_source_seed", self.episode_seeds[i])
+                self.episode_seeds[i] = self.next_seed - self.n + i
         return stack(obs), np.asarray(r), np.asarray(term), np.asarray(trunc), info
 
     def __enter__(self):

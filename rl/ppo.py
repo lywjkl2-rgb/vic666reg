@@ -129,11 +129,15 @@ def inference(fn):
 
 
 class PPO:
-    def __init__(self, device="cpu", amp=False, rollout_device="auto"):
+    def __init__(
+        self, device="cpu", amp=False, rollout_device="auto", weight_decay=0.0
+    ):
         import torch
 
         from .models import Policy
 
+        if not np.isfinite(weight_decay) or weight_decay < 0:
+            raise ValueError("weight_decay must be finite and nonnegative")
         self.device = torch.device(device)
         if self.device.type == "cuda" and self.device.index is None:
             self.device = torch.device("cuda", torch.cuda.current_device())
@@ -172,7 +176,12 @@ class PPO:
                 .eval()
                 .requires_grad_(False)
             )
-        self.opt = torch.optim.Adam(self.model.parameters(), lr=3e-4, eps=1e-5)
+        params = self.model.parameters()
+        self.opt = (
+            torch.optim.AdamW(params, lr=3e-4, eps=1e-5, weight_decay=weight_decay)
+            if weight_decay
+            else torch.optim.Adam(params, lr=3e-4, eps=1e-5)
+        )
         self.iteration = 0
 
     def forward(self, x):
@@ -278,6 +287,7 @@ class PPO:
                     rewards,
                     done,
                     gamma,
+                    seeds=[i.get("relay_source_seed") for i in infos],
                     pool_keys=[
                         "fresh"
                         if i.get("relay_pool_idx") is None
@@ -675,10 +685,14 @@ def train(
     shaping_coef=0.0,
     stop_best_fitness=None,
     stop_min_pool0_conquests=None,
+    sil_max_per_seed=0,
+    weight_decay=0.0,
 ):
     import torch
 
     validate_draw_penalty(draw_penalty)
+    if type(sil_max_per_seed) is not int or sil_max_per_seed < 0:
+        raise ValueError("sil_max_per_seed must be a nonnegative integer")
     if stop_best_fitness is not None and not np.isfinite(stop_best_fitness):
         raise ValueError("stop_best_fitness must be finite")
     if stop_min_pool0_conquests is not None and (
@@ -782,12 +796,20 @@ def train(
         "cuda" if torch.cuda.is_available() else "cpu",
         amp=amp,
         rollout_device=rollout_device,
+        weight_decay=weight_decay,
     )
     path = out / "archive.json"
     archive = Archive()
     best_tie = 0.0
     best_score = -float("inf")
     if resume:
+        if (
+            previous.get("weight_decay", 0.0) != weight_decay
+            or previous.get("sil_max_per_seed", 0) != sil_max_per_seed
+        ):
+            raise ValueError(
+                "Resume with matching weight_decay and sil_max_per_seed or use --init-weights"
+            )
         if (
             seed != previous.get("seed", 42)
             or env_seed_start != previous.get("env_seed_start", TRAIN_SEED_MIN)
@@ -876,7 +898,13 @@ def train(
     ):
         obs = env.reset(first_seed)
         sil = (
-            SILBuffer(obs, sil_capacity, seed, balance_pools=sil_balance_pools)
+            SILBuffer(
+                obs,
+                sil_capacity,
+                seed,
+                balance_pools=sil_balance_pools,
+                max_per_seed=sil_max_per_seed,
+            )
             if sil_coef
             else None
         )
@@ -968,6 +996,9 @@ def train(
                 shaping_coef=shaping_coef,
                 sil_balance_pools=sil_balance_pools,
                 sil_pool_sizes=dict(sil.pool_sizes) if sil else {},
+                sil_max_per_seed=sil_max_per_seed,
+                sil_unique_seeds=sil.unique_seeds if sil else 0,
+                weight_decay=weight_decay,
                 sil_capacity=sil_capacity,
                 sil_updates=sil_updates,
                 sil_buffer_size=len(sil) if sil else 0,
@@ -1092,6 +1123,18 @@ if __name__ == "__main__":
         help="Timeout reward in conquest_draw_penalty mode [-0.9, 0]",
     )
     parser.add_argument("--sil-balance-pools", action="store_true")
+    parser.add_argument(
+        "--sil-max-per-seed",
+        type=int,
+        default=0,
+        help="Maximum SIL episodes per pool and source seed (0: unlimited)",
+    )
+    parser.add_argument(
+        "--weight-decay",
+        type=float,
+        default=0.0,
+        help="Positive values enable AdamW instead of Adam",
+    )
     parser.add_argument("--shaping-coef", type=float, default=0.0)
     parser.add_argument("--sil-coef", type=float, default=0.0)
     parser.add_argument("--sil-capacity", type=int, default=MAX_CAPACITY)
