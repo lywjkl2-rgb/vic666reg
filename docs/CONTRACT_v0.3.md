@@ -1,6 +1,6 @@
-# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.3.4 — Stage 4 시대 릴레이 & 중세 시대)
+# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.3.5 — Stage 4 시대 릴레이 & 중세 시대)
 
-> **문서 상태**: 확정 (`v0.3.4` · `H15` 통합 감사 및 `S14 §6` `king hp25` · 처리량 원칙 · `A14` 분리 HP 구간/에피소드 상한 규약 확정 · Stage 4 `T1~T80` 기준)  
+> **문서 상태**: 확정 (`v0.3.5` · `H16` 통합 감사 · Civ 6 GS 공개 위키 검증 기반 `MEDIEVAL_WALLS` `wall_hp` `300→200` 보정 · 비중복 HP 구간 & 다중 풀 혼합 커리큘럼 확정 · Stage 4 `T1~T80` 기준)  
 > **하위 호환성**:
 > - `config["stage"] = "ancient"` (`max_turns=30`) → `CONTRACT v0.1.1`과 100% 동일.
 > - `config["stage"] = "classical"` (`max_turns=55`) → `CONTRACT v0.2.1`과 100% 동일.
@@ -10,7 +10,7 @@
 
 ## 1. Stage 4 확장 범위 (`stage="medieval"` & 시대 릴레이 커리큘럼)
 
-| 항목 | Stage 3 (`v0.2.1`, `"classical"`) | **Stage 4 (`v0.3.2`, `"medieval"` + 릴레이)** |
+| 항목 | Stage 3 (`v0.2.1`, `"classical"`) | **Stage 4 (`v0.3.5`, `"medieval"` + 릴레이)** |
 |---|---|---|
 | `stage` / `max_turns` | `"classical"` / `55` | **`"medieval"` / `80`** (`T1~T30` 고대 + `T31~T55` 고전 + **`T56~T80` 중세**) |
 | 시대 릴레이 시작 (`Era Relay`) | `T31` 스냅샷 풀 (`sim/snapshot_pool.py`) | **`T31` 고전 릴레이(`T31~T55`)** + **`T56` 중세 릴레이(`T56~T80`)** 공식 지원 (`reset(options={"snapshot": ...})`) |
@@ -26,14 +26,14 @@
 
 `stage="medieval"`에서는 기존 생산 슬롯 인덱스를 유지하되, 상위 기술 완료 시 문명 6 공식 유닛 교체 규칙에 따라 해당 슬롯이 승급됩니다(전략 자원 부족 시 하위 유닛 폴백 유지).
 
-| 슬롯 (행동) | 고전 (`v0.2.1`) | **중세 (`v0.3.2`, 해금 기술)** | 주요 스펙 (온라인 `0.5x`, 출처: Civ 6 GS 공개 위키) | 업그레이드 경로 (`action 95`) |
+| 슬롯 (행동) | 고전 (`v0.2.1`) | **중세 (`v0.3.5`, 해금 기술)** | 주요 스펙 (온라인 `0.5x`, 출처: Civ 6 GS 공개 위키) | 업그레이드 경로 (`action 95`) |
 |---|---|---|---|---|
 | `slot 1 (31)` | `LEGION` (철 10) / 폴백 `WARRIOR` | **`MAN_AT_ARMS`** (`APPRENTICESHIP`) | CS `45`, 표준 `160` (온라인 `80`), 온라인 철 `10` (부족 시 `WARRIOR` 폴백) | `LEGION(110) → MAN_AT_ARMS(160)` (`55G` + 철 10) |
 | `slot 2 (32)` | `SLINGER` | **`CATAPULT`** (`ENGINEERING`) → **`TREBUCHET`** (`MACHINERY`) | **공성 원거리(Bombard, 사거리 2, 모든 성벽·도시 `100%` 피해, 대 유닛 `-17 CS`)**: `CATAPULT` (방어 `23` / 포격 `35`, 온라인 `60`), `TREBUCHET` (방어 `35` / 포격 `45`, 온라인 `100`) | `CATAPULT(120) → TREBUCHET(200)` (`85G`) |
 | `slot 6 (36)` | `ARCHER` | **`CROSSBOWMAN`** (`MACHINERY`) | 원거리 CS `40` / 방어 CS `30`, 표준 `180` (온라인 `90`) | `ARCHER(60) → CROSSBOWMAN(180)` (`125G`) |
 | `slot 8 (38)` | `HEAVY_CHARIOT` | **`KNIGHT`** (`STIRRUPS`) | CS `50`, 이동 `4`, 표준 `220` (온라인 `110`), 온라인 철 `10` (부족 시 `HEAVY_CHARIOT` 폴백) | `HEAVY_CHARIOT(65) → KNIGHT(220)` (`160G` + 철 10) |
 | `slot 9 (39)` | `BATTERING_RAM` | **`SIEGE_TOWER`** (`CONSTRUCTION`) | **지원 레이어 유닛** (군사 유닛과 동반 배치 가능), 온라인 `50` — 성벽 관통(`85%` 도시 HP 직접 피해) | 업그레이드 없음 |
-| `slot 13 (43)` | `ANCIENT_WALLS` (`wall_hp=100`) | **`MEDIEVAL_WALLS`** (`CASTLES`, 고대 성벽 보유 도시 한정) | 추가 방벽 `wall_hp +200` (최대 `300`), 도시 CS `+3` 추가(누적 `+6`), 표준 `225` (온라인 `112.5`) | — |
+| `slot 13 (43)` | `ANCIENT_WALLS` (`wall_hp=100`) | **`MEDIEVAL_WALLS`** (`CASTLES`, 고대 성벽 보유 도시 한정) | **(`v0.3.5` · `🔄 의도된 변경` · Civ 6 GS 위키 검증)**: 추가 방벽 **`wall_hp +100` (누적 최대 `200`)**, 도시 CS `+3` 추가(누적 `+6`), GS 표준 **`220` (온라인 `110`)** | — |
 
 - **업그레이드 골드 공식 (`v0.2.1` 동일)**: `(2 × (new_cost_std − old_cost_std) + 10) × speed_mult`.
 - **성벽 vs 공성추 / 공성탑 / 공성 원거리(Bombard) 규칙 (`v0.3.2`)**:
@@ -111,13 +111,17 @@
      - 희소 보상(`+1.0` 수도 정복) 초기 탐색 장벽을 **인간 정석 보상 주입 없이** 돌파하기 위해, 학습 시드(`1,000,000+`)에서 합법적으로 도달 가능한 **실제 전선 접촉 상태(`relay_mode = "siege_contact"`)** 스냅샷 풀을 허용합니다:
        - 조건(플레이어 공개 정보 기준): 주요 AI 문명과 전쟁 중 AND 플레이어 군사 유닛 ≥ 2기가 플레이어가 이미 알고 있는(`known_cities`) 해당 적 AI 수도의 헥스 거리 ≤ 3 이내에 위치한 첫 턴의 도달 가능 스냅샷.
        - **선택 공개 임계값 `max_known_hp: float | None = None` (`v0.3.3` · `S13 §7.1` 확정)**: `S13` 실측에서 기본 접촉(`None`)은 점령까지 중앙값 480결정 거리라 무작위 `+1.0`이 `0/300`이었으나, 플레이어가 마지막으로 관측·기억한 공개 수도 HP(`known_cities[cid]["hp"]`, 도시+성벽 합산) 상한을 걸면 **`max_known_hp=25`에서 `35.3%` (`106/300`)**, **`max_known_hp=50`에서 `19.7%` (`59/300`)**로 무작위 정책도 즉각 `+1.0` 신호를 획득합니다(숨은 실제 도시 상태 미열람 — Zero Information Leakage 100% 준수).
-       - **공식 역방향 커리큘럼 단계 (`v0.3.4` · `S14 §6.1` 반영)**: `prince (max_known_hp=25)` → `prince (max_known_hp=50)` → `[선택: max_known_hp=100 → 기본 접촉]` → `prince (T56)` → `prince (T1)` → **`[선택: king (max_known_hp=25)]`**(`S14` 실측 무작위 `+1.0` `23.3%`) → `king (T1)` → `emperor (T1)` → `deity (T1, 공식)`.
-       - **단일 패스 다중 임계값 헬퍼 & 비중복 HP 구간 (`S14`/`S15`)**: `sim/snapshot_pool.py`의 `play_to_siege_ladder(...)`는 동일 학습 시드 주행 1회로 여러 임계값(`None, 100, 50, 25`) 스냅샷을 동시에 추출하며(`2.7×` 단축, 단일 호출 대비 100% 바이트 동일), `S15`부터 선택 공개 하한 `min_known_hp`로 비중복 구간(`min_known_hp < hp <= max_known_hp`) 분리를 지원합니다(숨은 상태 미열람).
-       - **학습 전용 릴레이 에피소드 상한 & 접촉 검증 (`A15` 확장)**: 릴레이 학습 시 실패 판이 `T80`까지 400~600스텝을 낭비하는 문제를 막기 위해 학습 전용 `--relay-max-turns <K>`(초과 시 `truncated=True`, `reward=0.0` 즉시 리셋 — 보상 편향 0%) 및 학습 중 체크포인트 선발 전용 `--eval-relay-pool <path>`를 허용합니다.
-       - **처리량 표준 정책 (`v0.3.4` · `S14 §6.3` 확정)**: 시뮬레이터 단일 스레드 순수 Python/Cython 최적화 트랙은 공식 종료하고, `A14`에서 실증된 다중 워커 + 워커당 다중 환경 Sub-batching(`--workers 6 --envs-per-worker 2`, 수집 `1.64×`)을 표준 가속 방식으로 채택합니다.
-       - 스냅샷 메타데이터: 기존 `seed`, `config`, `turn`, `state`를 그대로 유지하고 최상위 선택 키 `"relay_mode": "siege_contact"`만 기록합니다. 풀 생성 정책·`max_known_hp`·시드 범위는 생성 로그 및 제출 보고서에 함께 기록합니다(`S13 §7.4` 확정).
+       - **공식 역방향 커리큘럼 단계 (`v0.3.5` · `S15 §7.1` & Gate-B 절벽 반영)**: `prince (0, 25]` (`32.0%`) → `prince (25, 50]` (`13.0%`) → `prince (50, 100]` (`4.5%`) / `[징검다리: hp75 → hp100 → hp150]` → `prince contact` → `prince (T56)` → `prince (T1)` → **`[선택: king (0, 25]]`** (`19.7%`) → `king (T1)` → `emperor (T1)` → `deity (T1, 공식)`.
+       - **단일 패스 다중 임계값 헬퍼 & 비중복 HP 구간 (`S14`/`S15` 확정)**: `sim/snapshot_pool.py`의 `play_to_siege_ladder(...)`는 기존 상한(`None, 100, 50, 25`)과 비중복 구간 튜플(`(min_hp, max_hp)`, `min_known_hp < known_hp <= max_known_hp` — 배타적 하한이므로 `(0, 25]`는 기억 HP `0`을 제외, `0` 포함은 단일 상한 `25` 사용)을 모두 지원합니다(공개 기억 `known_cities[cid]["hp"]`만 참조, 숨은 상태 미열람).
+       - **학습 전용 릴레이 에피소드 상한 · 접촉 검증 · 다중 풀 혼합 (`A15`/`A16` 확장)**:
+         - `--relay-max-turns <K>`: 릴레이 에피소드 조기 절단(`truncated=True`, `reward=0.0`, 보상 편향 0%, `A15` 실측 완료 에피소드 `3.05×`).
+         - `--eval-relay-pool <path>`: 접촉/릴레이 구간 `best_ppo.pt` 선발용 보류 접촉 풀 검증(`official=false`).
+         - **다중 풀 혼합 (`A16`, `--relay-pool poolA,poolB --relay-pool-weights wA,wB`)**: 어려운 다음 구간(`75%`)과 이미 돌파한 직전 구간(`25%`)을 함께 샘플링해 `+1.0` 정복 신호 및 SIL 버퍼가 `0`으로 꺼지는 파국적 망각(catastrophic forgetting)을 방지합니다.
+       - **처리량 표준 정책 (`v0.3.4` · `S14 §6.3` 확정)**: 시뮬레이터 단일 스레드 순수 Python/Cython 최적화 트랙은 공식 종료하고, `A14`에서 실증된 다중 워커 + 워커당 다중 환경 Sub-batching(`--workers 6 --envs-per-worker 2`, Windows 실측 `607~657 steps/s`)을 표준 가속 방식으로 채택합니다.
+       - **중세 성벽 공개 위키 보정 (`v0.3.5` · `S16` 적용 · `🔄 의도된 변경`)**: Civilization VI Gathering Storm 공개 위키(`Ancient_Walls_(Civ6)`, `Medieval_Walls_(Civ6)`) 교차 검증 결과 `MEDIEVAL_WALLS`는 고대 성벽(`100`) 위에 **`+100` (누적 최대 `200`)**, GS 생산 비용 표준 **`220` (온라인 `110`)**입니다(`300`은 르네상스 성벽 누적치 오기). `stage="ancient"` (`40/40`) 및 `stage="classical"` (`30/30`) 지문은 100% 불변을 유지하고, `stage="medieval"` (`20/20`) 지문만 `S16`에서 공식 재기준화합니다.
+       - 스냅샷 메타데이터: 기존 `seed`, `config`, `turn`, `state`를 그대로 유지하고 최상위 선택 키 `"relay_mode": "siege_contact"`만 기록합니다. 풀 생성 정책·`min/max_known_hp`·시드 범위는 생성 로그 및 제출 보고서에 함께 기록합니다(`S13 §7.4` 확정).
        - `rl/relay.py` `validate()`는 `relay_mode == "siege_contact"` 풀에 대해 고정 단일 턴(`31`/`56`) 제약을 완화하되 `seed >= 1_000_000`, `1 <= turn < max_turns`, `stage`·`difficulty` 일치 검증(`SnapshotPool.load(..., difficulty=..., relay_mode=...)` + `check_env()`)은 동일하게 강제합니다. 풀 생성 시 `max_turn = max_turns - 1`을 전달해 마지막 턴(`T80`) 폐기 낭비를 방지합니다.
        - **황제→신 승격 판정 기준 (`S13 §7.3` 확정)**: 60시드 기준 고정 정책의 수도 정복이 황제(`1/60`)와 신(`1/60`)에서 동률이므로, `emperor → deity` 단계 승격 및 비교는 수도 정복률 단독이 아니라 **평균 sparse 보상 + 생존율**(또는 60시드 이상 평가)을 함께 사용해 판정합니다.
-       - **공식 평가 불변**: `siege_contact` 풀·`--relay-max-turns`·`--eval-relay-pool`은 오직 학습/진단 커리큘럼(`official=false`)으로만 사용하며, 공식 held-out 평가(`rl/eval_compare.py`, `eval/discovery_report.py --require-official`)는 반드시 `T1` 시작 · `difficulty="deity"` · 순수 `sparse` `+1/0/-1`을 유지합니다.
+       - **공식 평가 불변**: `siege_contact` 풀·`--relay-max-turns`·`--eval-relay-pool`·다중 풀 혼합은 오직 학습/진단 커리큘럼(`official=false`)으로만 사용하며, 공식 held-out 평가(`rl/eval_compare.py`, `eval/discovery_report.py --require-official`)는 반드시 `T1` 시작 · `difficulty="deity"` · 순수 `sparse` `+1/0/-1`을 유지합니다.
 
 
