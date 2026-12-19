@@ -4,12 +4,13 @@ import argparse
 import json
 import math
 import random
+from contextlib import ExitStack
 from pathlib import Path
 
 from sim.env import Civ6EraEnv
 
 from .map_elites import Archive
-from .obs_layout import with_layout
+from .obs_layout import with_layouts
 from .ppo import PPO, entropy_schedule, rollout_steps
 from .relay import DIFFICULTIES, env_config, pool_digest
 from .vec_env import SubprocVecEnv
@@ -96,10 +97,10 @@ def evolve(
     trained_difficulty = settings.get("difficulty", "deity")
     if difficulty is not None and difficulty != trained_difficulty:
         raise ValueError("Use the training difficulty for this archive")
-    config = with_layout(
-        env_config(Civ6EraEnv, stage, trained_difficulty),
-        settings.get("obs_units_layout", "legacy"),
-    )
+    base = env_config(Civ6EraEnv, stage, trained_difficulty)
+
+    def policy_config():
+        return with_layouts(base, agent.obs_units_layout, agent.obs_cities_layout)
 
     def mutate(parent):
         agent.restore(parent)
@@ -109,6 +110,22 @@ def evolve(
     rollout = {}
 
     def refine(child):
+        nonlocal env, config
+        # Keep one worker pool, even when parents use different projections.
+        requested = policy_config()
+        if config != requested:
+            stack.close()
+            config = requested
+            env = stack.enter_context(
+                SubprocVecEnv(
+                    Civ6EraEnv,
+                    config,
+                    settings.get("workers", 4),
+                    envs_per_worker=settings.get("envs_per_worker", 1),
+                    relay_pool=settings.get("relay_pool"),
+                    relay_ratio=settings.get("relay_ratio", 1.0),
+                )
+            )
         rollout["env_seed"] = rng.randrange(2000000, 2**30)
         obs = env.reset(rollout["env_seed"])
         _, batch, targets, scores = child.collect(
@@ -143,7 +160,7 @@ def evolve(
         agent.restore(checkpoint)
         score, bd = agent.evaluate(
             Civ6EraEnv,
-            config,
+            policy_config(),
             eval_seeds,
             progress=settings["progress"],
             greedy=settings.get("eval_policy", "greedy") == "greedy",
@@ -161,14 +178,9 @@ def evolve(
     archive = refreshed
     initial_cells = len(archive.cells)
 
-    with SubprocVecEnv(
-        Civ6EraEnv,
-        config,
-        settings.get("workers", 4),
-        envs_per_worker=settings.get("envs_per_worker", 1),
-        relay_pool=settings.get("relay_pool"),
-        relay_ratio=settings.get("relay_ratio", 1.0),
-    ) as env:
+    with ExitStack() as stack:
+        env = None
+        config = None
         for i in range(rounds):
             path = out / f"mutation-{seed}-{i}.pt"
             if path.exists():

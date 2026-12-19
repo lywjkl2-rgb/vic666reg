@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .log_summary import number, pool_totals, read_log
-from .obs_layout import OBS_UNITS_LAYOUTS
+from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS
 
 PASS, FAIL, UNSEEN = "✅ 통과", "❌ 실패", "⬜ 미관측"
 
@@ -539,20 +539,27 @@ def execute(steps, opts, emit, stamp):
                     raise ValueError(
                         f"{targets[0]} contains another eval_policy. Use a new --run-tag"
                     )
-                layout = opts.obs_units_layout
-                if layout is None and "--obs-units-layout" in args:
-                    layout = option(args, "--obs-units-layout")
-                if (
-                    rows
-                    and layout
-                    and rows[-1].get("obs_units_layout", "legacy") != layout
-                ):
-                    raise ValueError(
-                        f"{targets[0]} contains another obs_units_layout. Use a new --run-tag"
-                    )
+                skip = finished(rows, total)
+                layouts = {}
+                for key in ("obs_units_layout", "obs_cities_layout"):
+                    flag = "--" + key.replace("_", "-")
+                    layout = getattr(opts, key)
+                    if layout is None and flag in args:
+                        layout = option(args, flag)
+                    if (
+                        rows
+                        and layout is not None
+                        and rows[-1].get(key, "legacy") != layout
+                    ):
+                        raise ValueError(
+                            f"{targets[0]} contains another {key}. Use a new --run-tag"
+                        )
+                    if layout is None and completed and not skip:
+                        layout = rows[-1].get(key)
+                    if layout is not None:
+                        layouts[flag] = layout
                 if opts.updates is not None:
                     emit(f"{name} updates completed={completed} target={total}")
-                skip = finished(rows, total)
                 # Gate budgets are absolute. The PPO child accepts additional updates.
                 child_updates = total
                 if completed and not skip:
@@ -561,15 +568,14 @@ def execute(steps, opts, emit, stamp):
                         pos = args.index("--init-weights")
                         del args[pos : pos + 2]
                     args.append("--resume")
-                    if layout is None:
-                        layout = rows[-1].get("obs_units_layout")
                 if opts.sil_balance_pools and "--sil-balance-pools" not in args:
                     args.append("--sil-balance-pools")
                 for flag, value in (
                     ("--updates", child_updates),
                     ("--arch", opts.arch),
                     ("--eval-policy", opts.eval_policy),
-                    ("--obs-units-layout", layout),
+                    *layouts.items(),
+                    ("--sil-coef", opts.sil_coef),
                     ("--shaping-coef", opts.shaping_coef),
                     ("--sil-max-per-seed", opts.sil_max_per_seed),
                     ("--weight-decay", opts.weight_decay),
@@ -707,6 +713,11 @@ def main(argv=None):
     )
     parser.add_argument("--arch", choices=("v1", "v2"))
     parser.add_argument(
+        "--obs-cities-layout",
+        choices=OBS_CITIES_LAYOUTS,
+        help="PPO city projection. cap_reserve_1 requires S30. Existing pools are reused.",
+    )
+    parser.add_argument(
         "--obs-units-layout",
         choices=OBS_UNITS_LAYOUTS,
         help="PPO projection only. nearest_14_10 requires S27. Existing pools are reused.",
@@ -727,6 +738,9 @@ def main(argv=None):
     )
     parser.add_argument("--stop-on-gate-pass", action="store_true")
     parser.add_argument("--sil-balance-pools", action="store_true")
+    parser.add_argument(
+        "--sil-coef", type=float, help="Override PPO self-imitation coefficient"
+    )
     parser.add_argument("--shaping-coef", type=float)
     parser.add_argument("--sil-max-per-seed", type=int)
     parser.add_argument("--weight-decay", type=float)
@@ -748,6 +762,10 @@ def main(argv=None):
         parser.error("--updates must be positive")
     if opts.sil_max_per_seed is not None and opts.sil_max_per_seed < 0:
         parser.error("--sil-max-per-seed must be nonnegative")
+    if opts.sil_coef is not None and (
+        not math.isfinite(opts.sil_coef) or opts.sil_coef < 0
+    ):
+        parser.error("--sil-coef must be finite and nonnegative")
     if opts.weight_decay is not None and (
         not math.isfinite(opts.weight_decay) or opts.weight_decay < 0
     ):
