@@ -28,7 +28,13 @@ class ContactStart:
 
 
 def diagnose(
-    pool_path, checkpoints, stage="medieval", difficulty="prince", repeats=1, seed=42
+    pool_path,
+    checkpoints,
+    stage="medieval",
+    difficulty="prince",
+    repeats=1,
+    seed=42,
+    eval_policy="stochastic",
 ):
     from functools import partial
 
@@ -36,6 +42,9 @@ def diagnose(
 
     if repeats < 1:
         raise ValueError("Expected positive repeats")
+    if eval_policy not in ("stochastic", "greedy", "both"):
+        raise ValueError("Unknown eval_policy")
+    policies = ("stochastic", "greedy") if eval_policy == "both" else (eval_policy,)
     pool = load_pool(pool_path, stage, difficulty, relay_mode="siege_contact")
     config = env_config(Civ6EraEnv, stage, difficulty)
     torch.set_num_threads(1)
@@ -57,29 +66,32 @@ def diagnose(
         if path is not None:
             agent.restore(path, weights_only=True)
         policy_config = with_layout(config, agent.obs_units_layout)
-        wins = [0] * len(pool)
-        for start in range(0, count, 64):
-            infos = agent.episodes(
-                partial(ContactStart, pool=pool),
-                policy_config,
-                range(start, min(start + 64, count)),
-                greedy=False,
-            )
-            for i, info in enumerate(infos, start):
-                wins[i % len(pool)] += int(
-                    info["episode_metrics"]["captured_ai_capitals"] >= 1
+        for policy in policies:
+            wins = np.zeros((repeats, len(pool)), dtype=int)
+            for start in range(0, count, 64):
+                infos = agent.episodes(
+                    partial(ContactStart, pool=pool),
+                    policy_config,
+                    range(start, min(start + 64, count)),
+                    greedy=policy == "greedy",
                 )
-        results.append(
-            {
-                "checkpoint": str(path) if path else None,
-                "arch": agent.arch,
-                "obs_units_layout": agent.obs_units_layout,
-                "conquests": sum(wins),
-                "episodes": count,
-                "conquest_rate": sum(wins) / count,
-                "wins_by_snapshot": wins,
-            }
-        )
+                for i, info in enumerate(infos, start):
+                    wins.flat[i] = info["episode_metrics"]["captured_ai_capitals"] >= 1
+            repeat_rates = wins.mean(axis=1)
+            results.append(
+                {
+                    "checkpoint": str(path) if path else None,
+                    "arch": agent.arch,
+                    "obs_units_layout": agent.obs_units_layout,
+                    "eval_policy": policy,
+                    "conquests": int(wins.sum()),
+                    "episodes": count,
+                    "conquest_rate": float(wins.mean()),
+                    "wins_by_snapshot": wins.sum(axis=0).tolist(),
+                    "rates_by_repeat": repeat_rates.tolist(),
+                    "repeat_rate_std": float(repeat_rates.std()),
+                }
+            )
     # Resample whole snapshots, keeping action repeats and paired policies together.
     rates = np.asarray([r["wins_by_snapshot"] for r in results], dtype=float) / repeats
     rng = np.random.default_rng(0)
@@ -89,12 +101,13 @@ def diagnose(
         indices = rng.integers(len(pool), size=(100, len(pool)))
         draws.append(rates[:, indices].mean(axis=2))
     samples = np.concatenate(draws, axis=1)
-    for row, sample in zip(results, samples, strict=True):
+    for i, row in enumerate(results):
+        sample = samples[i]
         row["conquest_rate_ci95"] = np.quantile(sample, [0.025, 0.975]).tolist()
         row["delta_vs_initial_ci95"] = np.quantile(
-            sample - samples[0], [0.025, 0.975]
+            sample - samples[i % len(policies)], [0.025, 0.975]
         ).tolist()
-    return {
+    report = {
         "official": False,
         "start": "siege_contact",
         "stage": stage,
@@ -105,9 +118,24 @@ def diagnose(
         "snapshot_seeds": [s["seed"] for s in pool],
         "results": results,
     }
+    if eval_policy == "both":
+        report["policy_gaps"] = [
+            {
+                "checkpoint": row["checkpoint"],
+                "obs_units_layout": row["obs_units_layout"],
+                "stochastic_minus_greedy": row["conquest_rate"]
+                - results[i + 1]["conquest_rate"],
+                "ci95": np.quantile(
+                    samples[i] - samples[i + 1], [0.025, 0.975]
+                ).tolist(),
+            }
+            for i, row in enumerate(results)
+            if row["eval_policy"] == "stochastic"
+        ]
+    return report
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pool_path", type=Path)
     parser.add_argument("checkpoints", nargs="+", type=Path)
@@ -116,5 +144,23 @@ if __name__ == "__main__":
     )
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="prince")
     parser.add_argument("--repeats", type=int, default=1)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--eval-policy",
+        choices=("stochastic", "greedy", "both"),
+        default="stochastic",
+        help="Compare on identical snapshots with both (gap = stochastic minus greedy)",
+    )
+    mode.add_argument(
+        "--greedy",
+        action="store_const",
+        const="greedy",
+        dest="eval_policy",
+        help="Alias for --eval-policy greedy",
+    )
     parser.add_argument("--seed", type=int, default=42)
-    print(json.dumps(diagnose(**vars(parser.parse_args())), indent=2))
+    print(json.dumps(diagnose(**vars(parser.parse_args(argv))), indent=2))
+
+
+if __name__ == "__main__":
+    main()
