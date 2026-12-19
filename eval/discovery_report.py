@@ -112,8 +112,8 @@ def _fallback_strategy_diff_markdown(
             bv, cv = float(mean_b[key]), float(mean_c[key])
             rows.append((label, f"{bv:.2f}", f"{cv:.2f}", f"{cv - bv:+.2f}"))
 
-    bd_b = [float(x) for x in baseline.get("bd_mean", [0.0, 0.0, 0.0, 0.0])]
-    bd_c = [float(x) for x in candidate.get("bd_mean", [0.0, 0.0, 0.0, 0.0])]
+    bd_b = [float(x) for x in baseline.get("behavior_descriptor_mean", baseline.get("bd_mean", [0.0, 0.0, 0.0, 0.0]))]
+    bd_c = [float(x) for x in candidate.get("behavior_descriptor_mean", candidate.get("bd_mean", [0.0, 0.0, 0.0, 0.0]))]
     bd_l2 = _l2_distance(bd_c, bd_b)
     bd_delta = [c - b for b, c in zip(bd_b, bd_c, strict=True)]
 

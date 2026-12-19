@@ -95,6 +95,7 @@
 - [시뮬레이터 ↔ 학습기 단일 계약서 v0.2.1 — 고대+고전 정복전 (docs/CONTRACT_v0.2.md)](docs/CONTRACT_v0.2.md)
 - [시뮬레이터 ↔ 학습기 단일 계약서 v0.3.5 — 시대 릴레이 & 중세 (docs/CONTRACT_v0.3.md)](docs/CONTRACT_v0.3.md)
 - [진행 상황 및 인수인계 (docs/HANDOFF.md)](docs/HANDOFF.md)
-- [19단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE19.md)](docs/PROMPTS_PHASE19.md)
+- [6.3 아스트라 복귀 인수인계서 (docs/ASTRA_RETURN_HANDOFF.md)](docs/ASTRA_RETURN_HANDOFF.md)
+- [20단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE20.md)](docs/PROMPTS_PHASE20.md)
 - [로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)](docs/LOCAL_RTX3050_GUIDE.md)
 - [제출물 관리 규칙 (docs/submissions/README.md)](docs/submissions/README.md)
