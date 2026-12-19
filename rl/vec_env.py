@@ -210,6 +210,7 @@ class SyncVecEnv:
         ]
 
     def reset(self, seed=0):
+        self.episode_steps = [0] * self.n
         self.episode_seeds = list(range(seed, seed + self.n))
         self.next_seed = seed + self.n
         return stack(self.dispatch("reset", range(seed, self.next_seed)))
@@ -219,7 +220,11 @@ class SyncVecEnv:
         self.next_seed += self.n
         obs, r, term, trunc, info = zip(*self.dispatch("step", args))
         for i, details in enumerate(info):
+            # One public decision per slot, carried across rollout boundaries.
+            self.episode_steps[i] += 1
             if term[i] or trunc[i]:
+                details["episode_steps"] = self.episode_steps[i]
+                self.episode_steps[i] = 0
                 details.setdefault("relay_source_seed", self.episode_seeds[i])
                 self.episode_seeds[i] = self.next_seed - self.n + i
         return stack(obs), np.asarray(r), np.asarray(term), np.asarray(trunc), info

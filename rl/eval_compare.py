@@ -7,6 +7,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
 from functools import partial
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -97,6 +98,8 @@ def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
         temperature=temperature,
         action_traces=traces,
     )
+    for info in infos:
+        info["arch"] = agent.arch
     if record:
         for info, actions in zip(infos, traces, strict=True):
             info["actions"] = actions
@@ -176,6 +179,34 @@ def behavior_summary(rows, classic):
     }
 
 
+def parse_checkpoints(spec):
+    """Parse aliases without splitting '=' characters in checkpoint paths."""
+    checkpoints = {}
+    for entry in spec.split(","):
+        name, _, raw_path = entry.partition("=")
+        name, raw_path = name.strip(), raw_path.strip()
+        if (
+            not name
+            or not raw_path
+            or any(c in name for c in "|/\\")
+            or not name.isprintable()
+        ):
+            raise ValueError(
+                "Expected NAME=PATH[,NAME=PATH...] with plain policy names"
+            )
+        if name in checkpoints or name in (
+            "VIC-Random",
+            "VIC-Classic",
+            "VIC-Classic-Conquest",
+        ):
+            raise ValueError(f"Duplicate or reserved checkpoint name: {name}")
+        path = Path(raw_path)
+        if not path.is_file():
+            raise ValueError(f"Checkpoint not found: {path}")
+        checkpoints[name] = path
+    return checkpoints
+
+
 def compare(
     runs,
     stage="ancient",
@@ -188,6 +219,7 @@ def compare(
     card_seeds=8,
     difficulty="deity",
     ppo_checkpoint="latest.pt",
+    extra_checkpoints=None,
 ):
     if ppo_checkpoint not in ("latest.pt", "best_ppo.pt"):
         raise ValueError("Invalid PPO checkpoint")
@@ -220,6 +252,13 @@ def compare(
             tasks.extend(
                 (f"{label}/{run.name}/{policy}", path, policy) for policy in policies
             )
+    checkpoint_tasks = []
+    if extra_checkpoints is not None:
+        for alias, path in parse_checkpoints(extra_checkpoints).items():
+            for policy in policies:
+                name = f"{alias}/{policy}" if eval_policy == "both" else alias
+                checkpoint_tasks.append((name, path, policy))
+        tasks.extend(checkpoint_tasks)
     if len({name for name, _, _ in tasks}) != len(tasks):
         raise ValueError("Run directory names must be unique")
     evaluate = partial(
@@ -265,6 +304,7 @@ def compare(
             summaries[name] = summarize(infos, rows, classical)
 
             if name not in baselines:
+                summaries[name]["arch"] = infos[0]["arch"]
                 if strategy_card_out:
                     # Rank on all 30 outcomes. Keep the multi-seed panel independent of scores.
                     mean = summaries[name]["score"]
@@ -297,6 +337,17 @@ def compare(
                 comparisons.append(
                     asdict(compare_strategies(a, groups[a], b, groups[b]))
                 )
+    # Pair added checkpoints with one another and with runs under the same
+    # action-selection policy. Preserve the original run-vs-run comparisons.
+    if checkpoint_tasks:
+        added = {name for name, _, _ in checkpoint_tasks}
+        for policy in policies:
+            names = [name for name, _, mode in tasks if mode == policy]
+            for a, b in combinations(names, 2):
+                if a in added or b in added:
+                    comparisons.append(
+                        asdict(compare_strategies(a, groups[a], b, groups[b]))
+                    )
     extra = {}
     if strategy_card_out:
         if candidate is None:
@@ -327,7 +378,13 @@ if __name__ == "__main__":
         help="VIC-Zero weights selected before held-out evaluation",
     )
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
-    parser.add_argument("runs", nargs="+", type=Path)
+    parser.add_argument("runs", nargs="*", type=Path)
+    parser.add_argument(
+        "--extra-checkpoints",
+        metavar="NAME=PATH[,NAME=PATH...]",
+        help="Evaluate named checkpoints with or without run directories on the same 30 seeds",
+    )
+
     parser.add_argument(
         "--card-seeds",
         type=int,
@@ -345,6 +402,8 @@ if __name__ == "__main__":
     parser.add_argument("--seed-start", type=int, default=200000)
     parser.add_argument("--jobs", type=int, choices=range(1, 7), default=1)
     args = parser.parse_args()
+    if not args.runs and not args.extra_checkpoints:
+        parser.error("Provide run directories or --extra-checkpoints")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(
@@ -360,6 +419,7 @@ if __name__ == "__main__":
                 card_seeds=args.card_seeds,
                 difficulty=args.difficulty,
                 ppo_checkpoint=args.ppo_checkpoint,
+                extra_checkpoints=args.extra_checkpoints,
             ),
             allow_nan=False,
             indent=2,
