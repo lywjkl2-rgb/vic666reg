@@ -90,7 +90,90 @@ def _step_facts(env: Civ6EraEnv, a: int) -> dict[str, Any]:
     f["known_ids"] = sorted(int(cid) for cid in w.known_cities if cid in w.cities and w.cities[cid]["owner"] != PLAYER)
     f["own_units"] = len(w.units_of(PLAYER))
     f["foreign_visible"] = _foreign_visible(w)
+    f["unit_cands"] = unit_candidates(env)
     return f
+
+
+# ---------------------------------------------------------------- S26: units slot-layout counterfactual
+# Candidate rows are built from exactly the inputs ``Civ6EraEnv._obs_units`` reads (the player's own units and the
+# foreign units on currently visible tiles) with the same per-row features; only the *order / quota* differs.
+UNIT_LAYOUTS: dict[str, int | None] = {"A": None, "B": 8, "C": 10}  # foreign slots reserved (None = contract v0.3.5)
+LAYOUT_NOTES = {"A": "active -> own by id -> visible foreign by distance (CONTRACT v0.1 C14, current)",
+                "B": "active + nearest own (<= 15) + nearest visible foreign (<= 8), spare slots refilled",
+                "C": "active + nearest own (<= 13) + nearest visible foreign (<= 10), spare slots refilled"}
+
+
+def unit_candidates(env: Civ6EraEnv) -> dict[str, Any]:
+    """Public unit rows of the current decision, before any ordering or cut (read only).
+
+    ``own`` / ``foreign`` are lists of ``(uid, r, c, d2, row)`` with ``d2 = |dr| + |dc| + |dr + dc|`` from the
+    observation centre (the metric ``_obs_units`` sorts foreign units by) and ``row`` the 16 float32 features
+    ``_obs_units`` would write for that unit.
+    """
+    w = env.world
+    cr, cc = env._center()
+    own_d = w.units_of(PLAYER)
+    active = env.active_unit if env.phase == PH_UNIT else -1
+    it_class, it_combat, it_ranged, it_mil = w.it_class, w.it_combat, w.it_ranged, w.it_military
+    th = w.combat["promotion_xp"]
+    nth = len(th)
+
+    def d2(u: Mapping[str, Any]) -> int:
+        return abs(u["r"] - cr) + abs(u["c"] - cc) + abs(u["r"] - cr + u["c"] - cc)
+
+    own = []
+    for uid in sorted(own_d):
+        u = own_d[uid]
+        ut, lvl = u["type"], u["lvl"]
+        row = [1.0 if uid == active else 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+               (u["r"] - cr) / 16.0, (u["c"] - cc) / 16.0, u["hp"] / 100.0, u["mp"] / 4.0,
+               max(it_combat[ut], it_ranged[ut]) / 50.0, u["charges"] / 5.0,
+               1.0 if (it_mil[ut] and lvl < nth and u["xp"] >= th[lvl]) else 0.0]
+        row[2 + it_class[ut]] = 1.0
+        own.append((int(uid), int(u["r"]), int(u["c"]), d2(u), np.array(row, dtype=np.float32)))
+    foreign = []
+    for uid in w.visible_unit_ids(w.visible_flat()):
+        if uid in own_d:
+            continue
+        u = w.units[uid]
+        ut = u["type"]
+        row = [0.0, -1.0 if u["owner"] == w.BARB else -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+               (u["r"] - cr) / 16.0, (u["c"] - cc) / 16.0, u["hp"] / 100.0, 0.0,
+               max(it_combat[ut], it_ranged[ut]) / 50.0, 0.0, 0.0]
+        row[2 + it_class[ut]] = 1.0
+        foreign.append((int(uid), int(u["r"]), int(u["c"]), d2(u), np.array(row, dtype=np.float32)))
+    return {"active": int(active), "centre": (int(cr), int(cc)), "own": own, "foreign": foreign}
+
+
+def layout_units(cands: Mapping[str, Any], layout: str, cap: int = 24) -> tuple[list[int], np.ndarray, np.ndarray]:
+    """Order and cut the candidate rows under ``layout`` -> ``(uids, units (cap, 16), units_mask (cap,))``.
+
+    ``A`` reproduces ``Civ6EraEnv._obs_units`` (contract v0.3.5). ``B`` / ``C`` keep the active unit first, then
+    own units by distance from the centre (ties by id), reserve ``UNIT_LAYOUTS[layout]`` slots for the nearest
+    visible foreign units (ties by id) and give unused reserved slots to the other side.
+    """
+    if layout not in UNIT_LAYOUTS:
+        raise ValueError(f"unknown layout {layout!r}")
+    active = cands["active"]
+    own = list(cands["own"])
+    foreign = sorted(cands["foreign"], key=lambda x: (x[3], x[0]))
+    act = [x for x in own if x[0] == active]
+    rest = [x for x in own if x[0] != active]
+    reserve = UNIT_LAYOUTS[layout]
+    if reserve is None:
+        own_order = act + rest  # ascending id
+        n_own = min(len(own_order), cap)
+    else:
+        own_order = act + sorted(rest, key=lambda x: (x[3], x[0]))
+        n_own = min(len(own_order), max(cap - reserve, cap - len(foreign)))
+    n_for = min(len(foreign), cap - n_own)
+    chosen = own_order[:n_own] + foreign[:n_for]
+    arr = np.zeros((cap, 16), dtype=np.float32)
+    msk = np.zeros(cap, dtype=np.bool_)
+    for i, x in enumerate(chosen):
+        arr[i] = x[4]
+        msk[i] = True
+    return [x[0] for x in chosen], arr, msk
 
 
 def trace_capture_window(seed: int, *, difficulty: str = "prince", stage: str = "medieval", k: int = 1,
@@ -348,6 +431,158 @@ def run_audit(*, difficulty: str = "prince", n: int = 64, seed_start: int = 1_40
             "seeds_tried": tried, "rows": rows, "summary": summarize_audit(rows)}
 
 
+def trace_turn_from_snapshot(snap: Mapping[str, Any], *, difficulty: str, stage: str = "medieval",
+                             policy_factory: Callable[[], Callable[[Mapping[str, np.ndarray]], int]] | None = None,
+                             ) -> list[dict[str, Any]]:
+    """S26: the decision steps (same records as :func:`trace_capture_window`) of the first turn played from
+    ``snap`` by the conquest baseline (until the turn number changes or the episode ends)."""
+    if policy_factory is None:
+        from bridge.classic_policy import VICClassicConquestPolicy
+
+        def policy_factory() -> Callable[[Mapping[str, np.ndarray]], int]:
+            return VICClassicConquestPolicy().select_action
+    pol = policy_factory()
+    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty})
+    obs, _ = env.load_snapshot(dict(snap))
+    w = env.world
+    t0 = int(w.turn)
+    steps = []
+    while not env.done and int(w.turn) == t0:
+        a = int(pol(obs))
+        facts = _step_facts(env, a)
+        facts["obs"] = {key: np.array(v, copy=True) for key, v in obs.items()}
+        steps.append(facts)
+        obs, *_ = env.step(a)
+    return steps
+
+
+ENEMY_NEAR = 2  # visible enemy units within this hex distance of the target
+OWN_FRONT = 3  # own units within this hex distance of the target
+
+
+def compare_layouts(steps: Sequence[Mapping[str, Any]], tgt: tuple[int, int], *,
+                    layouts: Sequence[str] = ("A", "B", "C")) -> dict[str, Any]:
+    """Per layout, how many of the visible enemy units near the target (``<= ENEMY_NEAR``) and of the own front-line
+    units (``<= OWN_FRONT``) get a row, over the step classes ``capture`` (last step), ``front`` (unit steps with
+    the active unit within ``OWN_FRONT`` of the target) and ``all``. Layout ``A`` is checked against the real
+    ``obs["units"]`` bytes on every step (``a_matches_env``)."""
+    tr, tc = tgt
+    out: dict[str, Any] = {"steps": len(steps), "a_matches_env": 0}
+    acc = {lay: {cls: {"enemy_vis": 0, "enemy_in": 0, "own_front": 0, "own_front_in": 0, "foreign_rows": 0,
+                       "steps": 0, "steps_enemy_all_in": 0, "steps_with_enemy": 0}
+                 for cls in ("capture", "front", "all")} for lay in layouts}
+    for i, s in enumerate(steps):
+        cands = s["unit_cands"]
+        enemy = {x[0] for x in cands["foreign"] if hex_dist(x[1] - tr, x[2] - tc) <= ENEMY_NEAR}
+        front = {x[0] for x in cands["own"] if hex_dist(x[1] - tr, x[2] - tc) <= OWN_FRONT}
+        classes = ["all"]
+        u = s["unit"]
+        if s["phase"] == PH_UNIT and u is not None and hex_dist(u["r"] - tr, u["c"] - tc) <= OWN_FRONT:
+            classes.append("front")
+        if i == len(steps) - 1:
+            classes.append("capture")
+        for lay in layouts:
+            uids, arr, msk = layout_units(cands, lay)
+            if lay == "A" and np.array_equal(arr, s["obs"]["units"]) and np.array_equal(msk, s["obs"]["units_mask"]):
+                out["a_matches_env"] += 1
+            got = set(uids)
+            n_for = sum(1 for x in uids if x not in {o[0] for o in cands["own"]})
+            for cls in classes:
+                a = acc[lay][cls]
+                a["steps"] += 1
+                a["enemy_vis"] += len(enemy)
+                a["enemy_in"] += len(enemy & got)
+                a["own_front"] += len(front)
+                a["own_front_in"] += len(front & got)
+                a["foreign_rows"] += n_for
+                if enemy:
+                    a["steps_with_enemy"] += 1
+                    a["steps_enemy_all_in"] += int(enemy <= got)
+    out["layouts"] = acc
+    return out
+
+
+def _merge_compare(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    tot: dict[str, Any] = {"steps": 0, "a_matches_env": 0, "layouts": {}}
+    for p in parts:
+        tot["steps"] += p["steps"]
+        tot["a_matches_env"] += p["a_matches_env"]
+        for lay, by in p["layouts"].items():
+            for cls, a in by.items():
+                d = tot["layouts"].setdefault(lay, {}).setdefault(cls, dict.fromkeys(a, 0))
+                for k, v in a.items():
+                    d[k] += v
+    for by in tot["layouts"].values():
+        for a in by.values():
+            a["enemy_in_rate"] = round(a["enemy_in"] / a["enemy_vis"], 4) if a["enemy_vis"] else None
+            a["own_front_in_rate"] = round(a["own_front_in"] / a["own_front"], 4) if a["own_front"] else None
+            a["steps_enemy_all_in_rate"] = (round(a["steps_enemy_all_in"] / a["steps_with_enemy"], 4)
+                                            if a["steps_with_enemy"] else None)
+    return tot
+
+
+def run_slot_compare(*, pool: str = "k1", difficulty: str = "prince", n: int = 64, seed_start: int = 4_100_000,
+                     max_seeds: int = 600) -> dict[str, Any]:
+    """S26: layouts A/B/C over ``pool`` = ``"k1"`` (capture window, :func:`trace_capture_window`) or
+    ``"assembly"`` (first turn from the first public assembly, 4 units within 2, :func:`trace_turn_from_snapshot`)."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.siege_anatomy import cliff_state
+    from sim.snapshot_pool import play_to_siege_contact
+
+    parts: list[dict[str, Any]] = []
+    seeds: list[int] = []
+    tried = 0
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    for seed in range(seed_start, seed_start + max_seeds):
+        if len(parts) >= n:
+            break
+        tried += 1
+        if pool == "k1":
+            tr = trace_capture_window(seed, difficulty=difficulty)
+            if tr is None or tr["city_id"] is None:
+                continue
+            steps = tr["steps"]
+            tgt = steps[-1]["cities"][tr["city_id"]][1:3]
+        elif pool == "assembly":
+            snap = play_to_siege_contact(env, VICClassicConquestPolicy().select_action, seed, max_turn=79,
+                                         min_units=4, max_dist=2)
+            if snap is None or snap["decision"]["done"]:
+                continue
+            env.load_snapshot(dict(snap))
+            st = cliff_state(env.world, None, min_units=4, max_dist=2)
+            if st is None:
+                continue
+            ct = env.world.cities[st["city_id"]]
+            tgt = (int(ct["r"]), int(ct["c"]))
+            steps = trace_turn_from_snapshot(snap, difficulty=difficulty)
+            if not steps:
+                continue
+        else:
+            raise ValueError(f"unknown pool {pool!r}")
+        seeds.append(seed)
+        part = compare_layouts(steps, (int(tgt[0]), int(tgt[1])))
+        part["seed"] = seed
+        part["own_units_max"] = max(len(s["unit_cands"]["own"]) for s in steps)
+        parts.append(part)
+    return {"schema": "s26.units_layout_compare.v1", "diagnostic_only": True, "pool": pool,
+            "difficulty": difficulty, "seed_start": seed_start, "seeds_tried": tried, "seeds": seeds,
+            "notes": LAYOUT_NOTES, "per_seed": parts, "total": _merge_compare(parts)}
+
+
+def format_slot_table(res: Mapping[str, Any]) -> str:
+    lines = ["| 단계 | 지표 | A (현행) | B (16+8) | C (14+10) |", "|---|---|---|---|---|"]
+    lay = res["total"]["layouts"]
+    classes = ("capture", "front", "all") if res.get("pool", "k1") == "k1" else ("front", "all")
+    for cls in classes:
+        for key, name in (("enemy_in_rate", f"인접(≤{ENEMY_NEAR}) 가시 적 포함률"),
+                          ("steps_enemy_all_in_rate", "인접 적 전원 포함 스텝 비율"),
+                          ("own_front_in_rate", f"전선(≤{OWN_FRONT}) 아군 포함률")):
+            vals = [lay[x][cls][key] for x in ("A", "B", "C")]
+            cells = ["—" if v is None else f"{100 * v:.1f}%" for v in vals]
+            lines.append(f"| {cls} | {name} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="S25 k=1 capture-step observation audit (diagnostic only).")
     ap.add_argument("--difficulty", default="prince")
@@ -356,7 +591,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-seeds", type=int, default=400)
     ap.add_argument("--k", type=int, default=1)
     ap.add_argument("--json", default=None)
+    ap.add_argument("--slot-compare", choices=["k1", "assembly"], default=None,
+                    help="S26: compare units slot layouts A/B/C on this pool instead of the S25 audit")
     args = ap.parse_args(argv)
+    if args.slot_compare:
+        res = run_slot_compare(pool=args.slot_compare, difficulty=args.difficulty, n=args.n,
+                               seed_start=args.seed_start, max_seeds=args.max_seeds)
+        sys.stdout.write(f"seeds: {len(res['seeds'])} / {res['seeds_tried']} tried, "
+                         f"A == env obs on {res['total']['a_matches_env']}/{res['total']['steps']} steps\n"
+                         + format_slot_table(res) + "\n")
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as fh:
+                json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+        return 0
     res = run_audit(difficulty=args.difficulty, n=args.n, seed_start=args.seed_start, max_seeds=args.max_seeds,
                     k=args.k)
     sys.stdout.write(json.dumps({"seeds_tried": res["seeds_tried"], **res["summary"]}, ensure_ascii=False,
