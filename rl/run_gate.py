@@ -5,6 +5,7 @@ import ctypes
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -30,7 +31,7 @@ def keep_awake(enabled=True):
         state(0x80000000)
 
 
-def training_args(common):
+def training_args(common, val_size):
     return common + [
         "--env",
         "sim",
@@ -62,48 +63,72 @@ def training_args(common):
         "--eval-interval",
         "5",
         "--eval-seeds",
-        "16",
+        str(val_size),
         "--compact-log",
         "--updates",
         "35",
     ]
 
 
-def gate_f():
-    common = ["--stage", "medieval", "--difficulty", "prince"]
-    steps = []
-    for split, n, seed in [("tr", 32, 3700000), ("va", 16, 3800000)]:
-        name = f"f18_{split}_hp125"
-        steps.append(
-            {
-                "name": name,
-                "module": "relay",
-                "args": common
-                + [
-                    "--target",
-                    "siege_contact",
-                    "--policies",
-                    "conquest",
-                    "--max-known-hp",
-                    "125",
-                    "--size",
-                    str(n),
-                    "--seed-start",
-                    str(seed),
-                    "--output",
-                    f"runs/{name}.jsonl",
-                ],
-            }
+def size_tag(tag, train_size, val_size):
+    if train_size < 1 or not 1 <= val_size <= 100000:
+        raise ValueError(
+            "Expected positive --train-size and --val-size (at most 100000 validation games)"
         )
-    opts = training_args(common) + [
-        "--relay-pool-weights",
-        "0.80,0.20",
-    ]
+    if (train_size, val_size) == (32, 16):
+        return tag
+    return f"{tag}_s{train_size}_v{val_size}"
+
+
+def pool_step(common, name, size, seed, flags, *, countdown=False, budget=None):
+    target = "capture_countdown" if countdown else "siege_contact"
+    output = (
+        ["--output-prefix", f"runs/{name}"]
+        if countdown
+        else ["--output", f"runs/{name}.jsonl"]
+    )
+    args = common + ["--target", target, "--policies", "conquest"]
+    search = ["--size", str(size), "--seed-start", str(seed)]
+    # Keep the existing Gate-F command line order for saved dry-run plans.
+    args.extend(
+        flags + search
+        if flags[:1] == ["--max-known-hp"] and budget is None
+        else search + flags
+    )
+    if budget is not None:
+        args += ["--max-seeds", str(budget)]
+    return {"name": name, "module": "relay", "args": args + output}
+
+
+def gate_f(train_size=32, val_size=16):
+    common = ["--stage", "medieval", "--difficulty", "prince"]
+    tag = size_tag("f18", train_size, val_size)
+    scaled = tag != "f18"
+    if train_size * 10 > 100000:
+        raise ValueError("Training seed budget overlaps validation seeds")
+    steps = []
+    for split, n, seed in [("tr", train_size, 3700000), ("va", val_size, 3800000)]:
+        # Legacy Gate-F uses existing C15 pools. Scaled runs need their own copies.
+        levels = (75, 100, 125, 150) if scaled else (125,)
+        for hp in levels:
+            if split == "va" and hp == 75:
+                continue
+            steps.append(
+                pool_step(
+                    common,
+                    f"{tag}_{split}_hp{hp}",
+                    n,
+                    seed,
+                    ["--max-known-hp", str(hp)],
+                    budget=10 * n if scaled else None,
+                )
+            )
+    opts = training_args(common, val_size) + ["--relay-pool-weights", "0.80,0.20"]
     previous = "c15_hp75"
     for i, hp in enumerate((100, 125, 150)):
-        name = f"f18_hp{hp}"
-        prefix = "f18" if hp == 125 else "c15"
-        review = "f18" if hp == 150 else "c15"
+        name = f"{tag}_hp{hp}"
+        prefix = tag if scaled or hp == 125 else "c15"
+        review = tag if scaled or hp == 150 else "c15"
         steps.append(
             {
                 "name": name,
@@ -131,7 +156,7 @@ def gate_f():
     return steps
 
 
-def gate_g():
+def gate_g(train_size=32, val_size=16):
     return countdown_gate(
         "g20",
         "prince",
@@ -145,10 +170,12 @@ def gate_g():
             ("assembly", 22, 0.25),
             ("contact", 30, 0.1875),
         ],
+        train_size,
+        val_size,
     )
 
 
-def gate_h(init_weights=None):
+def gate_h(init_weights=None, train_size=32, val_size=16):
     return countdown_gate(
         "h21",
         "king",
@@ -160,70 +187,98 @@ def gate_h(init_weights=None):
             ("k4", 10, 0.48),
             ("k8", 16, 0.47),
             ("hp150", 18, 0.20),
-            ("assembly", 22, 0.17),
-            ("contact", 30, 0.13),
+            ("assembly", 22, 0.14),
+            ("contact", 30, 0.08),
         ],
+        train_size,
+        val_size,
         init_weights,
     )
 
 
-def countdown_gate(tag, difficulty, seed_start, env_start, stages, init_weights=None):
+def gate_i(init_weights=None, train_size=32, val_size=16):
+    return countdown_gate(
+        "i22",
+        "emperor",
+        6100000,
+        80000000,
+        [
+            ("k1", 4, 0.50),
+            ("k2", 6, 0.50),
+            ("k4", 10, 0.50),
+            ("k8", 16, 0.37),
+            ("hp150", 18, 0.17),
+        ],
+        train_size,
+        val_size,
+        init_weights,
+    )
+
+
+def countdown_gate(
+    base,
+    difficulty,
+    seed_start,
+    env_start,
+    stages,
+    train_size,
+    val_size,
+    init_weights=None,
+):
     common = ["--stage", "medieval", "--difficulty", difficulty]
-    king = difficulty == "king"
-    contact_tag = tag if king else "c15"
+    tag = size_tag(base, train_size, val_size)
+    scaled = tag != base
+    contact_tag = "c15" if tag == "g20" else tag
     steps = []
-    for split, n, seed in [("tr", 32, seed_start), ("va", 16, seed_start + 100000)]:
-        pools = [
-            (
-                f"{tag}_{split}_cd",
-                "capture_countdown",
-                ["--turns-before-capture", "1,2,4,8"],
+    for split, n, seed in [
+        ("tr", train_size, seed_start),
+        ("va", val_size, seed_start + 100000),
+    ]:
+        # Keep the seed bands separate even if a large search exhausts its budget.
+        king = difficulty == "king"
+        emperor = difficulty == "emperor"
+        if emperor:
+            cd_budget, contact_budget = max(n * 70, 2100), max(n * 25, 800)
+        elif king:
+            cd_budget = contact_budget = max(n * 20, 600)
+        elif scaled:
+            cd_budget = max(200, math.ceil(200 * n / (32 if split == "tr" else 16)))
+            contact_budget = 10 * n
+        else:
+            cd_budget = contact_budget = None
+        pools = [(f"{tag}_{split}_cd", ["--turns-before-capture", "1,2,4,8"])]
+        if king or emperor:
+            pools.append((f"{tag}_{split}_hp150", ["--max-known-hp", "150"]))
+        if not emperor or split == "va":
+            pools.extend(
+                [
+                    (
+                        f"{tag}_{split}_assembly",
+                        ["--min-units", "4", "--max-dist", "2"],
+                    ),
+                    (
+                        f"{contact_tag}_{split}_contact",
+                        ["--min-units", "2", "--max-dist", "3"]
+                        if king or emperor
+                        else [],
+                    ),
+                ]
             )
-        ]
-        if king:
-            pools.append(
-                (f"{tag}_{split}_hp150", "siege_contact", ["--max-known-hp", "150"])
-            )
-        pools.extend(
-            [
-                (
-                    f"{tag}_{split}_assembly",
-                    "siege_contact",
-                    ["--min-units", "4", "--max-dist", "2"],
-                ),
-                (
-                    f"{contact_tag}_{split}_contact",
-                    "siege_contact",
-                    ["--min-units", "2", "--max-dist", "3"] if king else [],
-                ),
-            ]
-        )
-        for i, (name, target, flags) in enumerate(pools):
-            if king:
-                flags += ["--max-seeds", str(max(n * 20, 600))]
-            output = (
-                ["--output-prefix", f"runs/{name}"]
-                if target == "capture_countdown"
-                else ["--output", f"runs/{name}.jsonl"]
-            )
+        for i, (name, flags) in enumerate(pools):
+            budget = cd_budget if i == 0 else contact_budget
+            offset = i * 10000
+            if split == "tr" and budget and offset + budget > 100000:
+                raise ValueError("Training seed budget overlaps validation seeds")
             steps.append(
-                {
-                    "name": name,
-                    "module": "relay",
-                    "args": common
-                    + [
-                        "--target",
-                        target,
-                        "--policies",
-                        "conquest",
-                        "--size",
-                        str(n),
-                        "--seed-start",
-                        str(seed + i * 10000),
-                    ]
-                    + flags
-                    + output,
-                }
+                pool_step(
+                    common,
+                    name,
+                    n,
+                    seed + offset,
+                    flags,
+                    countdown=i == 0,
+                    budget=budget,
+                )
             )
 
     previous = None
@@ -232,7 +287,7 @@ def countdown_gate(tag, difficulty, seed_start, env_start, stages, init_weights=
         prefix = contact_tag if label == "contact" else tag
         suffix = "cd_" + label if label.startswith("k") else label
         pool = f"runs/{prefix}_tr_{suffix}.jsonl"
-        args = training_args(common) + [
+        args = training_args(common, val_size) + [
             "--env-seed-start",
             str(env_start + i * 1000000),
             "--out",
@@ -441,14 +496,55 @@ def execute(steps, opts, emit, stamp):
         emit(table(steps, results))
 
 
+def start_at(steps, name):
+    matches = [
+        i
+        for i, step in enumerate(steps)
+        if step["name"] == name
+        or re.sub(r"_s[0-9]+_v[0-9]+_", "_", step["name"], count=1) == name
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Unknown or ambiguous --start-from-step {name!r}")
+    index = matches[0]
+    current = steps[index]
+    prior = next((s for s in reversed(steps[:index]) if s["module"] == "ppo"), None)
+    if current["module"] == "ppo" and prior:
+        expected = Path(option(prior["args"], "--out")) / "best_ppo.pt"
+        if not expected.is_file():
+            raise ValueError(
+                f"--start-from-step {name} requires previous checkpoint {expected}"
+            )
+        args = current["args"]
+        if "--init-weights" not in args:
+            args.extend(["--init-weights", str(expected)])
+        elif Path(option(args, "--init-weights")) != expected:
+            raise ValueError(f"Expected previous checkpoint {expected} for {name}")
+    return steps[index:]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     src = parser.add_mutually_exclusive_group(required=True)
-    src.add_argument("--preset", choices=["gate_f", "gate_g", "gate_h"])
+    src.add_argument("--preset", choices=["gate_f", "gate_g", "gate_h", "gate_i"])
     src.add_argument("--config", type=Path)
+    parser.add_argument(
+        "--train-size", type=int, default=32, help="Training snapshots per preset pool"
+    )
+    parser.add_argument(
+        "--val-size",
+        type=int,
+        default=16,
+        help="Validation snapshots and PPO evaluation episodes",
+    )
+    parser.add_argument(
+        "--start-from-step",
+        help="Skip all earlier steps and require the preceding PPO checkpoint",
+    )
     parser.add_argument("--log-dir", type=Path, default=Path("runs/gate_logs"))
     parser.add_argument(
-        "--init-weights", type=Path, help="Optional Gate-G weights for Gate-H k1"
+        "--init-weights",
+        type=Path,
+        help="Optional initial weights for Gate-H or Gate-I k1",
     )
     parser.add_argument("--stop-on-gate-pass", action="store_true")
     parser.add_argument("--sil-balance-pools", action="store_true")
@@ -456,19 +552,30 @@ def main(argv=None):
     for flag in ("--force", "--dry-run", "--no-keep-awake"):
         parser.add_argument(flag, action="store_true")
     opts = parser.parse_args(argv)
-    if opts.init_weights and opts.preset != "gate_h":
-        parser.error("--init-weights requires --preset gate_h")
-    if opts.preset == "gate_h":
-        steps = gate_h(opts.init_weights)
-    elif opts.preset:
-        steps = {"gate_f": gate_f, "gate_g": gate_g}[opts.preset]()
+    if opts.init_weights and opts.preset not in ("gate_h", "gate_i"):
+        parser.error("--init-weights requires --preset gate_h or gate_i")
+    if opts.preset:
+        builder = {
+            "gate_f": gate_f,
+            "gate_g": gate_g,
+            "gate_h": gate_h,
+            "gate_i": gate_i,
+        }[opts.preset]
+        kwargs = {"init_weights": opts.init_weights} if opts.init_weights else {}
+        steps = builder(train_size=opts.train_size, val_size=opts.val_size, **kwargs)
     else:
+        if (opts.train_size, opts.val_size) != (32, 16):
+            parser.error(
+                "Use --preset for pool size overrides or specify sizes in the custom config"
+            )
         steps = json.loads(opts.config.read_text(encoding="utf-8-sig"))["steps"]
     if not steps or any(
         s["module"] not in ("ppo", "relay") or not isinstance(s["args"], list)
         for s in steps
     ):
         parser.error("Expected steps with module relay or ppo and an args list")
+    if opts.start_from_step is not None:
+        steps = start_at(steps, opts.start_from_step)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if opts.dry_run:
         execute(steps, opts, print, stamp)
