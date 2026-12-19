@@ -710,19 +710,26 @@ def cities_cut_scan(seed: int, *, difficulty: str, t_from: int = 50, t_to: int =
     return {"seed": seed, "difficulty": difficulty, "max_candidates": worst, **dict(out)}
 
 
-def stage_fingerprint(stage: str, n: int, *, obs_units_layout: str = "legacy", cities_layout: str = "A") -> str:
+def stage_fingerprint(stage: str, n: int, *, obs_units_layout: str = "legacy", cities_layout: str = "A",
+                      obs_cities_layout: str | None = None) -> str:
     """S28 (read only): the deity 90/90 digest of ``tests/sim/test_s16_medieval_walls_v035._stage_digest`` (random +
     classic policies, every obs / action / info / periodic state hash) on an env with ``obs_units_layout``.
     With ``"legacy"`` it reproduces the pinned fingerprints; other layouts give the expected v0.4 values.
     S29: ``cities_layout`` ``"B"`` / ``"C"`` builds ``obs["cities"]`` with :func:`layout_cities` on the audit-only
-    :class:`CitiesLayoutEnv` (expected values of a reservation bundle; ``sim/env.py`` is not changed)."""
+    :class:`CitiesLayoutEnv` (expected values of a reservation bundle; ``sim/env.py`` is not changed).
+    S30: ``obs_cities_layout`` (with ``cities_layout="A"``) passes ``config["obs_cities_layout"]`` to the real
+    :class:`Civ6EraEnv` instead, to pin the implemented layout against the S29 expected values."""
     import hashlib
 
     from bridge.classic_policy import VICClassicPolicy
     from sim.random_agent import VICRandomPolicy
 
-    env = Civ6EraEnv({"stage": stage, "obs_units_layout": obs_units_layout}) if cities_layout == "A" else \
-        CitiesLayoutEnv({"stage": stage, "obs_units_layout": obs_units_layout}, cities_layout=cities_layout)
+    cfg: dict[str, Any] = {"stage": stage, "obs_units_layout": obs_units_layout}
+    if obs_cities_layout is not None:
+        if cities_layout != "A":
+            raise ValueError("obs_cities_layout needs cities_layout='A'")
+        cfg["obs_cities_layout"] = obs_cities_layout
+    env = Civ6EraEnv(cfg) if cities_layout == "A" else CitiesLayoutEnv(cfg, cities_layout=cities_layout)
     out: dict[str, str] = {}
     for name in ("random", "classic"):
         for s in range(n):

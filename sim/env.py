@@ -100,6 +100,17 @@ REWARD_MODES = ("sparse", "stage1_neutral_end", "stage3_conquest_anneal")
 # snapshot and never enters state_hash(), and with "legacy" it is not even kept in ``env.config``.
 OBS_UNITS_LAYOUTS = ("legacy", "nearest_14_10")
 _UNITS_FOREIGN_RESERVED = {"nearest_14_10": 10}
+# S30 (S29 plan B, opt-in): how the 8 ``obs["cities"]`` rows are cut. ``"legacy"`` (default) is the CONTRACT
+# order (active city -> own cities by distance -> known foreign cities by distance, cut at 8). ``"cap_reserve_1"``
+# first reserves 1 row for a remembered major-AI capital (``world.known_cities`` memory only; an AI the player is
+# at war with first, then the nearest), fills the other rows with the legacy order and keeps the legacy order
+# among the chosen rows (the active city stays row 0). Same features, same shape -- only which rows survive the
+# cut differs. Like ``obs_units_layout`` it is an observation encoding: never in a snapshot or state_hash(), and
+# with "legacy" not even kept in ``env.config``.
+OBS_CITIES_LAYOUTS = ("legacy", "cap_reserve_1")
+_CITIES_CAPITAL_RESERVED = {"cap_reserve_1": 1}
+
+_NOT_STATE_CONFIG = ("terminal_reward_fn", "obs_units_layout", "obs_cities_layout")  # never in a snapshot / hash
 
 OBS_SPEC: dict[str, tuple[tuple[int, ...], Any]] = {
     "global": ((32,), np.float32),
@@ -177,6 +188,12 @@ class Civ6EraEnv:
         self.obs_units_layout = layout.lower()
         if self.obs_units_layout != "legacy":  # S27: the default leaves env.config byte-identical
             cfg["obs_units_layout"] = self.obs_units_layout
+        clayout = cfg.pop("obs_cities_layout", "legacy")
+        if not isinstance(clayout, str) or clayout.lower() not in OBS_CITIES_LAYOUTS:
+            raise ValueError(f"Unknown obs_cities_layout {clayout!r} (expected one of {OBS_CITIES_LAYOUTS})")
+        self.obs_cities_layout = clayout.lower()
+        if self.obs_cities_layout != "legacy":  # S30: the default leaves env.config byte-identical
+            cfg["obs_cities_layout"] = self.obs_cities_layout
         self.config = cfg
         self.stage = cfg["stage"]
         self.classical = self.stage in ("classical", "medieval")  # medieval runs every classical rule
@@ -256,7 +273,7 @@ class Civ6EraEnv:
         w = self._w()
         state = {
             "version": _SNAPSHOT_VERSION,
-            "config": {k: v for k, v in self.config.items() if k not in ("terminal_reward_fn", "obs_units_layout")},
+            "config": {k: v for k, v in self.config.items() if k not in _NOT_STATE_CONFIG},
             "rng": w.rng.bit_generator.state,
             "seed": w.seed,
             "turn": w.turn,
@@ -745,7 +762,9 @@ class Civ6EraEnv:
 
     def _obs_cities(self, cr: int, cc: int) -> tuple[np.ndarray, np.ndarray]:
         w = self._w()
-        rows: list[tuple[int, int, list[float]]] = []
+        # row = (sort class, distance, features, capital rank); the rank is only read by the S30 opt-in layout:
+        # -1 = not a remembered major-AI capital, 0 = one of an AI the player is at war with, 1 = otherwise
+        rows: list[tuple[int, int, list[float], int]] = []
         py = w.player_yields()["per"]
         for cid in w.owner_alive_cities(PLAYER):
             ct = w.cities[cid]
@@ -766,8 +785,8 @@ class Civ6EraEnv:
                 prog, 1.0 if "MONUMENT" in ct["bld"] else 0.0,
             ]
             d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
-            rows.append((0 if f[0] else 1, d, f))
-        foreign: list[tuple[int, int, list[float]]] = []
+            rows.append((0 if f[0] else 1, d, f, -1))
+        foreign: list[tuple[int, int, list[float], int]] = []
         for cid in sorted(w.known_cities):
             kc = w.known_cities[cid]
             if cid not in w.cities or w.cities[cid]["owner"] == PLAYER:
@@ -779,11 +798,23 @@ class Civ6EraEnv:
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  # private yields / production never exposed
             ]
             d = abs(kc["r"] - cr) + abs(kc["c"] - cc) + abs(kc["r"] - cr + kc["c"] - cc)
-            foreign.append((2, d, f))
-        allr = sorted(rows + foreign, key=lambda x: (x[0], x[1]))[: self.MAX_CITIES]
+            pid = kc["owner"]  # remembered (public) owner
+            rank = (0 if w.players[pid]["at_war"] else 1) if kc["capital"] and 1 <= pid < w.n_major else -1
+            foreign.append((2, d, f, rank))
+        cap = self.MAX_CITIES
+        allr = sorted(rows + foreign, key=lambda x: (x[0], x[1]))
+        reserve = _CITIES_CAPITAL_RESERVED.get(self.obs_cities_layout)
+        if reserve is not None and len(allr) > cap:
+            # S30 opt-in (S29 plan B): keep `reserve` rows for remembered major-AI capitals (at war first, then
+            # nearest), fill the rest in legacy order and keep the legacy order among the chosen rows
+            caps = sorted((i for i, x in enumerate(allr) if x[3] >= 0),
+                          key=lambda i: (allr[i][3], allr[i][1], i))[:reserve]
+            rest = [i for i in range(len(allr)) if i not in caps][: cap - len(caps)]
+            allr = [allr[i] for i in sorted(caps + rest)]
+        allr = allr[:cap]
         arr = np.zeros((self.MAX_CITIES, 16), dtype=np.float32)
         msk = np.zeros(self.MAX_CITIES, dtype=np.bool_)
-        for i, (_, _, f) in enumerate(allr):
+        for i, (_, _, f, _) in enumerate(allr):
             arr[i] = f
             msk[i] = True
         return arr, msk
