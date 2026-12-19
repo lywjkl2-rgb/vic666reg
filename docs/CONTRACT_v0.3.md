@@ -62,14 +62,15 @@
 - `global[1]`: 현재 세계 시대 내 진행도 `(turn - era_start) / era_len` (`T1~30`, `T31~55`, `T56~80`).
 - `global[26]`: `current_era` (`0.0` = 고대, `1.0` = 고전, **`2.0` = 중세**).
 - `tech_civic[26..30]`: `stage="ancient"`/`"classical"`에서는 `0.0 / 0.5 / 1.0`. `stage="medieval"`에서는 승급 4슬롯(`11, 12, 14, 15`)이 `0.0`(미연구) → `0.25`(고전 유레카) → `0.5`(고전 완료) → `0.75`(중세 유레카) → `1.0`(중세 완료).
+- `cities[:, 7]` (`v0.3.5` · `S16 §6.2` 반영): 도시 총 HP(`city_hp + wall_hp`) ÷ `200.0`. `MEDIEVAL_WALLS` 보정(`wall_hp 300→200`)으로 중세 성벽 도시 최대 총 HP가 `400`이 되면서 이 열의 최대값이 `2.5`에서 **`2.0`**으로 내려갑니다(`shape`/`dtype` 불변, 기존 체크포인트 호환).
 
 ---
 
 ## 3. 시대 릴레이 커리큘럼 (`Era Relay`) 계약 (`sim/snapshot_pool.py` ↔ `rl/ppo.py`)
 
-1. **스냅샷 풀 형식**: `sim/snapshot_pool.py` JSONL (`play_to_era_relay(env, policy, seed, target_era=1|2)`).
+1. **스냅샷 풀 형식**: `sim/snapshot_pool.py` JSONL (`play_to_era_relay(env, policy, seed, target_era=1|2)`). `S17`부터 `export_snapshot()`은 최상위 선택 키 `"contract_version": "0.3.5"`를 기록하며, 키가 없는 구형 스냅샷도 기본 모드에서 100% 하위 호환 로드합니다(`S16 §6.1`).
 2. **환경 복원**: `env.load_snapshot(snap)` / `env.reset(options={"snapshot": snap})`, 단계 불일치 시 `ValueError`.
-3. **학습기 연동**: `--relay-pool <path.jsonl>`로 학습 시드 `1000000+` 대역 스냅샷만 샘플링하며, 공식 held-out 평가(`rl/eval_compare.py`)는 반드시 `T1` 시작 미학습 시드(`200000+`)와 순수 `sparse` 점수로 수행합니다.
+3. **학습기 연동**: `--relay-pool <path.jsonl>`(또는 다중 풀 혼합 `a.jsonl,b.jsonl` + `--relay-pool-weights`)로 학습 시드 `1000000+` 대역 스냅샷만 샘플링하며, 공식 held-out 평가(`rl/eval_compare.py`)는 반드시 `T1` 시작 미학습 시드(`200000+`)와 순수 `sparse` 점수로 수행합니다.
 
 ---
 
