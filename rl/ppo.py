@@ -24,7 +24,7 @@ from .relay import (
     parse_relay_pools,
     pool_digest,
 )
-from .rewards import terminal, validate_draw_penalty
+from .rewards import shaping_rewards, terminal, validate_draw_penalty
 from .sil import MAX_CAPACITY, SILBuffer, sil_loss
 from .vec_env import (
     VALIDATION_START,
@@ -222,6 +222,7 @@ class PPO:
         gae_lambda=0.95,
         draw_penalty=-0.25,
         sil=None,
+        shaping_coef=0.0,
     ):
         import torch
         from torch.distributions import Categorical
@@ -238,6 +239,7 @@ class PPO:
         finished = []
         pool_episodes = {}
         pool_conquests = {}
+        burst, sustained, deltas = {}, {}, {}
         for t in range(steps):
             for k, v in obs.items():
                 buffer[k][t] = v
@@ -269,7 +271,20 @@ class PPO:
                     ].cpu()
             done = term | trunc
             if sil is not None:
-                sil.observe(previous_obs, actions_cpu.numpy(), rewards, done, gamma)
+                # Shaping never changes which episodes qualify for positive replay.
+                sil.observe(
+                    previous_obs,
+                    actions_cpu.numpy(),
+                    rewards,
+                    done,
+                    gamma,
+                    pool_keys=[
+                        "fresh"
+                        if i.get("relay_pool_idx") is None
+                        else str(i["relay_pool_idx"])
+                        for i in infos
+                    ],
+                )
             for i, d in zip(infos, done):
                 if not d:
                     continue
@@ -284,7 +299,21 @@ class PPO:
                     pool_episodes[key] = pool_episodes.get(key, 0) + 1
                     if metrics.get("captured_ai_capitals", 0) >= 1:
                         pool_conquests[key] = pool_conquests.get(key, 0) + 1
+                        counts = sustained if i.get("sustained_conquest") else burst
+                        counts[key] = counts.get(key, 0) + 1
+                    elif i.get("hp_delta") is not None:
+                        deltas.setdefault(key, []).append(i["hp_delta"])
             scores.extend(float(r) for r, d in zip(rewards, done) if d)
+            if shaping_coef:
+                rewards = np.asarray(rewards, dtype=np.float32) + shaping_rewards(
+                    previous_obs,
+                    obs,
+                    infos,
+                    done,
+                    trunc & ~term & bootstrap_on_truncation,
+                    gamma,
+                    shaping_coef,
+                )
             rows.append(
                 (
                     actions_cpu,
@@ -298,6 +327,14 @@ class PPO:
             )
         self.rollout_conquests = sum(
             m.get("captured_ai_capitals", 0) >= 1 for m in finished
+        )
+        self.rollout_pool_burst_conquests = burst if pool_episodes else None
+        self.rollout_pool_sustained_conquests = sustained if pool_episodes else None
+        self.rollout_pool_hp_delta_mean = (
+            {k: float(np.mean(v)) for k, v in deltas.items()} if pool_episodes else None
+        )
+        self.rollout_pool_hp_delta_count = (
+            {k: len(v) for k, v in deltas.items()} if pool_episodes else None
         )
         self.rollout_pool_episodes = pool_episodes or None
         self.rollout_pool_conquests = pool_conquests if pool_episodes else None
@@ -561,7 +598,11 @@ def adaptive_lr(lr, approx_kl, target_kl, fraction=1.0):
 
 def _inspect_relay_pools(pool_paths, eval_relay_pool, stage, difficulty):
     """Extract pool metadata and seed overlap, then let training pools leave scope."""
-    loaded_pools = load_pools(pool_paths, stage, difficulty) if pool_paths else []
+    loaded_pools = (
+        load_pools(pool_paths, stage, difficulty, metadata_only=True)
+        if pool_paths
+        else []
+    )
     pool_modes = [p.relay_mode for p in loaded_pools] if loaded_pools else None
     pool_versions = (
         [
@@ -619,10 +660,14 @@ def train(
     relay_max_turns=None,
     eval_relay_pool=None,
     relay_pool_weights=None,
+    sil_balance_pools=False,
+    shaping_coef=0.0,
 ):
     import torch
 
     validate_draw_penalty(draw_penalty)
+    if not np.isfinite(shaping_coef) or shaping_coef < 0:
+        raise ValueError("shaping_coef must be finite and nonnegative")
     if (
         not np.isfinite(sil_coef)
         or sil_coef < 0
@@ -744,6 +789,8 @@ def train(
             or previous.get("stage", "ancient") != stage
             or previous.get("difficulty", "deity") != difficulty
             or previous.get("relay_sha256") != pool_hash
+            or previous.get("shaping_coef", 0.0) != shaping_coef
+            or previous.get("sil_balance_pools", False) != sil_balance_pools
             or weights_mismatch
             or previous.get("relay_max_turns") != relay_max_turns
             or previous.get("eval_relay_sha256") != eval_hash
@@ -803,7 +850,11 @@ def train(
         ) as validation,
     ):
         obs = env.reset(first_seed)
-        sil = SILBuffer(obs, sil_capacity, seed) if sil_coef else None
+        sil = (
+            SILBuffer(obs, sil_capacity, seed, balance_pools=sil_balance_pools)
+            if sil_coef
+            else None
+        )
         sil_path = out / "sil.bin"
         if resume and sil is not None and previous.get("sil_buffer_size"):
             sil.load(sil_path)
@@ -821,6 +872,7 @@ def train(
                 gae_lambda,
                 draw_penalty=draw_penalty,
                 sil=sil,
+                shaping_coef=shaping_coef,
             )
             collect_seconds = perf_counter() - collect_start
             entropy = entropy_schedule(progress)
@@ -888,6 +940,9 @@ def train(
             row = dict(
                 iteration=agent.iteration,
                 sil_coef=sil_coef,
+                shaping_coef=shaping_coef,
+                sil_balance_pools=sil_balance_pools,
+                sil_pool_sizes=dict(sil.pool_sizes) if sil else {},
                 sil_capacity=sil_capacity,
                 sil_updates=sil_updates,
                 sil_buffer_size=len(sil) if sil else 0,
@@ -921,6 +976,11 @@ def train(
                 completed_episodes=len(scores),
                 rollout_conquests=agent.rollout_conquests,
                 rollout_pool_episodes=agent.rollout_pool_episodes,
+                rollout_pool_burst_conquests=agent.rollout_pool_burst_conquests,
+                rollout_pool_sustained_conquests=agent.rollout_pool_sustained_conquests,
+                rollout_pool_hp_delta_mean=agent.rollout_pool_hp_delta_mean,
+                rollout_pool_hp_delta_count=agent.rollout_pool_hp_delta_count,
+                relay_pool_stems={str(i): p.stem for i, p in enumerate(pool_paths)},
                 rollout_pool_conquests=agent.rollout_pool_conquests,
                 draw_penalty=draw_penalty,
                 rollout_metrics=agent.rollout_metrics,
@@ -995,6 +1055,8 @@ if __name__ == "__main__":
         default=-0.25,
         help="Timeout reward in conquest_draw_penalty mode [-0.9, 0]",
     )
+    parser.add_argument("--sil-balance-pools", action="store_true")
+    parser.add_argument("--shaping-coef", type=float, default=0.0)
     parser.add_argument("--sil-coef", type=float, default=0.0)
     parser.add_argument("--sil-capacity", type=int, default=MAX_CAPACITY)
     parser.add_argument("--sil-updates", type=int, default=2)

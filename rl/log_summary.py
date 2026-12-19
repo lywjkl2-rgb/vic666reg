@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from collections import Counter
 from pathlib import Path
 from statistics import fmean
 
@@ -26,10 +27,53 @@ def number(value):
     return "—" if value is None else f"{value:.6g}"
 
 
+def pool_totals(rows, metric):
+    counts = Counter()
+    for row in rows:
+        counts.update(row.get("rollout_pool_" + metric) or {})
+    return dict(counts)
+
+
+def siege_table(rows):
+    episodes = pool_totals(rows, "episodes")
+    if not any("rollout_pool_burst_conquests" in row for row in rows) or not episodes:
+        return ""
+    totals = [
+        pool_totals(rows, k)
+        for k in ("conquests", "burst_conquests", "sustained_conquests")
+    ]
+    last = rows[-1]
+    lines = [
+        "",
+        "| 풀 | 완료 | 정복 | 폭발 ≤3턴 | 지속 ≥4턴 | 미함락 HP 감소 평균 | 최종 SIL |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for key, n in sorted(episodes.items()):
+        weighted = count = 0
+        for r in rows:
+            value = (r.get("rollout_pool_hp_delta_mean") or {}).get(key)
+            if value is not None:
+                size = (r.get("rollout_pool_hp_delta_count") or {}).get(key, 1)
+                count += size
+                weighted += size * value
+        stem = (last.get("relay_pool_stems") or {}).get(key, "")
+        cols = [
+            key + " " + stem,
+            str(n),
+            *(str(d.get(key, 0)) for d in totals),
+            number(weighted / count if count else None),
+            str((last.get("sil_pool_sizes") or {}).get(key, 0)),
+        ]
+        lines.append("| " + " | ".join(cols) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def summarize(rows):
+    rows = list(rows)
+    siege = siege_table(rows)
     evaluated = [row for row in rows if row.get("evaluated", True)]
     if not evaluated:
-        return "평가 완료 행이 없습니다.\n"
+        return "평가 완료 행이 없습니다.\n" + siege
 
     def values(key):
         return [r[key] for r in evaluated if r.get(key) is not None]
@@ -63,7 +107,7 @@ def summarize(rows):
         peak = max(values(key), default=None)
         label = "—" if peak is None else f"{peak} B ({peak / 2**20:.2f} MiB)"
         lines.append(f"| {key} (피크) | {label} |")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + siege
 
 
 def grid(archive):
