@@ -13,7 +13,8 @@ Non-negotiable rule:
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 # Inherited from vic666idle/src/evaluator.py (G03/G10)
 FORBIDDEN_PRIVATE_KEYS: frozenset[str] = frozenset(
@@ -166,9 +167,14 @@ def parse_idle_stream_lines(lines: Iterable[str]) -> list[dict[str, Any]]:
             if isinstance(points, list):
                 camp_events_present = True
                 for pt in points:
-                    if isinstance(pt, list) and len(pt) >= 3 and pt[2] == "camp":
-                        if type(pt[0]) is int and type(pt[1]) is int:
-                            seen_camps.add((pt[0], pt[1]))
+                    if (
+                        isinstance(pt, list)
+                        and len(pt) >= 3
+                        and pt[2] == "camp"
+                        and type(pt[0]) is int
+                        and type(pt[1]) is int
+                    ):
+                        seen_camps.add((pt[0], pt[1]))
                 rec["barb_camps_seen"] = len(seen_camps)
 
         elif prefix == "VIC666J|":

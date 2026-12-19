@@ -38,7 +38,7 @@ def test_h05_s04_classical_passes_v02_contract_and_t31_relay_snapshot_determinis
     env_a = Civ6EraEnv({"stage": "classical"})
     env_b = Civ6EraEnv({"stage": "classical"})
     obs_a, _ = env_a.load_snapshot(sampled)
-    obs_b, _ = env_b.load_snapshot(sampled)
+    _obs_b, _ = env_b.load_snapshot(sampled)
     assert env_a.state_hash() == env_b.state_hash()
     assert obs_a["global"][26] == np.float32(1.0)  # Classical era active at T31
 
