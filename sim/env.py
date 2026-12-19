@@ -34,13 +34,26 @@ import copy
 import hashlib
 import json
 import zlib
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
 from sim.hexgrid import DIRS, HALF, PATCH, RANGED_OFFSETS
-from sim.rules import UNIT_CLASS_BUILDER, UNIT_CLASS_SETTLER, load_rules, normalize_difficulty
-from sim.world import MK_ILLEGAL, NEVER_DAMAGED, P_DEFAULTS_V02, P_DEFAULTS_V03, PLAYER, World
+from sim.rules import (
+    UNIT_CLASS_BUILDER,
+    UNIT_CLASS_SETTLER,
+    load_rules,
+    normalize_difficulty,
+)
+from sim.world import (
+    MK_ILLEGAL,
+    NEVER_DAMAGED,
+    P_DEFAULTS_V02,
+    P_DEFAULTS_V03,
+    PLAYER,
+    World,
+)
 
 # ---- CONTRACT v0.1 action indices ----
 A_PASS = 0
@@ -78,6 +91,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 REWARD_MODES = ("sparse", "stage1_neutral_end", "stage3_conquest_anneal")
+
+# S27 (S26 §4, opt-in): how the 24 ``obs["units"]`` rows are ordered and cut. ``"legacy"`` (default) is the
+# CONTRACT v0.1 C14 order (active -> own by id -> visible foreign by distance). ``"nearest_14_10"`` keeps the
+# active unit first, then the nearest own units (<= 13 more) and reserves 10 rows for the nearest visible foreign
+# units; reserved rows a side cannot use go to the other side. Same rows, same features, same shape -- only the
+# order / selection differs. The layout is an observation encoding, not game state: it is never written into a
+# snapshot and never enters state_hash(), and with "legacy" it is not even kept in ``env.config``.
+OBS_UNITS_LAYOUTS = ("legacy", "nearest_14_10")
+_UNITS_FOREIGN_RESERVED = {"nearest_14_10": 10}
 
 OBS_SPEC: dict[str, tuple[tuple[int, ...], Any]] = {
     "global": ((32,), np.float32),
@@ -134,7 +156,7 @@ class Civ6EraEnv:
     MAX_UNITS: int = 24
     LOCAL_PATCH_SIZE: int = 17
 
-    def __init__(self, config: Optional[dict[str, Any]] = None) -> None:
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
         cfg = dict(DEFAULT_CONFIG)
         if config:
             cfg.update(config)
@@ -149,6 +171,12 @@ class Civ6EraEnv:
         cfg["difficulty"] = normalize_difficulty(cfg["difficulty"])  # S11: 'prince'/'emperor'/'deity' -> upper-case key
         if cfg["reward_mode"] not in REWARD_MODES:
             raise ValueError(f"Unknown reward_mode {cfg['reward_mode']!r}")
+        layout = cfg.pop("obs_units_layout", "legacy")
+        if not isinstance(layout, str) or layout.lower() not in OBS_UNITS_LAYOUTS:
+            raise ValueError(f"Unknown obs_units_layout {layout!r} (expected one of {OBS_UNITS_LAYOUTS})")
+        self.obs_units_layout = layout.lower()
+        if self.obs_units_layout != "legacy":  # S27: the default leaves env.config byte-identical
+            cfg["obs_units_layout"] = self.obs_units_layout
         self.config = cfg
         self.stage = cfg["stage"]
         self.classical = self.stage in ("classical", "medieval")  # medieval runs every classical rule
@@ -157,7 +185,7 @@ class Civ6EraEnv:
         self.max_turns = int(cfg["max_turns"])
         # Optional hook (not part of the JSON config): terminal reward for
         # reward_mode="stage1_neutral_end" survivors, e.g. rl/rewards.py.
-        self.terminal_reward_fn: Optional[Callable[[dict[str, Any]], float]] = cfg.get("terminal_reward_fn")
+        self.terminal_reward_fn: Callable[[dict[str, Any]], float] | None = cfg.get("terminal_reward_fn")
         self.world: World | None = None
         self._obs: dict[str, np.ndarray] | None = None
         self._mask: np.ndarray = np.zeros(96, dtype=np.bool_)
@@ -167,8 +195,8 @@ class Civ6EraEnv:
     def reset(
         self,
         *,
-        seed: Optional[int] = None,
-        options: Optional[dict[str, Any]] = None,
+        seed: int | None = None,
+        options: dict[str, Any] | None = None,
     ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
         snap = (options or {}).get("snapshot")
         self.world = World(self.rules, self.max_turns)
@@ -206,7 +234,7 @@ class Civ6EraEnv:
         if isinstance(action, np.ndarray) and action.shape == () and np.issubdtype(action.dtype, np.integer):
             action = action.item()
         if isinstance(action, (bool, np.bool_)) or not isinstance(action, (int, np.integer)):
-            raise ValueError(f"action must be an int in [0, 96), got {action!r}")
+            raise ValueError(f"action must be an int in [0, 96), got {action!r}")  # noqa: TRY004 (API contract)
         a = int(action)
         if not 0 <= a < self.ACTION_SPACE_SIZE or not self._mask[a]:
             raise ValueError(f"illegal action {a} for decision_phase {self.phase}")
@@ -228,7 +256,7 @@ class Civ6EraEnv:
         w = self._w()
         state = {
             "version": _SNAPSHOT_VERSION,
-            "config": {k: v for k, v in self.config.items() if k != "terminal_reward_fn"},
+            "config": {k: v for k, v in self.config.items() if k not in ("terminal_reward_fn", "obs_units_layout")},
             "rng": w.rng.bit_generator.state,
             "seed": w.seed,
             "turn": w.turn,
@@ -628,6 +656,10 @@ class Civ6EraEnv:
         st = w.players[PLAYER]["start"]
         return int(st[0]), int(st[1])
 
+    def get_observation(self) -> dict[str, np.ndarray]:
+        """S27: the observation of the current decision (the same arrays ``reset`` / ``step`` return)."""
+        return self._build_obs()
+
     def _build_obs(self) -> dict[str, np.ndarray]:
         w = self._w()
         cr, cc = self._center()
@@ -783,6 +815,13 @@ class Civ6EraEnv:
         th = w.combat["promotion_xp"]
         nth = len(th)
         cap = self.MAX_UNITS
+        reserved = _UNITS_FOREIGN_RESERVED.get(self.obs_units_layout)
+        if reserved is not None:  # S27 opt-in: nearest own + reserved nearest visible foreign
+            rest = sorted(own[1:] if own and own[0] == active else own,
+                          key=lambda x: (abs(own_d[x]["r"] - cr) + abs(own_d[x]["c"] - cc)
+                                         + abs(own_d[x]["r"] - cr + own_d[x]["c"] - cc), x))
+            own = ([active] if active in own_d else []) + rest
+            own = own[:min(len(own), max(cap - reserved, cap - len(foreign)))]
         for uid in own[:cap]:
             u = own_d[uid]
             ut = u["type"]
