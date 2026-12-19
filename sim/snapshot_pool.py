@@ -65,7 +65,7 @@ def snapshot_relay_mode(snap: dict[str, Any]) -> str:
 
 
 def siege_contact(world: Any, min_units: int = 2, max_dist: int = 3,
-                  max_known_hp: int | None = None) -> dict[str, int] | None:
+                  max_known_hp: float | None = None, min_known_hp: float | None = None) -> dict[str, int] | None:
     """S13 / CONTRACT v0.3.2 §5.4 contact test on *public* information only.
 
     True when the player is at war with a major AI whose capital the player already knows
@@ -73,7 +73,10 @@ def siege_contact(world: Any, min_units: int = 2, max_dist: int = 3,
     ``min_units`` of the player's own combat units stand within hex distance ``max_dist`` of that
     remembered capital tile. ``max_known_hp`` (optional, S13) also asks that the player's remembered total HP
     of that capital (``known_cities[cid]["hp"]``: city + wall HP when last seen) be at most this value --
-    a tighter, still public, "closer to the goal" start for the reverse curriculum. Returns ``{"target", "city_id", "r", "c", "units"}`` (most units first, then
+    a tighter, still public, "closer to the goal" start for the reverse curriculum. ``min_known_hp``
+    (optional, S15 / CONTRACT v0.3.4) is the matching exclusive lower bound, so that a capital only counts when
+    ``min_known_hp < known_hp <= max_known_hp`` (disjoint HP bands such as (25, 50]); ``None`` = no bound.
+    Returns ``{"target", "city_id", "r", "c", "units"}`` (most units first, then
     lowest city id) or ``None``. Hidden state (AI units, the city's true current owner) is never read.
     """
     from sim.hexgrid import dist
@@ -90,6 +93,8 @@ def siege_contact(world: Any, min_units: int = 2, max_dist: int = 3,
             continue
         if max_known_hp is not None and float(kc["hp"]) > max_known_hp:
             continue
+        if min_known_hp is not None and float(kc["hp"]) <= min_known_hp:
+            continue
         n = sum(1 for r, c in own if dist(r, c, kc["r"], kc["c"]) <= max_dist)
         if n >= min_units and (best is None or n > best["units"]):
             best = {"target": pid, "city_id": int(cid), "r": int(kc["r"]), "c": int(kc["c"]), "units": n}
@@ -97,9 +102,11 @@ def siege_contact(world: Any, min_units: int = 2, max_dist: int = 3,
 
 
 def play_to_siege_contact(env: Any, policy: Policy, seed: int, *, min_units: int = 2, max_dist: int = 3,
-                          max_turn: int | None = None, max_known_hp: int | None = None) -> dict[str, Any] | None:
+                          max_turn: int | None = None, max_known_hp: float | None = None,
+                          min_known_hp: float | None = None) -> dict[str, Any] | None:
     """S13 reverse curriculum (CONTRACT v0.3.2 §5.4): play ``env`` from T1 with ``policy`` and return the
-    snapshot at the first decision point where :func:`siege_contact` holds (``max_known_hp`` passed through).
+    snapshot at the first decision point where :func:`siege_contact` holds (``max_known_hp`` and the S15
+    exclusive lower bound ``min_known_hp`` passed through).
 
     The snapshot is ``env.export_snapshot()`` (the era-relay format: ``seed``, ``config``, ``turn`` and the
     full state) plus the top-level key ``"relay_mode": "siege_contact"``, which ``env.load_snapshot``
@@ -111,7 +118,7 @@ def play_to_siege_contact(env: Any, policy: Policy, seed: int, *, min_units: int
     while True:
         if env.done or (max_turn is not None and w.turn > max_turn):
             return None
-        if siege_contact(w, min_units, max_dist, max_known_hp) is not None:
+        if siege_contact(w, min_units, max_dist, max_known_hp, min_known_hp) is not None:
             snap = env.export_snapshot()
             snap["relay_mode"] = RELAY_MODE_SIEGE_CONTACT
             return snap
@@ -119,29 +126,49 @@ def play_to_siege_contact(env: Any, policy: Policy, seed: int, *, min_units: int
 
 
 LADDER_THRESHOLDS: tuple[int | None, ...] = (None, 100, 50, 25)  # CONTRACT v0.3.3 §5.4, loosest first
+LADDER_BANDS: tuple[tuple[int, int], ...] = ((0, 25), (25, 50), (50, 100))  # S15: disjoint (min, max] bands
+
+LadderKey = float | None | tuple[float | None, float | None]
+
+
+def _ladder_bounds(key: LadderKey) -> tuple[float | None, float | None]:
+    """``(min_known_hp, max_known_hp)`` of a ladder entry: ``t`` -> ``(None, t)``, ``(lo, hi)`` -> ``(lo, hi)``."""
+    if isinstance(key, tuple):
+        if len(key) != 2:
+            raise ValueError(f"an HP band must be a (min_known_hp, max_known_hp) pair, got {key!r}")
+        lo, hi = key
+        if lo is not None and hi is not None and not lo < hi:
+            raise ValueError(f"empty HP band {key!r}: need min_known_hp < max_known_hp")
+        return lo, hi
+    return None, key
 
 
 def play_to_siege_ladder(env: Any, policy: Policy, seed: int, *,
-                         thresholds: Iterable[int | None] = LADDER_THRESHOLDS, min_units: int = 2,
-                         max_dist: int = 3, max_turn: int | None = None) -> dict[int | None, dict[str, Any]]:
-    """S14 (CONTRACT v0.3.3 §5.4): one pass from T1 -> ``{max_known_hp: siege_contact snapshot}``.
+                         thresholds: Iterable[LadderKey] = LADDER_THRESHOLDS, min_units: int = 2,
+                         max_dist: int = 3, max_turn: int | None = None) -> dict[LadderKey, dict[str, Any]]:
+    """S14 (CONTRACT v0.3.3 §5.4): one pass from T1 -> ``{threshold: siege_contact snapshot}``.
 
-    Plays ``seed`` once and, for every threshold ``t`` in ``thresholds`` (``None`` = plain contact), takes the
-    snapshot at the first decision point where ``siege_contact(world, min_units, max_dist, t)`` holds. Each
-    snapshot is byte-identical to ``play_to_siege_contact(env, policy, seed, max_known_hp=t, ...)`` for a
-    deterministic ``policy`` (same trajectory, same first decision point). Thresholds never reached before the
-    episode ends (or passes ``max_turn``) are left out of the dict. A tighter HP bound implies the looser
-    ones, so the turns are ordered: ``turn(None) <= turn(100) <= turn(50) <= turn(25)``.
-    Public information only (see :func:`siege_contact`).
+    Plays ``seed`` once and, for every entry ``t`` in ``thresholds``, takes the snapshot at the first decision
+    point where :func:`siege_contact` holds for that entry. An entry is either a plain upper bound
+    ``max_known_hp`` (``None`` = plain contact; S14) or, since S15, a disjoint band ``(min_known_hp,
+    max_known_hp)`` meaning ``min_known_hp < known_hp <= max_known_hp`` (either side may be ``None``); the dict
+    is keyed by the entries as given. Each snapshot is byte-identical to ``play_to_siege_contact(env, policy,
+    seed, max_known_hp=..., min_known_hp=..., ...)`` for a deterministic ``policy`` (same trajectory, same
+    first decision point). Entries never reached before the episode ends (or passes ``max_turn``) are left
+    out of the dict. For plain upper bounds a tighter bound implies the looser ones, so the turns are ordered
+    ``turn(None) <= turn(100) <= turn(50) <= turn(25)``; disjoint bands carry no such order (a remembered HP
+    can jump over a band). Public information only (see :func:`siege_contact`).
     """
     pending = list(dict.fromkeys(thresholds))
-    out: dict[int | None, dict[str, Any]] = {}
+    bounds = {t: _ladder_bounds(t) for t in pending}
+    out: dict[LadderKey, dict[str, Any]] = {}
     obs, _ = env.reset(seed=seed)
     w = env.world
     while pending:
         if env.done or (max_turn is not None and w.turn > max_turn):
             break
-        hit = [t for t in pending if siege_contact(w, min_units, max_dist, t) is not None]
+        hit = [t for t in pending
+               if siege_contact(w, min_units, max_dist, bounds[t][1], bounds[t][0]) is not None]
         if hit:
             snap = env.export_snapshot()
             snap["relay_mode"] = RELAY_MODE_SIEGE_CONTACT
