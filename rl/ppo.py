@@ -673,10 +673,20 @@ def train(
     relay_pool_weights=None,
     sil_balance_pools=False,
     shaping_coef=0.0,
+    stop_best_fitness=None,
+    stop_min_pool0_conquests=None,
 ):
     import torch
 
     validate_draw_penalty(draw_penalty)
+    if stop_best_fitness is not None and not np.isfinite(stop_best_fitness):
+        raise ValueError("stop_best_fitness must be finite")
+    if stop_min_pool0_conquests is not None and (
+        type(stop_min_pool0_conquests) is not int or stop_min_pool0_conquests < 0
+    ):
+        raise ValueError("stop_min_pool0_conquests must be a nonnegative integer")
+    gate_enabled = stop_best_fitness is not None or stop_min_pool0_conquests is not None
+    pool0_wins = 0
     if not np.isfinite(shaping_coef) or shaping_coef < 0:
         raise ValueError("shaping_coef must be finite and nonnegative")
     if (
@@ -746,6 +756,10 @@ def train(
         with (Path(out) / "train.jsonl").open() as log:
             for line in log:
                 previous = json.loads(line)
+                if gate_enabled:
+                    pool0_wins += (previous.get("rollout_pool_conquests") or {}).get(
+                        "0", 0
+                    )
                 if previous.get("evaluated", True):
                     last_evaluation = previous
                 kl_stops += int(previous.get("kl_stopped", False))
@@ -1047,6 +1061,14 @@ def train(
             if rollback:
                 drop_streak = 0
             lr = next_lr
+            if gate_enabled:
+                pool0_wins += (agent.rollout_pool_conquests or {}).get("0", 0)
+                row["stopped_on_gate_pass"] = bool(
+                    evaluated
+                    and np.isfinite(best_score)
+                    and (stop_best_fitness is None or best_score >= stop_best_fitness)
+                    and pool0_wins >= (stop_min_pool0_conquests or 0)
+                )
             line = json.dumps(row, allow_nan=False)
             with (out / "train.jsonl").open("a") as log:
                 print(line, file=log)
@@ -1056,6 +1078,8 @@ def train(
                 progress_line(row, last_evaluation, total) if compact_log else line,
                 flush=True,
             )
+            if row.get("stopped_on_gate_pass"):
+                break
 
 
 if __name__ == "__main__":
@@ -1073,6 +1097,16 @@ if __name__ == "__main__":
     parser.add_argument("--sil-capacity", type=int, default=MAX_CAPACITY)
     parser.add_argument("--sil-updates", type=int, default=2)
     parser.add_argument("--compact-log", action="store_true")
+    parser.add_argument(
+        "--stop-best-fitness",
+        type=float,
+        help="Stop after evaluation when best fitness reaches this threshold",
+    )
+    parser.add_argument(
+        "--stop-min-pool0-conquests",
+        type=int,
+        help="Require this many cumulative primary-pool wins before early stopping",
+    )
     parser.add_argument("--profile", choices=["local_rtx3050"], default="local_rtx3050")
     parser.add_argument("--envs-per-worker", type=int, default=1)
     parser.add_argument(

@@ -132,24 +132,75 @@ def gate_f():
 
 
 def gate_g():
-    common = ["--stage", "medieval", "--difficulty", "prince"]
+    return countdown_gate(
+        "g20",
+        "prince",
+        4100000,
+        60000000,
+        [
+            ("k1", 4, 0.50),
+            ("k2", 6, 0.50),
+            ("k4", 10, 0.45),
+            ("k8", 16, 0.40),
+            ("assembly", 22, 0.25),
+            ("contact", 30, 0.1875),
+        ],
+    )
+
+
+def gate_h(init_weights=None):
+    return countdown_gate(
+        "h21",
+        "king",
+        5100000,
+        70000000,
+        [
+            ("k1", 4, 0.50),
+            ("k2", 6, 0.50),
+            ("k4", 10, 0.48),
+            ("k8", 16, 0.47),
+            ("hp150", 18, 0.20),
+            ("assembly", 22, 0.17),
+            ("contact", 30, 0.13),
+        ],
+        init_weights,
+    )
+
+
+def countdown_gate(tag, difficulty, seed_start, env_start, stages, init_weights=None):
+    common = ["--stage", "medieval", "--difficulty", difficulty]
+    king = difficulty == "king"
+    contact_tag = tag if king else "c15"
     steps = []
-    for split, n, seed in [("tr", 32, 4100000), ("va", 16, 4200000)]:
-        for i, (name, target, flags) in enumerate(
+    for split, n, seed in [("tr", 32, seed_start), ("va", 16, seed_start + 100000)]:
+        pools = [
+            (
+                f"{tag}_{split}_cd",
+                "capture_countdown",
+                ["--turns-before-capture", "1,2,4,8"],
+            )
+        ]
+        if king:
+            pools.append(
+                (f"{tag}_{split}_hp150", "siege_contact", ["--max-known-hp", "150"])
+            )
+        pools.extend(
             [
                 (
-                    f"g20_{split}_cd",
-                    "capture_countdown",
-                    ["--turns-before-capture", "1,2,4,8"],
-                ),
-                (
-                    f"g20_{split}_assembly",
+                    f"{tag}_{split}_assembly",
                     "siege_contact",
                     ["--min-units", "4", "--max-dist", "2"],
                 ),
-                (f"c15_{split}_contact", "siege_contact", []),
+                (
+                    f"{contact_tag}_{split}_contact",
+                    "siege_contact",
+                    ["--min-units", "2", "--max-dist", "3"] if king else [],
+                ),
             ]
-        ):
+        )
+        for i, (name, target, flags) in enumerate(pools):
+            if king:
+                flags += ["--max-seeds", str(max(n * 20, 600))]
             output = (
                 ["--output-prefix", f"runs/{name}"]
                 if target == "capture_countdown"
@@ -176,23 +227,14 @@ def gate_g():
             )
 
     previous = None
-    for i, (label, limit, threshold) in enumerate(
-        [
-            ("k1", 4, 0.50),
-            ("k2", 6, 0.50),
-            ("k4", 10, 0.45),
-            ("k8", 16, 0.40),
-            ("assembly", 22, 0.25),
-            ("contact", 30, 0.1875),
-        ]
-    ):
-        name = f"g20_{label}"
-        prefix = "c15" if label == "contact" else "g20"
+    for i, (label, limit, threshold) in enumerate(stages):
+        name = f"{tag}_{label}"
+        prefix = contact_tag if label == "contact" else tag
         suffix = "cd_" + label if label.startswith("k") else label
         pool = f"runs/{prefix}_tr_{suffix}.jsonl"
         args = training_args(common) + [
             "--env-seed-start",
-            str(60000000 + i * 1000000),
+            str(env_start + i * 1000000),
             "--out",
             f"runs/{name}",
             "--relay-max-turns",
@@ -212,6 +254,8 @@ def gate_g():
             ]
         else:
             args += ["--relay-pool", pool]
+            if init_weights:
+                args += ["--init-weights", str(init_weights)]
         steps.append(
             {
                 "name": name,
@@ -305,6 +349,12 @@ def backup(target, stamp):
     target.rename(target.with_name(target.name + ".bak-" + stamp))
 
 
+def finished(rows, total):
+    return bool(rows) and (
+        rows[-1]["iteration"] >= total or rows[-1].get("stopped_on_gate_pass") is True
+    )
+
+
 def execute(steps, opts, emit, stamp):
     results = [(UNSEEN, {}) for _ in steps]
     try:
@@ -329,7 +379,7 @@ def execute(steps, opts, emit, stamp):
                     )
                 rows = list(read_log(log)) if log.is_file() and not opts.force else []
                 completed = rows[-1]["iteration"] if rows else 0
-                skip = completed >= total
+                skip = finished(rows, total)
                 if completed and not skip:
                     args[args.index("--updates") + 1] = str(total - completed)
                     if "--init-weights" in args:
@@ -345,6 +395,11 @@ def execute(steps, opts, emit, stamp):
                         args.extend(["--shaping-coef", str(opts.shaping_coef)])
                 minimum = step.get("min_pool0_conquests", 0)
                 fitness = step.get("min_best_fitness")
+                if opts.stop_on_gate_pass:
+                    if fitness is not None:
+                        args += ["--stop-best-fitness", str(fitness)]
+                    if minimum:
+                        args += ["--stop-min-pool0-conquests", str(minimum)]
                 emit(
                     f"{name} gate pool_conq[0] >= {minimum} AND best >= {fitness if fitness is not None else 'off'}"
                 )
@@ -367,7 +422,7 @@ def execute(steps, opts, emit, stamp):
                 continue
             if not skip:
                 rows = list(read_log(log))
-            if not rows or rows[-1]["iteration"] < total:
+            if not finished(rows, total):
                 raise ValueError(f"Incomplete training log {log}")
             data = metrics(rows)
             wins = data["conquests"].get("0", 0)
@@ -389,19 +444,26 @@ def execute(steps, opts, emit, stamp):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     src = parser.add_mutually_exclusive_group(required=True)
-    src.add_argument("--preset", choices=["gate_f", "gate_g"])
+    src.add_argument("--preset", choices=["gate_f", "gate_g", "gate_h"])
     src.add_argument("--config", type=Path)
     parser.add_argument("--log-dir", type=Path, default=Path("runs/gate_logs"))
+    parser.add_argument(
+        "--init-weights", type=Path, help="Optional Gate-G weights for Gate-H k1"
+    )
+    parser.add_argument("--stop-on-gate-pass", action="store_true")
     parser.add_argument("--sil-balance-pools", action="store_true")
     parser.add_argument("--shaping-coef", type=float)
     for flag in ("--force", "--dry-run", "--no-keep-awake"):
         parser.add_argument(flag, action="store_true")
     opts = parser.parse_args(argv)
-    steps = (
-        {"gate_f": gate_f, "gate_g": gate_g}[opts.preset]()
-        if opts.preset
-        else json.loads(opts.config.read_text(encoding="utf-8-sig"))["steps"]
-    )
+    if opts.init_weights and opts.preset != "gate_h":
+        parser.error("--init-weights requires --preset gate_h")
+    if opts.preset == "gate_h":
+        steps = gate_h(opts.init_weights)
+    elif opts.preset:
+        steps = {"gate_f": gate_f, "gate_g": gate_g}[opts.preset]()
+    else:
+        steps = json.loads(opts.config.read_text(encoding="utf-8-sig"))["steps"]
     if not steps or any(
         s["module"] not in ("ppo", "relay") or not isinstance(s["args"], list)
         for s in steps
