@@ -529,6 +529,15 @@ def execute(steps, opts, emit, stamp):
                     raise ValueError(
                         f"{targets[0]} contains another architecture. Use a new --run-tag"
                     )
+                if (
+                    rows
+                    and opts.eval_policy is not None
+                    and rows[-1].get("eval_policy", opts.eval_policy)
+                    != opts.eval_policy
+                ):
+                    raise ValueError(
+                        f"{targets[0]} contains another eval_policy. Use a new --run-tag"
+                    )
                 layout = opts.obs_units_layout
                 if layout is None and "--obs-units-layout" in args:
                     layout = option(args, "--obs-units-layout")
@@ -558,6 +567,7 @@ def execute(steps, opts, emit, stamp):
                 for flag, value in (
                     ("--updates", child_updates),
                     ("--arch", opts.arch),
+                    ("--eval-policy", opts.eval_policy),
                     ("--obs-units-layout", layout),
                     ("--shaping-coef", opts.shaping_coef),
                     ("--sil-max-per-seed", opts.sil_max_per_seed),
@@ -686,6 +696,11 @@ def main(argv=None):
     parser.add_argument(
         "--start-from-step",
         help="Skip all earlier steps and require the preceding PPO checkpoint",
+    )
+    parser.add_argument(
+        "--eval-policy",
+        choices=("stochastic", "greedy"),
+        help="Override PPO validation only",
     )
     parser.add_argument("--arch", choices=("v1", "v2"))
     parser.add_argument(
