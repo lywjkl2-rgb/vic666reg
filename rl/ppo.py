@@ -130,11 +130,14 @@ def inference(fn):
 
 class PPO:
     def __init__(
-        self, device="cpu", amp=False, rollout_device="auto", weight_decay=0.0
+        self,
+        device="cpu",
+        amp=False,
+        rollout_device="auto",
+        weight_decay=0.0,
+        arch="v1",
     ):
         import torch
-
-        from .models import Policy
 
         if not np.isfinite(weight_decay) or weight_decay < 0:
             raise ValueError("weight_decay must be finite and nonnegative")
@@ -167,7 +170,17 @@ class PPO:
                 ),
                 self.device,
             )
-        self.model = Policy().to(self.device)
+        self.weight_decay = weight_decay
+        self._build(arch)
+
+    def _build(self, arch):
+        import torch
+
+        from .models import build_policy
+
+        self.model = build_policy(arch).to(self.device)
+        self.arch = arch
+        weight_decay = self.weight_decay
         self.rollout_model = None
         if self.rollout_device != self.device:
             self.rollout_model = (
@@ -198,6 +211,7 @@ class PPO:
 
         torch.save(
             {
+                "arch": self.arch,
                 "model": self.model.state_dict(),
                 "optimizer": self.opt.state_dict(),
                 "scaler": self.scaler.state_dict(),
@@ -210,6 +224,9 @@ class PPO:
         import torch
 
         data = torch.load(path, map_location=self.device, weights_only=True)
+        arch = data.get("arch", "v1")
+        if arch != self.arch:
+            self._build(arch)
         self.model.load_state_dict(data["model"])
         if weights_only:
             return
@@ -593,7 +610,14 @@ class PPO:
             + 64
             * 4
             * 4
-            * (17 * 17 * 14 + 24 * 9 * 9 + 32 * 5 * 5 + 32 * (64 + 128) + 4096),
+            * (
+                17 * 17 * 14
+                + 24 * 9 * 9
+                + 32 * 5 * 5
+                + 32 * (64 + 128)
+                + 4096
+                + (32 * 4 * 128 + 2 * 384 + 64 if self.arch == "v2" else 0)
+            ),
         }
 
 
@@ -687,6 +711,7 @@ def train(
     stop_min_pool0_conquests=None,
     sil_max_per_seed=0,
     weight_decay=0.0,
+    arch=None,
 ):
     import torch
 
@@ -797,6 +822,7 @@ def train(
         amp=amp,
         rollout_device=rollout_device,
         weight_decay=weight_decay,
+        arch=arch or previous.get("arch", "v1"),
     )
     path = out / "archive.json"
     archive = Archive()
@@ -865,6 +891,10 @@ def train(
         raise FileExistsError("Use --resume or another --out")
     if init_weights:
         agent.restore(init_weights, weights_only=True)
+    if arch is not None and agent.arch != arch:
+        raise ValueError(
+            f"Requested --arch {arch} conflicts with checkpoint {agent.arch}"
+        )
     # A repeated CLI initial rate must not reset a resumed schedule.
     if lr is None:
         lr = 1e-4 if lr_schedule == "adaptive" else agent.opt.param_groups[0]["lr"]
@@ -992,6 +1022,7 @@ def train(
                 sil.save(sil_path)
             row = dict(
                 iteration=agent.iteration,
+                arch=agent.arch,
                 sil_coef=sil_coef,
                 shaping_coef=shaping_coef,
                 sil_balance_pools=sil_balance_pools,
@@ -1208,6 +1239,11 @@ if __name__ == "__main__":
         "--eval-relay-pool",
         type=Path,
         help="Non-official validation snapshots in file order, cycling for --eval-seeds games. Use disjoint seeds.",
+    )
+    parser.add_argument(
+        "--arch",
+        choices=("v1", "v2"),
+        help="Default v1 for new runs, otherwise inferred from checkpoint",
     )
     parser.add_argument("--init-weights", type=Path)
     parser.add_argument("--gamma", type=float, default=0.999)
