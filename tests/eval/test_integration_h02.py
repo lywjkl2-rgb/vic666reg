@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from bridge.classic_policy import (
     ACT_CITY_PROD_START,
@@ -93,7 +92,7 @@ def test_h02_live_s01_and_a01_ppo_integration_smoke() -> None:
     env = SyncVecEnv(Civ6EraEnv, {"reward_mode": "sparse"}, 2)
     obs = env.reset(0)
     agent = PPO("cpu")
-    obs, batch, targets, scores = agent.collect(env, obs, 128, "stage1_neutral_end", 0.0)
+    obs, batch, targets, _scores = agent.collect(env, obs, 128, "stage1_neutral_end", 0.0)
     loss = agent.update(batch, targets, entropy=0.01, epochs=1)
     prof = agent.profile(batch, targets)
     assert np.isfinite(loss)

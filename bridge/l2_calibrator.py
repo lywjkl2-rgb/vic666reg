@@ -13,8 +13,9 @@ Uses the five standardized judgment labels from `AGENTS.md`:
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from bridge.idle_importer import L2_TURN_SUMMARY_FIELDS, normalize_turn_summaries
 

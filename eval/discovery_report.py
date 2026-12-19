@@ -17,15 +17,16 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from bridge.l2_calibrator import (
+    STATUS_CHECK,
     STATUS_FAIL,
     STATUS_PASS,
     STATUS_UNOBSERVED,
-    STATUS_CHECK,
 )
 from eval.ab_verifier import EpisodeOutcome, compare_strategies
 

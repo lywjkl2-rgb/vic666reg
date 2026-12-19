@@ -33,7 +33,7 @@ def test_h07_s06_medieval_passes_v03_contract_and_t56_relay_determinism() -> Non
     env_a = Civ6EraEnv({"stage": "medieval"})
     env_b = Civ6EraEnv({"stage": "medieval"})
     obs_a, _ = env_a.load_snapshot(sampled)
-    obs_b, _ = env_b.load_snapshot(sampled)
+    _obs_b, _ = env_b.load_snapshot(sampled)
     assert env_a.state_hash() == env_b.state_hash()
     assert obs_a["global"][26] == np.float32(2.0)  # Medieval era active at T56
 
