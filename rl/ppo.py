@@ -559,6 +559,27 @@ def adaptive_lr(lr, approx_kl, target_kl, fraction=1.0):
     return min(3e-4, max(1e-5, lr))
 
 
+def _inspect_relay_pools(pool_paths, eval_relay_pool, stage, difficulty):
+    """Extract pool metadata and seed overlap, then let training pools leave scope."""
+    loaded_pools = load_pools(pool_paths, stage, difficulty) if pool_paths else []
+    pool_modes = [p.relay_mode for p in loaded_pools] if loaded_pools else None
+    pool_versions = (
+        [
+            sorted("legacy" if v is None else str(v) for v in p.contract_versions)
+            for p in loaded_pools
+        ]
+        if loaded_pools and hasattr(loaded_pools[0], "contract_versions")
+        else None
+    )
+    overlap = None
+    hold = None
+    if eval_relay_pool:
+        hold = load_pool(eval_relay_pool, stage, difficulty)
+        training_seeds = {s["seed"] for pool in loaded_pools for s in pool}
+        overlap = len(training_seeds & {s["seed"] for s in hold})
+    return pool_modes, pool_versions, overlap, hold
+
+
 def train(
     factory=MockEnv,
     workers=4,
@@ -625,20 +646,10 @@ def train(
     eval_hash = pool_digest(eval_relay_pool)
     overlap = None
     validation_factory = factory
-    loaded_pools = load_pools(pool_paths, stage, difficulty) if pool_paths else []
-    pool_modes = [p.relay_mode for p in loaded_pools] if loaded_pools else None
-    pool_versions = (
-        [
-            sorted("legacy" if v is None else str(v) for v in p.contract_versions)
-            for p in loaded_pools
-        ]
-        if loaded_pools and hasattr(loaded_pools[0], "contract_versions")
-        else None
+    pool_modes, pool_versions, overlap, hold = _inspect_relay_pools(
+        pool_paths, eval_relay_pool, stage, difficulty
     )
-    if eval_relay_pool:
-        hold = load_pool(eval_relay_pool, stage, difficulty)
-        training_seeds = {s["seed"] for pool in loaded_pools for s in pool}
-        overlap = len(training_seeds & {s["seed"] for s in hold})
+    if hold is not None:
         validation_factory = partial(
             validation_relay, factory=factory, pool=hold, limit=relay_max_turns
         )
