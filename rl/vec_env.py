@@ -14,6 +14,7 @@ from .relay import (
     parse_relay_pools,
     validate,
 )
+from .rewards import known_capital_hp
 
 VALIDATION_START = 100_000
 
@@ -58,13 +59,19 @@ class RelayEnv:
         self.rng = np.random.default_rng()
         self.active_pool_idx = None
 
+    def _start(self, result, turn):
+        obs, info = result
+        self.start_turn = info.get("turn", turn)
+        self.start_hp = known_capital_hp(obs)
+        return result
+
     def reset(self, *, seed=None):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         self.deadline = None
         if self.ratio < 1 and self.rng.random() >= self.ratio:
             self.active_pool_idx = None
-            return self.env.reset(seed=seed)
+            return self._start(self.env.reset(seed=seed), 1)
         if self.validation:
             # PPO validation starts at seed 100000. Visit each snapshot before repeating.
             self.active_pool_idx = 0
@@ -78,7 +85,9 @@ class RelayEnv:
             snap = self.pools[idx].sample(self.rng)
         if self.limit is not None:
             self.deadline = snap["turn"] + self.limit
-        return self.env.load_snapshot(snap)
+        return self._start(
+            self.env.load_snapshot(snap), snap["turn"] if isinstance(snap, dict) else 1
+        )
 
     def step(self, action):
         obs, r, term, trunc, info = self.env.step(action)
@@ -94,9 +103,26 @@ class RelayEnv:
                 episode_metrics=self.env.episode_metrics(),
                 behavior_descriptor=self.env.behavior_descriptor(),
             )
-            return obs, 0.0, False, True, info
+            r, trunc = 0.0, True
         if term or trunc:
-            info = dict(info, relay_pool_idx=self.active_pool_idx)
+            elapsed = info.get("turn", self.start_turn) - self.start_turn
+            won = (info.get("episode_metrics") or {}).get(
+                "captured_ai_capitals", 0
+            ) >= 1
+            end_hp = known_capital_hp(obs)
+            delta = (
+                None
+                if won or self.start_hp is None or end_hp is None
+                else self.start_hp - end_hp
+            )
+            info = dict(
+                info,
+                relay_pool_idx=self.active_pool_idx,
+                relay_elapsed_turns=elapsed,
+                burst_conquest=won and elapsed <= 3,
+                sustained_conquest=won and elapsed >= 4,
+                hp_delta=delta,
+            )
         return obs, r, term, trunc, info
 
 
