@@ -51,7 +51,8 @@ def test_hp_contact_and_sil(tmp_path, capsys):
     torch.manual_seed(42)
     agent = PPO()
     sil = SILBuffer(obs)
-    _, batch, targets, scores = agent.collect(env, obs, 48, "sparse", sil=sil)
+    # The seeded siege can still be in progress after 48 decisions on Windows.
+    _, batch, targets, scores = agent.collect(env, obs, 128, "sparse", sil=sil)
     assert 1 in scores and agent.rollout_conquests > 0 and sil.best_return == 1
     agent.update(batch, targets, epochs=1)
     assert np.isfinite(agent.imitate(sil, 0.1, 2))

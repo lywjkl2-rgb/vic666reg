@@ -77,6 +77,7 @@ def rollout_summary(rows):
     for key, count in (
         ("rollout_mean_ep_steps", "completed_episodes"),
         ("rollout_unit_phase_ratio", "rollout_transitions"),
+        ("rollout_frontline_unit_ratio", "rollout_unit_decisions"),
     ):
         if not any(key in row for row in rows):
             continue
@@ -176,7 +177,11 @@ def main(argv=None):
             report += "\n" + grid(Archive.load(args.archive))
     except (TypeError, ValueError, OSError) as exc:
         parser.error(str(exc))
-    print(report, end="")
+    try:
+        print(report, end="")
+    except UnicodeEncodeError:
+        # Windows CP949 pipes cannot represent the missing-value or minus glyph.
+        print(report.replace("—", "-").replace("−", "-"), end="")
 
 
 if __name__ == "__main__":

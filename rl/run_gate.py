@@ -157,7 +157,7 @@ def gate_f(train_size=32, val_size=16):
     return steps
 
 
-def gate_g(train_size=32, val_size=16):
+def gate_g(train_size=32, val_size=16, init_weights=None):
     return countdown_gate(
         "g20",
         "prince",
@@ -173,6 +173,7 @@ def gate_g(train_size=32, val_size=16):
         ],
         train_size,
         val_size,
+        init_weights,
     )
 
 
@@ -572,6 +573,8 @@ def execute(steps, opts, emit, stamp):
                     ("--shaping-coef", opts.shaping_coef),
                     ("--sil-max-per-seed", opts.sil_max_per_seed),
                     ("--weight-decay", opts.weight_decay),
+                    ("--lr", opts.lr),
+                    ("--lr-max", opts.lr_max),
                 ):
                     if value is not None:
                         if flag in args:
@@ -720,13 +723,19 @@ def main(argv=None):
     parser.add_argument(
         "--init-weights",
         type=Path,
-        help="Optional initial weights for Gate-H or Gate-I k1",
+        help="Optional initial weights for Gate-G, Gate-H or Gate-I k1",
     )
     parser.add_argument("--stop-on-gate-pass", action="store_true")
     parser.add_argument("--sil-balance-pools", action="store_true")
     parser.add_argument("--shaping-coef", type=float)
     parser.add_argument("--sil-max-per-seed", type=int)
     parser.add_argument("--weight-decay", type=float)
+    parser.add_argument("--lr", type=float, help="Override PPO starting learning rate")
+    parser.add_argument(
+        "--lr-max",
+        type=float,
+        help="Clamp PPO learning rate including the first update",
+    )
     parser.add_argument(
         "--post-eval",
         action="store_true",
@@ -743,8 +752,11 @@ def main(argv=None):
         not math.isfinite(opts.weight_decay) or opts.weight_decay < 0
     ):
         parser.error("--weight-decay must be finite and nonnegative")
-    if opts.init_weights and opts.preset not in ("gate_h", "gate_i"):
-        parser.error("--init-weights requires --preset gate_h or gate_i")
+    for flag, value in (("--lr", opts.lr), ("--lr-max", opts.lr_max)):
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            parser.error(f"{flag} must be finite and positive")
+    if opts.init_weights and opts.preset not in ("gate_g", "gate_h", "gate_i"):
+        parser.error("--init-weights requires --preset gate_g, gate_h or gate_i")
     if opts.preset:
         builder = {
             "gate_f": gate_f,

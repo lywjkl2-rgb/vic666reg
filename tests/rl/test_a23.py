@@ -172,7 +172,7 @@ def test_dry_run(tmp_path, monkeypatch, capsys):
             "1e-4",
         ]
     )
-    text = capsys.readouterr().out
+    text = capsys.readouterr().out.replace("\\", "/")
     assert text.count("--sil-max-per-seed 4 --weight-decay 0.0001") == 7
     assert (
         "rl.eval_compare runs/h21_contact --env sim --stage medieval --difficulty king"
