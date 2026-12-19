@@ -37,7 +37,7 @@ from sim.env import (
     Civ6EraEnv,
 )
 from sim.hexgrid import DIRS, RANGED_OFFSETS, hex_dist
-from sim.world import MK_ATTACK_CITY, MK_CAPTURE_CITY, PLAYER
+from sim.world import MK_ATTACK_CITY, MK_ATTACK_UNIT, MK_CAPTURE_CITY, PLAYER
 
 PHASE_NAMES = ("tech", "civic", "policy", "pantheon", "city", "unit", "turn")
 SCHEMA = "s25.k1_obs_audit.v1"
@@ -581,6 +581,200 @@ def format_slot_table(res: Mapping[str, Any]) -> str:
             cells = ["—" if v is None else f"{100 * v:.1f}%" for v in vals]
             lines.append(f"| {cls} | {name} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- S28: decision density / cities cut / v0.4 checklist
+FRONT_TARGET = 3  # S28 front line: active unit within 3 of the target capital ...
+FRONT_ENEMY = 2  # ... or a visible hostile unit within 2 of the active unit
+REAR_DIST = 6  # rear: target and every visible hostile unit farther than 6
+RELAY_MAX_TURNS = {"k1": 4, "assembly": 22}  # rl/run_gate.py gate_g stage limits (read only)
+
+
+def _unit_zone(w: Any, u: Mapping[str, Any], tgt: tuple[int, int]) -> tuple[str, int, int]:
+    d_t = hex_dist(u["r"] - tgt[0], u["c"] - tgt[1])
+    own = w.units_of(PLAYER)
+    d_e = 99
+    for uid in w.visible_unit_ids(w.visible_flat()):
+        if uid in own:
+            continue
+        v = w.units[uid]
+        if w.it_military[v["type"]] and w.hostile(PLAYER, v["owner"]):
+            d_e = min(d_e, hex_dist(v["r"] - u["r"], v["c"] - u["c"]))
+    if d_t <= FRONT_TARGET or d_e <= FRONT_ENEMY:
+        return "front", d_t, d_e
+    if d_t > REAR_DIST and d_e > REAR_DIST:
+        return "rear", d_t, d_e
+    return "mid", d_t, d_e
+
+
+def _action_kind(env: Civ6EraEnv, a: int) -> str:
+    if a == A_PASS:
+        return "pass"
+    if A_MOVE <= a < A_MOVE + 6:
+        u = env.world.units[env.active_unit]
+        dr, dc = DIRS[a - A_MOVE]
+        k = env.world.move_kind(u, u["r"] + dr, u["c"] + dc)
+        return "attack" if k in (MK_ATTACK_CITY, MK_CAPTURE_CITY, MK_ATTACK_UNIT) else "move"
+    if A_RANGED <= a < A_RANGED + 18:
+        return "ranged"
+    if a == 28:
+        return "fortify"
+    return "other"
+
+
+def trace_density(snap: Mapping[str, Any], tgt: tuple[int, int], *, difficulty: str, layout: str = "nearest_14_10",
+                  max_turns: int = 4, policy: str = "conquest", policy_seed: int = 0) -> dict[str, Any]:
+    """S28 (read only): play ``snap`` like a relay episode (until the episode ends, a major AI capital falls or
+    ``max_turns`` turns have started) on an env with ``obs_units_layout=layout`` and classify every decision.
+
+    Unit decisions are ``front`` (active unit within ``FRONT_TARGET`` of the target capital or a visible hostile
+    military unit within ``FRONT_ENEMY``), ``rear`` (both farther than ``REAR_DIST``) or ``mid``; civilians are
+    counted apart. Per decision it also records whether the target capital is a row of ``obs["cities"]`` and how
+    many own front-line units (within ``FRONT_TARGET`` of the target) the observed ``units`` rows hold."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.random_agent import VICRandomPolicy
+
+    pol = VICClassicConquestPolicy().select_action if policy == "conquest" else VICRandomPolicy(policy_seed).select_action
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, "obs_units_layout": layout})
+    obs, _ = env.load_snapshot(dict(snap))
+    w = env.world
+    t0 = int(w.turn)
+    before = int(w.p["captured_ai_capitals"])
+    zones: Counter[str] = Counter()
+    acts: Counter[str] = Counter()
+    tgt_in = Counter()
+    own_front = Counter()
+    n = 0
+    while not env.done and int(w.turn) < t0 + max_turns and int(w.p["captured_ai_capitals"]) == before:
+        a = int(pol(obs))
+        ph = int(env.phase)
+        cr, cc = env._center()
+        if ph == PH_UNIT and env.active_unit in w.units:
+            u = w.units[env.active_unit]
+            zone, _dt, _de = _unit_zone(w, u, tgt)
+            if not w.it_military[u["type"]]:
+                zone = "civilian"
+            key = "unit_" + zone
+            acts[f"{zone}:{_action_kind(env, a)}"] += 1
+            front = Counter((x["r"], x["c"]) for x in w.units_of(PLAYER).values()
+                            if hex_dist(x["r"] - tgt[0], x["c"] - tgt[1]) <= FRONT_TARGET)
+            rows: Counter[tuple[int, int]] = Counter()
+            for i in range(obs["units"].shape[0]):
+                if obs["units_mask"][i] and obs["units"][i, 1] > 0:
+                    rows[(cr + _q(obs["units"][i, 9]), cc + _q(obs["units"][i, 10]))] += 1
+            own_front[key + ":total"] += sum(front.values())
+            own_front[key + ":seen"] += sum(min(v, rows.get(t, 0)) for t, v in front.items())
+        else:
+            key = PHASE_NAMES[ph]
+        zones[key] += 1
+        tgt_in[key + (":in" if _city_row(obs, (cr, cc), tgt[0], tgt[1]) is not None else ":out")] += 1
+        n += 1
+        obs, *_ = env.step(a)
+    return {"steps": n, "turns_elapsed": int(w.turn) - t0, "captured": int(w.p["captured_ai_capitals"]) > before,
+            "zones": dict(zones), "actions": dict(acts), "target_in_cities": dict(tgt_in),
+            "own_front_rows": dict(own_front)}
+
+
+def cities_cut_scan(seed: int, *, difficulty: str, t_from: int = 50, t_to: int = 79) -> dict[str, Any]:
+    """S28 (read only): play ``seed`` with the conquest baseline (legacy layout; ``obs["cities"]`` does not depend
+    on it) and, on every decision of turns ``t_from..t_to``, check which *known* major-AI original capitals not held
+    by the player are a row of ``obs["cities"]`` (``MAX_CITIES = 8``)."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    pol = VICClassicConquestPolicy().select_action
+    obs, _ = env.reset(seed=seed)
+    w = env.world
+    out = Counter()
+    worst = 0
+    while not env.done and int(w.turn) <= t_to:
+        a = int(pol(obs))
+        if int(w.turn) >= t_from:
+            cr, cc = env._center()
+            caps = [(cid, kc) for cid, kc in w.known_cities.items()
+                    if kc["capital"] and cid in w.cities and w.cities[cid]["owner"] != PLAYER
+                    and 1 <= int(w.cities[cid]["owner"]) < w.n_major]
+            n_cand = len(w.owner_alive_cities(PLAYER)) + sum(
+                1 for cid in w.known_cities if cid in w.cities and w.cities[cid]["owner"] != PLAYER)
+            worst = max(worst, n_cand)
+            out["steps"] += 1
+            out["steps_over8"] += int(n_cand > 8)
+            if caps:
+                near = min(caps, key=lambda x: hex_dist(x[1]["r"] - cr, x[1]["c"] - cc))
+                out["steps_with_capital"] += 1
+                out["nearest_in"] += int(_city_row(obs, (cr, cc), near[1]["r"], near[1]["c"]) is not None)
+                for _cid, kc in caps:
+                    out["capitals"] += 1
+                    out["capitals_in"] += int(_city_row(obs, (cr, cc), kc["r"], kc["c"]) is not None)
+        obs, *_ = env.step(a)
+    return {"seed": seed, "difficulty": difficulty, "max_candidates": worst, **dict(out)}
+
+
+def stage_fingerprint(stage: str, n: int, *, obs_units_layout: str = "legacy") -> str:
+    """S28 (read only): the deity 90/90 digest of ``tests/sim/test_s16_medieval_walls_v035._stage_digest`` (random +
+    classic policies, every obs / action / info / periodic state hash) on an env with ``obs_units_layout``.
+    With ``"legacy"`` it reproduces the pinned fingerprints; other layouts give the expected v0.4 values."""
+    import hashlib
+
+    from bridge.classic_policy import VICClassicPolicy
+    from sim.random_agent import VICRandomPolicy
+
+    env = Civ6EraEnv({"stage": stage, "obs_units_layout": obs_units_layout})
+    out: dict[str, str] = {}
+    for name in ("random", "classic"):
+        for s in range(n):
+            pol: Any = VICRandomPolicy(s) if name == "random" else VICClassicPolicy()
+            obs, info = env.reset(seed=s)
+            h = hashlib.sha256()
+            done = False
+            k = 0
+            while not done:
+                for key in sorted(obs):
+                    h.update(np.ascontiguousarray(obs[key]).tobytes())
+                a = pol.select_action(obs)
+                obs, r, t, tr, info = env.step(a)
+                h.update(json.dumps([a, r, t, tr, info["turn"], info["l2_turn_summaries"]], sort_keys=True).encode())
+                k += 1
+                if k % 50 == 0:
+                    h.update(env.state_hash().encode())
+                done = t or tr
+            h.update(env.state_hash().encode())
+            h.update(json.dumps(info["episode_metrics"], sort_keys=True).encode())
+            h.update(json.dumps(info["behavior_descriptor"]).encode())
+            out[f"{name}-{s}"] = h.hexdigest()
+    return hashlib.sha256(json.dumps(sorted(out.items())).encode()).hexdigest()[:24]
+
+
+def baseline_scores(*, stage: str = "medieval", difficulty: str = "prince", seeds: Sequence[int] = range(30),
+                    obs_units_layout: str = "legacy") -> dict[str, Any]:
+    """S28 (read only): VIC-Classic / VIC-Classic-Conquest full games on ``obs_units_layout`` -> per policy the
+    win count, captured AI capitals, mean end turn and a few episode metrics."""
+    from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
+
+    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty, "obs_units_layout": obs_units_layout})
+    res: dict[str, Any] = {}
+    for name, cls in (("classic", VICClassicPolicy), ("conquest", VICClassicConquestPolicy)):
+        rows = []
+        for s in seeds:
+            pol = cls()
+            obs, info = env.reset(seed=int(s))
+            steps = 0
+            done = False
+            while not done:
+                obs, _r, t, tr, info = env.step(pol.select_action(obs))
+                steps += 1
+                done = t or tr
+            m = info["episode_metrics"]
+            rows.append({"seed": int(s), "won": bool(m["won"]), "captured": int(m["captured_ai_capitals"]),
+                         "ended_turn": int(m["ended_turn"]), "steps": steps, "cities": int(m["cities_count"]),
+                         "killed": int(m["enemies_killed"]), "lost": int(m["units_lost"])})
+        res[name] = {"n": len(rows), "won": sum(r["won"] for r in rows),
+                     "captured": sum(r["captured"] for r in rows),
+                     "ended_turn_mean": round(sum(r["ended_turn"] for r in rows) / len(rows), 2),
+                     "steps_mean": round(sum(r["steps"] for r in rows) / len(rows), 1),
+                     "killed_mean": round(sum(r["killed"] for r in rows) / len(rows), 2),
+                     "lost_mean": round(sum(r["lost"] for r in rows) / len(rows), 2), "rows": rows}
+    return res
 
 
 def main(argv: list[str] | None = None) -> int:
