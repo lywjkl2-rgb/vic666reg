@@ -19,6 +19,9 @@ from .relay import (
     TRAIN_SEED_MIN,
     env_config,
     load_pool,
+    load_pools,
+    parse_pool_weights,
+    parse_relay_pools,
     pool_digest,
 )
 from .rewards import terminal, validate_draw_penalty
@@ -577,6 +580,7 @@ def train(
     rollout_device="auto",
     relay_max_turns=None,
     eval_relay_pool=None,
+    relay_pool_weights=None,
 ):
     import torch
 
@@ -595,18 +599,24 @@ def train(
     if min(eval_jobs, eval_interval) < 1:
         raise ValueError("eval_jobs and eval_interval must be positive")
 
-    check_turn_limit(relay_pool, relay_max_turns)
-    if (relay_pool or eval_relay_pool) and factory is MockEnv:
+    pool_paths = parse_relay_pools(relay_pool)
+    check_turn_limit(pool_paths, relay_max_turns)
+    pool_weights = parse_pool_weights(relay_pool_weights, len(pool_paths))
+    if (pool_paths or eval_relay_pool) and factory is MockEnv:
         raise ValueError("Relay pools require the simulator")
-    pool_hash = pool_digest(relay_pool)
+    pool_hash = pool_digest(pool_paths)
     eval_hash = pool_digest(eval_relay_pool)
     overlap = None
     validation_factory = factory
     if eval_relay_pool:
         hold = load_pool(eval_relay_pool, stage, difficulty)
         training_seeds = (
-            {s["seed"] for s in load_pool(relay_pool, stage, difficulty)}
-            if relay_pool
+            {
+                s["seed"]
+                for pool in load_pools(pool_paths, stage, difficulty)
+                for s in pool
+            }
+            if pool_paths
             else set()
         )
         overlap = len(training_seeds & {s["seed"] for s in hold})
@@ -690,14 +700,24 @@ def train(
             and not previous["rolled_back"]
         ):
             drop_streak = previous.get("drop_streak", 0)
+        prev_weights = previous.get("relay_pool_weights")
+        weights_mismatch = bool(
+            pool_paths
+            and prev_weights is not None
+            and (
+                len(prev_weights) != len(pool_weights)
+                or not np.allclose(prev_weights, pool_weights)
+            )
+        )
         if (
             previous.get("environment") != factory.__name__
             or previous.get("stage", "ancient") != stage
             or previous.get("difficulty", "deity") != difficulty
             or previous.get("relay_sha256") != pool_hash
+            or weights_mismatch
             or previous.get("relay_max_turns") != relay_max_turns
             or previous.get("eval_relay_sha256") != eval_hash
-            or (relay_pool and previous.get("relay_ratio", 1.0) != relay_ratio)
+            or (pool_paths and previous.get("relay_ratio", 1.0) != relay_ratio)
             or (classical and previous.get("mode") != mode)
             or (
                 mode == "conquest_draw_penalty"
@@ -708,7 +728,7 @@ def train(
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
-                "Resume with matching stage, difficulty, relay ratio, relay_max_turns, eval_relay_pool, classical reward mode, draw_penalty and evaluation settings"
+                "Resume with matching stage, difficulty, relay pool/weights, relay ratio, relay_max_turns, eval_relay_pool, classical reward mode, draw_penalty and evaluation settings"
             )
         best_tie = previous.get("best_tie", 0.0)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
@@ -742,10 +762,11 @@ def train(
             factory,
             config,
             workers,
-            relay_pool=relay_pool,
+            relay_pool=pool_paths or None,
             relay_ratio=relay_ratio,
             envs_per_worker=envs_per_worker,
             relay_max_turns=relay_max_turns,
+            relay_pool_weights=pool_weights,
         ) as env,
         EvaluationPool(
             validation_factory, config, min(eval_jobs, eval_seeds, 128)
@@ -864,7 +885,7 @@ def train(
                 eval_interval=eval_interval,
                 eval_jobs=eval_jobs,
                 eval_seconds=eval_seconds,
-                relay_ratio=relay_ratio if relay_pool else 0.0,
+                relay_ratio=relay_ratio if pool_paths else 0.0,
                 best_tie=best_tie,
                 best_updated=improved,
                 completed_episodes=len(scores),
@@ -874,7 +895,13 @@ def train(
                 max_score_drop=max_score_drop,
                 amp=amp,
                 stage=stage,
-                relay_pool=str(relay_pool) if relay_pool else None,
+                relay_pool=(
+                    str(pool_paths[0])
+                    if len(pool_paths) == 1
+                    else (",".join(str(p) for p in pool_paths) if pool_paths else None)
+                ),
+                relay_pools=[str(p) for p in pool_paths] if pool_paths else None,
+                relay_pool_weights=pool_weights,
                 relay_sha256=pool_hash,
                 relay_max_turns=relay_max_turns,
                 eval_relay_pool=str(eval_relay_pool) if eval_relay_pool else None,
@@ -977,7 +1004,16 @@ if __name__ == "__main__":
         default=1,
         help="Validate every N updates and on the last update",
     )
-    parser.add_argument("--relay-pool", type=Path)
+    parser.add_argument(
+        "--relay-pool",
+        type=str,
+        help="Single JSONL snapshot pool path or comma-separated paths for multi-pool mixture",
+    )
+    parser.add_argument(
+        "--relay-pool-weights",
+        type=str,
+        help="Comma-separated nonnegative weights matching --relay-pool (default uniform)",
+    )
     parser.add_argument(
         "--relay-max-turns",
         type=int,

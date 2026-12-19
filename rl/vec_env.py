@@ -7,7 +7,13 @@ from itertools import batched
 
 import numpy as np
 
-from .relay import SnapshotPool, load_pool, validate
+from .relay import (
+    SnapshotPool,
+    load_pools,
+    parse_pool_weights,
+    parse_relay_pools,
+    validate,
+)
 
 VALIDATION_START = 100_000
 
@@ -20,18 +26,33 @@ def check_turn_limit(pool, limit):
 class RelayEnv:
     """Restore training or selection snapshots, never official evaluation games."""
 
-    def __init__(self, env, pool, ratio=1.0, relay_max_turns=None, *, validation=False):
+    def __init__(
+        self,
+        env,
+        pool,
+        ratio=1.0,
+        relay_max_turns=None,
+        *,
+        validation=False,
+        weights=None,
+    ):
         check_turn_limit(pool, relay_max_turns)
         self.limit = relay_max_turns
         self.validation = validation
         if not 0 <= ratio <= 1:
             raise ValueError("relay_ratio must be in [0,1]")
-        if isinstance(pool, SnapshotPool):
-            pool.check_env(env)
-            validate(pool, env.config["stage"])
+        pools = list(pool) if isinstance(pool, (list, tuple)) else [pool]
+        if not pools:
+            raise ValueError("Expected at least one relay pool")
+        for p in pools:
+            if isinstance(p, SnapshotPool):
+                p.check_env(env)
+                validate(p, env.config["stage"])
+        self.pools = pools
+        self.pool = pools[0]
+        self.weights = parse_pool_weights(weights, len(pools))
         self.ratio = ratio
         self.env = env
-        self.pool = pool
         self.rng = np.random.default_rng()
 
     def reset(self, *, seed=None):
@@ -43,8 +64,11 @@ class RelayEnv:
         if self.validation:
             # PPO validation starts at seed 100000. Visit each snapshot before repeating.
             snap = self.pool.snaps[(seed - VALIDATION_START) % len(self.pool)]
+        elif len(self.pools) == 1:
+            snap = self.pools[0].sample(self.rng)
         else:
-            snap = self.pool.sample(self.rng)
+            idx = int(self.rng.choice(len(self.pools), p=self.weights))
+            snap = self.pools[idx].sample(self.rng)
         if self.limit is not None:
             self.deadline = snap["turn"] + self.limit
         return self.env.load_snapshot(snap)
@@ -78,10 +102,12 @@ def advance(env, action, next_seed=None):
     return obs, r, term, trunc, info
 
 
-def worker(pipe, factory, config, relay_pool, relay_ratio, count, limit):
+def worker(
+    pipe, factory, config, relay_pool, relay_ratio, count, limit, relay_pool_weights
+):
     with pipe:
         try:
-            # One pool per process, independent envs and reset streams per lane.
+            # One pool set per process, independent envs and reset streams per lane.
             local = SyncVecEnv(
                 factory,
                 config,
@@ -89,6 +115,7 @@ def worker(pipe, factory, config, relay_pool, relay_ratio, count, limit):
                 relay_pool=relay_pool,
                 relay_ratio=relay_ratio,
                 relay_max_turns=limit,
+                relay_pool_weights=relay_pool_weights,
             )
             pipe.send("torch" in sys.modules)
             while True:
@@ -117,18 +144,22 @@ class SyncVecEnv:
         relay_ratio=1.0,
         envs_per_worker=1,
         relay_max_turns=None,
+        relay_pool_weights=None,
     ):
-        check_turn_limit(relay_pool, relay_max_turns)
+        paths = parse_relay_pools(relay_pool)
+        check_turn_limit(paths, relay_max_turns)
+        weights = parse_pool_weights(relay_pool_weights, len(paths))
         if envs_per_worker < 1:
             raise ValueError("envs_per_worker must be positive")
         self.envs_per_worker = envs_per_worker
         self.envs = [factory(config) for _ in range(n * envs_per_worker)]
-        if relay_pool:
-            pool = load_pool(
-                relay_pool, config["stage"], config.get("difficulty", "deity")
+        if paths:
+            pools = load_pools(
+                paths, config["stage"], config.get("difficulty", "deity")
             )
             self.envs = [
-                RelayEnv(env, pool, relay_ratio, relay_max_turns) for env in self.envs
+                RelayEnv(env, pools, relay_ratio, relay_max_turns, weights=weights)
+                for env in self.envs
             ]
         self.n = n * envs_per_worker
         self.stage = (config or {}).get("stage", "ancient")
@@ -167,8 +198,11 @@ class SubprocVecEnv(SyncVecEnv):
         relay_ratio=1.0,
         envs_per_worker=1,
         relay_max_turns=None,
+        relay_pool_weights=None,
     ):
-        check_turn_limit(relay_pool, relay_max_turns)
+        paths = parse_relay_pools(relay_pool)
+        check_turn_limit(paths, relay_max_turns)
+        weights = parse_pool_weights(relay_pool_weights, len(paths))
         if envs_per_worker < 1:
             raise ValueError("envs_per_worker must be positive")
         self.envs_per_worker = envs_per_worker
@@ -186,10 +220,11 @@ class SubprocVecEnv(SyncVecEnv):
                         child,
                         factory,
                         config,
-                        relay_pool,
+                        paths or None,
                         relay_ratio,
                         envs_per_worker,
                         relay_max_turns,
+                        weights,
                     ),
                     daemon=True,
                 )
