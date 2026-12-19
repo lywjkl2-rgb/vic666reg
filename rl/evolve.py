@@ -50,7 +50,11 @@ def perturb(model, std, layers="bias"):
                 for param in module.parameters(recurse=False):
                     if param is model.actor.bias:
                         continue
-                    weight = module.weight
+                    weight = (
+                        module.in_proj_weight
+                        if isinstance(module, torch.nn.MultiheadAttention)
+                        else module.weight
+                    )
                     fan_in = weight[0].numel() if weight.ndim > 1 else weight.numel()
                     param.add_(torch.randn_like(param), alpha=std / math.sqrt(fan_in))
 
@@ -82,7 +86,11 @@ def evolve(
         raise ValueError("Expected a simulator run")
     if pool_digest(settings.get("relay_pool")) != settings.get("relay_sha256"):
         raise ValueError("Relay pool has changed since training")
-    agent = PPO("cuda" if torch.cuda.is_available() else "cpu")
+    agent = PPO(
+        "cuda" if torch.cuda.is_available() else "cpu",
+        arch=settings.get("arch", "v1"),
+        weight_decay=settings.get("weight_decay", 0.0),
+    )
     stage = settings.get("stage", "ancient")
     trained_difficulty = settings.get("difficulty", "deity")
     if difficulty is not None and difficulty != trained_difficulty:

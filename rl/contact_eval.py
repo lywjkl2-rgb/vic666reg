@@ -39,7 +39,14 @@ def diagnose(
     config = env_config(Civ6EraEnv, stage, difficulty)
     torch.set_num_threads(1)
     torch.manual_seed(seed)
-    agent = PPO()
+    # Compare the first checkpoint with an untrained network of the same type.
+    checkpoints = list(checkpoints)
+    arch = "v1"
+    if checkpoints:
+        arch = torch.load(checkpoints[0], map_location="meta", weights_only=True).get(
+            "arch", "v1"
+        )
+    agent = PPO(arch=arch)
     count = len(pool) * repeats
     results = []
     for path in [None, *checkpoints]:
@@ -60,6 +67,7 @@ def diagnose(
         results.append(
             {
                 "checkpoint": str(path) if path else None,
+                "arch": agent.arch,
                 "conquests": sum(wins),
                 "episodes": count,
                 "conquest_rate": sum(wins) / count,

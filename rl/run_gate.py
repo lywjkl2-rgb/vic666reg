@@ -513,6 +513,17 @@ def execute(steps, opts, emit, stamp):
                     )
                 rows = list(read_log(log)) if log.is_file() and not opts.force else []
                 completed = rows[-1]["iteration"] if rows else 0
+                expected_arch = opts.arch or (
+                    option(args, "--arch") if "--arch" in args else None
+                )
+                if (
+                    rows
+                    and expected_arch
+                    and rows[-1].get("arch", "v1") != expected_arch
+                ):
+                    raise ValueError(
+                        f"{targets[0]} contains another architecture. Use a new --run-tag"
+                    )
                 skip = finished(rows, total)
                 if completed and not skip:
                     args[args.index("--updates") + 1] = str(total - completed)
@@ -523,6 +534,7 @@ def execute(steps, opts, emit, stamp):
                 if opts.sil_balance_pools and "--sil-balance-pools" not in args:
                     args.append("--sil-balance-pools")
                 for flag, value in (
+                    ("--arch", opts.arch),
                     ("--shaping-coef", opts.shaping_coef),
                     ("--sil-max-per-seed", opts.sil_max_per_seed),
                     ("--weight-decay", opts.weight_decay),
@@ -585,6 +597,26 @@ def execute(steps, opts, emit, stamp):
         post_eval(last_passed, opts, emit)
 
 
+def tag_outputs(steps, tag):
+    """Keep the pool paths and external inputs, redirect only PPO outputs and their consumers."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", tag):
+        raise ValueError("--run-tag must use letters, digits, _ or -")
+    redirects = {}
+    for step in steps:
+        if step["module"] != "ppo":
+            continue
+        args = step["args"]
+        original = Path(option(args, "--out"))
+        tagged = original.with_name(f"{original.name}_{tag}")
+        args[args.index("--out") + 1] = tagged.as_posix()
+        if "--init-weights" in args:
+            idx = args.index("--init-weights") + 1
+            source = Path(args[idx])
+            if source.parent in redirects:
+                args[idx] = (redirects[source.parent] / source.name).as_posix()
+        redirects[original] = tagged
+
+
 def start_at(steps, name):
     matches = [
         i
@@ -628,6 +660,10 @@ def main(argv=None):
     parser.add_argument(
         "--start-from-step",
         help="Skip all earlier steps and require the preceding PPO checkpoint",
+    )
+    parser.add_argument("--arch", choices=("v1", "v2"))
+    parser.add_argument(
+        "--run-tag", help="Suffix for training directories only, keeping shared pools"
     )
     parser.add_argument("--log-dir", type=Path, default=Path("runs/gate_logs"))
     parser.add_argument(
@@ -676,6 +712,8 @@ def main(argv=None):
         for s in steps
     ):
         parser.error("Expected steps with module relay or ppo and an args list")
+    if opts.run_tag is not None:
+        tag_outputs(steps, opts.run_tag)
     if opts.start_from_step is not None:
         steps = start_at(steps, opts.start_from_step)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
