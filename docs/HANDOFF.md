@@ -15,7 +15,8 @@
 | **27단계-마감** | `H28` | **Gemini** | **`A26+S27+GPU-16` 통합 감사, `CONTRACT v0.3.5` 옵트인 `obs_units_layout` 부록 반영, 18차 `val_k1` 62.5% 적 절단 실증, 28단계(`GPU-17 nearest_14_10 70회 A/B` ∥ `S28` ∥ `A27`) 편성** | PR 검토 대기 | ✅ 통과 |
 | **실기 GPU** | `GPU-17` | **사용자 (RTX 3050)** | **19차 실측: 동일 64/32 풀에서 `--run-tag v2_s64_n14 --updates 70 --obs-units-layout nearest_14_10` 공정 A/B → `0.50` 돌파 시 `Gate-G` 완주 + `nearest` vs `legacy` 동일 시드 A/B 비교!** | **PR #81+#82+H28 병합 직후 (병렬)** | ⬜ 미관측 |
 | **28단계** | `S28` | **Claude** | **`nearest_14_10` 실전 풀(`Gate-G`/`Gate-H`/`emperor`/`deity`) 후방 vs 전선 결정 밀도 감사 + 후반 `obs["cities"]` 적 수도 포함률 점검 + `v0.4` 기본값 승격 사전 체크리스트** (`legacy` 기본값·`deity 90/90` 불변) | **PR #81+#82+H28 병합 직후 (병렬)** | ⬜ 미관측 |
-| **28단계** | `A27` | **6.3 아스트라** | **`S27+A26` 실제 `Civ6EraEnv` E2E 통합 테스트 (`SubprocVecEnv`·`eval_compare`·`export_summary`·`contact_eval`) + `run_gate.py --eval-policy` / `contact_eval.py --greedy` 격차 진단 도구 정비** | **PR #81+#82+H28 병합 직후 (병렬)** | ⬜ 미관측 |
+| **28단계** | `A27` | **6.3 아스트라** | **`S27+A26` 실제 `Civ6EraEnv` E2E 통합 테스트 (`SubprocVecEnv`·`eval_compare`·`export_summary`·`contact_eval`) + `run_gate.py --eval-policy` / `contact_eval.py --greedy` 격차 진단 도구 정비** | **PR #81+#82+H28 병합 직후 (병렬 · 새 Codex 채팅)** | ⬜ 미관측 |
+| **운영 규칙** | `H29` | **Gemini** | **`AGENTS.md` §4.5 신설: 1과제 = 1새 채팅 원칙(Codex 토큰 절감) 및 프롬프트 생성 시 인수인계 프롬프트 블록 동봉 의무화 + `PROMPTS_PHASE28.md` `A27` 즉시 반영** | PR 검토 대기 | ✅ 통과 |
 
 ---
 
