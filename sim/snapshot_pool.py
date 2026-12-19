@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Optional
+from typing import Any
 
 import numpy as np
 
@@ -187,7 +188,75 @@ def play_to_siege_ladder(env: Any, policy: Policy, seed: int, *,
     return out
 
 
-def play_to_era_relay(env: Any, policy: Policy, seed: int, target_era: int = 1) -> Optional[dict[str, Any]]:
+CAPTURE_COUNTDOWN_KS: tuple[int, ...] = (1, 2, 4, 8)  # S20 (S19 §6.1 #3): reverse time ladder
+
+
+def _player_ai_capitals(w: Any) -> set[int]:
+    from sim.world import PLAYER
+
+    return {int(cid) for cid, ct in w.cities.items()
+            if int(ct["owner"]) == PLAYER and ct.get("orig_capital") and 1 <= int(ct["orig_owner"]) < w.n_major}
+
+
+def play_to_capture_countdown(env: Any, policy: Policy, seed: int, *,
+                              turns_before_capture: Iterable[int] = CAPTURE_COUNTDOWN_KS,
+                              max_turn: int | None = None,
+                              info: dict[str, Any] | None = None) -> dict[int, dict[str, Any] | None]:
+    """S20 reverse *time* ladder (S19 §6.1 #3): play ``seed`` with ``policy`` and, if the player captures a major
+    AI's original capital on turn ``T_cap``, return for every ``k`` the snapshot taken at the start (first
+    decision point) of turn ``T_cap - k``.
+
+    Only the last ``max(k) + 1`` turn-start snapshots are kept (ring buffer). The result always has one entry per
+    ``k``: ``None`` when no capital falls (by the end of the episode, or by ``max_turn``) or when ``T_cap - k < 1``.
+    Each snapshot is the ``env.export_snapshot()`` of that moment (so it carries ``contract_version``) plus the
+    top-level keys ``"relay_mode": "siege_contact"`` (loads through ``rl.relay`` validation like the contact
+    pools) and ``"turns_before_capture": k``; ``env.load_snapshot`` ignores both and ``state_hash`` is unchanged.
+
+    Replaying the *same actions* from snapshot ``k`` re-creates the capture exactly ``k`` turns later (the
+    simulator is deterministic). A stateful policy started fresh from it may play differently (the classic
+    policies count their production picks). ``info``, if given, receives ``capture_turn`` and ``city_id``
+    (developer metadata, never stored in a snapshot). The episode stops at the capture (a conquest win ends
+    classical / medieval games), so this costs one ordinary playthrough.
+    """
+    from collections import deque
+
+    ks = sorted({int(k) for k in turns_before_capture})
+    if not ks or ks[0] < 1:
+        raise ValueError(f"turns_before_capture must be positive integers, got {list(turns_before_capture)!r}")
+    out: dict[int, dict[str, Any] | None] = {k: None for k in ks}
+    ring: deque[tuple[int, dict[str, Any]]] = deque(maxlen=ks[-1] + 1)
+    obs, _ = env.reset(seed=seed)
+    w = env.world
+    last_turn: int | None = None
+    while not env.done:
+        if max_turn is not None and w.turn > max_turn:
+            return out
+        if w.turn != last_turn:
+            last_turn = int(w.turn)
+            ring.append((last_turn, env.export_snapshot()))
+        t_step = int(w.turn)
+        before = int(w.p["captured_ai_capitals"])
+        held = _player_ai_capitals(w)
+        obs, *_ = env.step(int(policy(obs)))
+        if int(w.p["captured_ai_capitals"]) > before:
+            if max_turn is not None and t_step > max_turn:
+                return out
+            by_turn = dict(ring)
+            for k in ks:
+                snap = by_turn.get(t_step - k)
+                if snap is not None:
+                    snap = copy.deepcopy(snap)
+                    snap["relay_mode"] = RELAY_MODE_SIEGE_CONTACT
+                    snap["turns_before_capture"] = int(k)
+                    out[k] = snap
+            if info is not None:
+                new = sorted(_player_ai_capitals(w) - held)
+                info.update(capture_turn=t_step, city_id=new[0] if new else None)
+            return out
+    return out
+
+
+def play_to_era_relay(env: Any, policy: Policy, seed: int, target_era: int = 1) -> dict[str, Any] | None:
     """Play ``env`` from ``seed`` until era ``target_era`` starts and return the snapshot there.
 
     ``target_era=1``: first decision of T31 (Classical, after the T30 judgement; stage 'classical' or 'medieval').
@@ -274,7 +343,7 @@ class SnapshotPool:
         return self.snaps[int(rng.integers(len(self.snaps)))]
 
     @classmethod
-    def collect(cls, env: Any, policy: Policy, seeds: Iterable[int], target_era: int = 1) -> "SnapshotPool":
+    def collect(cls, env: Any, policy: Policy, seeds: Iterable[int], target_era: int = 1) -> SnapshotPool:
         pool = cls()
         for s in seeds:
             snap = play_to_era_relay(env, policy, int(s), target_era)
@@ -284,12 +353,11 @@ class SnapshotPool:
 
     def save(self, path: str | Path) -> None:
         with Path(path).open("w", encoding="ascii") as fh:
-            for snap in self.snaps:
-                fh.write(dumps(snap) + "\n")
+            fh.writelines(dumps(snap) + "\n" for snap in self.snaps)
 
     @classmethod
     def load(cls, path: str | Path, difficulty: str | None = None,
-             relay_mode: str | None = None, contract_version: str | None = None) -> "SnapshotPool":
+             relay_mode: str | None = None, contract_version: str | None = None) -> SnapshotPool:
         """Read a JSONL pool; with ``difficulty`` / ``relay_mode`` given, refuse (``ValueError``) a pool of
         another difficulty / relay mode (S13); with ``contract_version`` given, refuse a pool in which any
         snapshot carries another tag or none (S17)."""

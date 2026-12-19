@@ -720,6 +720,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cliff-max-seeds", type=int, default=800)
     ap.add_argument("--cliff-horizon", type=int, default=30)
     ap.add_argument("--random-repeats", type=int, default=10)
+    ap.add_argument("--cliff-set", default="hp", choices=("hp", "countdown", "assembly"),
+                    help="S20: hp = S19 hp75..contact ladder; countdown = k=1,2,4,8 turns before the conquest "
+                         "line's capture; assembly = contact vs the public assembled start vs hp150")
+    ap.add_argument("--assembly-min-units", type=int, default=4)
+    ap.add_argument("--assembly-max-dist", type=int, default=2)
     args = ap.parse_args(argv)
     if args.cliff:
         return _cliff_main(args)
@@ -793,7 +798,8 @@ def cliff_label(point: int | None) -> str:
 
 def collect_cliff_snapshots(*, difficulty: str = "prince", n: int = 25, seed_start: int = 1_400_000,
                             max_seeds: int = 800, points: Sequence[int | None] = CLIFF_POINTS,
-                            max_turn: int = 79) -> dict[str, list[dict[str, Any]]]:
+                            max_turn: int = 79, min_units: int = 2,
+                            max_dist: int = 3) -> dict[str, list[dict[str, Any]]]:
     """Reverse-curriculum starts exactly as ``python -m rl.relay --target siege_contact --policies conquest
     --max-known-hp <t>`` builds them (medieval, ``max_turn=79``, live and in-horizon only), one ladder pass per
     seed (``play_to_siege_ladder`` is byte-identical to per-threshold ``play_to_siege_contact``).
@@ -809,7 +815,7 @@ def collect_cliff_snapshots(*, difficulty: str = "prince", n: int = 25, seed_sta
         if not pending:
             break
         hits = play_to_siege_ladder(env, VICClassicConquestPolicy().select_action, seed, thresholds=pending,
-                                    max_turn=max_turn)
+                                    max_turn=max_turn, min_units=min_units, max_dist=max_dist)
         for t, snap in hits.items():
             if snap["decision"]["done"] or snap["turn"] >= int(env.max_turns):
                 continue
@@ -817,23 +823,57 @@ def collect_cliff_snapshots(*, difficulty: str = "prince", n: int = 25, seed_sta
     return {cliff_label(t): v for t, v in out.items()}
 
 
+def collect_countdown_snapshots(*, difficulty: str = "prince", n: int = 25, seed_start: int = 1_400_000,
+                                max_seeds: int = 800, ks: Sequence[int] = (1, 2, 4, 8),
+                                max_turn: int = 79) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[int]]]:
+    """S20: ``play_to_capture_countdown`` starts of the conquest line (medieval) -> ``({"k1": [...], ...},
+    {"k1": [captured city id, ...], ...})``, up to ``n`` per ``k`` (seeds ascending, ``max_turn=79``)."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.snapshot_pool import play_to_capture_countdown
+
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    snaps: dict[int, list[dict[str, Any]]] = {int(k): [] for k in ks}
+    cids: dict[int, list[int]] = {int(k): [] for k in ks}
+    for seed in range(seed_start, seed_start + max_seeds):
+        if all(len(v) >= n for v in snaps.values()):
+            break
+        info: dict[str, Any] = {}
+        out = play_to_capture_countdown(env, VICClassicConquestPolicy().select_action, seed,
+                                        turns_before_capture=ks, max_turn=max_turn, info=info)
+        for k, snap in out.items():
+            if snap is None or len(snaps[k]) >= n:
+                continue
+            snaps[k].append(snap)
+            cids[k].append(int(info["city_id"]))
+    return {f"k{k}": v for k, v in snaps.items()}, {f"k{k}": v for k, v in cids.items()}
+
+
 def _unit_key(w: World, u: Mapping[str, Any]) -> str:
     return str(w.r.items[u["type"]]["key"])
 
 
-def cliff_state(w: World, point: int | None) -> dict[str, Any] | None:
+def cliff_state(w: World, point: int | None, *, min_units: int = 2, max_dist: int = 3,
+                city_id: int | None = None) -> dict[str, Any] | None:
     """Physics of a cliff start (DIAGNOSTIC ONLY: reads the target capital's true HP and the AI's units).
 
     The target is the capital that made the start a ``siege_contact`` start (public ``known_cities`` memory,
-    same bound); everything else is hidden state for the developer report."""
+    same bound); everything else is hidden state for the developer report. S20: ``min_units`` / ``max_dist``
+    select the contact condition (assembly starts), and ``city_id`` names the target directly (capture-countdown
+    starts, where the player may not have reached contact yet; ``known_hp`` is then ``None`` if unseen)."""
     from sim.snapshot_pool import siege_contact
     from sim.world import UNIT_CLASS_CAVALRY, UNIT_CLASS_MELEE
 
-    hit = siege_contact(w, 2, 3, point)
-    if hit is None:
-        return None
-    cid = int(hit["city_id"])
+    if city_id is None:
+        hit = siege_contact(w, min_units, max_dist, point)
+        if hit is None:
+            return None
+        cid = int(hit["city_id"])
+    else:
+        cid = int(city_id)
+        if cid not in w.cities:
+            return None
     city = w.cities[cid]
+    kc = w.known_cities.get(cid)
     r0, c0 = city["r"], city["c"]
     own = [u for u in w.units_of(PLAYER).values() if w.is_combat(u["type"])]
     near = [u for u in own if dist(u["r"], u["c"], r0, c0) <= 3]
@@ -846,7 +886,7 @@ def cliff_state(w: World, point: int | None) -> dict[str, Any] | None:
         "city_id": cid,
         "target": owner,
         "turn": int(w.turn),
-        "known_hp": float(w.known_cities[cid]["hp"]),
+        "known_hp": None if kc is None else float(kc["hp"]),
         "city_hp": int(city["hp"]),
         "wall_hp": int(city.get("wall_hp", 0)),
         "total_hp": int(w.city_total_hp(city)),
@@ -866,7 +906,8 @@ def cliff_state(w: World, point: int | None) -> dict[str, Any] | None:
 
 
 def cliff_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
-                  point: int | None, *, horizon: int = 30) -> dict[str, Any] | None:
+                  point: int | None, *, horizon: int = 30, min_units: int = 2, max_dist: int = 3,
+                  city_id: int | None = None) -> dict[str, Any] | None:
     """Load ``snap`` and play ``policy_fn`` for at most ``horizon`` turns (or to the episode end).
 
     Records the target capital's fall (owner -> player, or razed) and its HP budget: damage the player dealt
@@ -875,7 +916,7 @@ def cliff_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[
     trajectory is identical with or without them."""
     obs, _ = env.load_snapshot(dict(snap))
     w = env.world
-    st = cliff_state(w, point)
+    st = cliff_state(w, point, min_units=min_units, max_dist=max_dist, city_id=city_id)
     if st is None:
         return None
     cid, t0 = st["city_id"], int(w.turn)
@@ -961,14 +1002,16 @@ def summarize_cliff(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequ
         "n": len(starts),
         "turn_mean": _mean([s["turn"] for s in starts]),
         "remaining_turns_mean": _mean([80 - s["turn"] + 1 for s in starts]),
-        "known_hp_mean": _mean([s["known_hp"] for s in starts]),
+        "known_hp_mean": _mean([s["known_hp"] for s in starts if s["known_hp"] is not None]),
+        "known_rate": frac([s["known_hp"] is not None for s in starts]),
         "total_hp_mean": _mean([s["total_hp"] for s in starts]),
         "total_hp_median": _median([s["total_hp"] for s in starts]),
         "city_hp_mean": _mean([s["city_hp"] for s in starts]),
         "wall_hp_mean": _mean([s["wall_hp"] for s in starts]),
         "walls_standing_rate": frac([s["wall_hp"] > 0 for s in starts]),
         "medieval_walls_rate": frac([s["wall_level"] >= 2 for s in starts]),
-        "known_vs_true_gap_mean": _mean([s["total_hp"] - s["known_hp"] for s in starts]),
+        "known_vs_true_gap_mean": _mean([s["total_hp"] - s["known_hp"] for s in starts
+                                         if s["known_hp"] is not None]),
         "own_combat_r3_mean": _mean([s["own_combat_r3"] for s in starts]),
         "own_melee_adjacent_mean": _mean([s["own_melee_adjacent"] for s in starts]),
         "under_siege_rate": frac([s["under_siege"] for s in starts]),
@@ -1009,29 +1052,38 @@ def summarize_cliff(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequ
 
 
 def run_cliff(snaps: Mapping[str, Sequence[Mapping[str, Any]]], *, difficulty: str = "prince",
-              random_repeats: int = 10, horizon: int = 30) -> dict[str, Any]:
+              random_repeats: int = 10, horizon: int = 30,
+              specs: Mapping[str, Mapping[str, Any]] | None = None,
+              targets: Mapping[str, Sequence[int | None]] | None = None) -> dict[str, Any]:
     """``collect_cliff_snapshots`` output -> ``{label: summarize_cliff(...)}`` with VIC-Random (``random_repeats``
-    seeds per start) and VIC-Classic conquest (one deterministic run per start)."""
+    seeds per start) and VIC-Classic conquest (one deterministic run per start).
+
+    S20: ``specs[label]`` may give ``point`` / ``min_units`` / ``max_dist`` for labels that are not ``hpN`` /
+    ``contact`` (e.g. an assembly pool), and ``targets[label]`` the target city id per snapshot (capture
+    countdown)."""
     from bridge.classic_policy import VICClassicConquestPolicy
     from sim.random_agent import VICRandomPolicy
 
     env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
     out: dict[str, Any] = {}
     for label, pool in snaps.items():
-        point = None if label == "contact" else int(label[2:])
+        spec = dict((specs or {}).get(label) or {})
+        point = spec.pop("point") if "point" in spec else (int(label[2:]) if label.startswith("hp") else None)
+        kw = {"min_units": int(spec.get("min_units", 2)), "max_dist": int(spec.get("max_dist", 3))}
+        tgt = list((targets or {}).get(label) or [None] * len(pool))
         starts: list[dict[str, Any]] = []
         runs: dict[str, list[dict[str, Any] | None]] = {"conquest": [], "random": []}
-        for snap in pool:
+        for snap, cid in zip(pool, tgt):
             env.load_snapshot(dict(snap))
-            st = cliff_state(env.world, point)
+            st = cliff_state(env.world, point, city_id=cid, **kw)
             if st is None:
                 continue
             starts.append(st)
             runs["conquest"].append(cliff_rollout(env, snap, VICClassicConquestPolicy().select_action, point,
-                                                  horizon=horizon))
+                                                  horizon=horizon, city_id=cid, **kw))
             for k in range(random_repeats):
                 runs["random"].append(cliff_rollout(env, snap, VICRandomPolicy(k).select_action, point,
-                                                    horizon=horizon))
+                                                    horizon=horizon, city_id=cid, **kw))
         out[label] = summarize_cliff(starts, runs)
     return out
 
@@ -1047,7 +1099,8 @@ def format_cliff_tables(res: Mapping[str, Mapping[str, Any]]) -> str:
 
     rows = [
         ("스냅샷 수", "n", False), ("시작 턴 평균", "turn_mean", False), ("남은 턴 평균", "remaining_turns_mean", False),
-        ("공개 기억 HP 평균", "known_hp_mean", False), ("실제 총 HP 평균", "total_hp_mean", False),
+        ("공개 기억 HP 평균", "known_hp_mean", False), ("대상 수도 기억 비율", "known_rate", True),
+        ("실제 총 HP 평균", "total_hp_mean", False),
         ("실제 총 HP 중앙값", "total_hp_median", False), ("도시 HP 평균", "city_hp_mean", False),
         ("성벽 HP 평균", "wall_hp_mean", False), ("성벽 잔존 비율", "walls_standing_rate", True),
         ("실제 − 기억 HP 평균", "known_vs_true_gap_mean", False),
@@ -1079,11 +1132,35 @@ def format_cliff_tables(res: Mapping[str, Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def collect_assembly_snapshots(*, difficulty: str = "prince", n: int = 25, seed_start: int = 1_400_000,
+                               max_seeds: int = 800, min_units: int = 4,
+                               max_dist: int = 3) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict]]:
+    """S20 (S19 §6.1 #4): ``contact`` (2 units within 3), ``hp150`` and the public "assembled" start
+    ``assembly`` (``min_units`` units within ``max_dist``, no HP bound) side by side -> ``(snaps, specs)``."""
+    base = collect_cliff_snapshots(difficulty=difficulty, n=n, seed_start=seed_start, max_seeds=max_seeds,
+                                   points=(150, None))
+    asm = collect_cliff_snapshots(difficulty=difficulty, n=n, seed_start=seed_start, max_seeds=max_seeds,
+                                  points=(None,), min_units=min_units, max_dist=max_dist)["contact"]
+    snaps = {"contact": base["contact"], "assembly": asm, "hp150": base["hp150"]}
+    specs = {"assembly": {"point": None, "min_units": min_units, "max_dist": max_dist}}
+    return snaps, specs
+
+
 def _cliff_main(args: argparse.Namespace) -> int:
-    snaps = collect_cliff_snapshots(difficulty=args.difficulty or "prince", n=args.cliff_n,
-                                    seed_start=args.cliff_seed_start, max_seeds=args.cliff_max_seeds)
-    res = run_cliff(snaps, difficulty=args.difficulty or "prince", random_repeats=args.random_repeats,
-                    horizon=args.cliff_horizon)
+    diff = args.difficulty or "prince"
+    common = {"difficulty": diff, "n": args.cliff_n, "seed_start": args.cliff_seed_start,
+              "max_seeds": args.cliff_max_seeds}
+    specs: dict[str, Any] | None = None
+    targets: dict[str, list[int]] | None = None
+    if args.cliff_set == "countdown":
+        snaps, targets = collect_countdown_snapshots(**common)
+    elif args.cliff_set == "assembly":
+        snaps, specs = collect_assembly_snapshots(**common, min_units=args.assembly_min_units,
+                                                  max_dist=args.assembly_max_dist)
+    else:
+        snaps = collect_cliff_snapshots(**common)
+    res = run_cliff(snaps, difficulty=diff, random_repeats=args.random_repeats, horizon=args.cliff_horizon,
+                    specs=specs, targets=targets)
     sys.stdout.write(format_cliff_tables(res) + "\n")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
