@@ -263,6 +263,7 @@ class PPO:
         rows = []
         scores = []
         finished = []
+        completed_steps = 0
         pool_episodes = {}
         pool_conquests = {}
         burst, sustained, deltas = {}, {}, {}
@@ -317,6 +318,7 @@ class PPO:
                     continue
                 metrics = i["episode_metrics"]
                 finished.append(metrics)
+                completed_steps += i["episode_steps"]
                 if "relay_pool_idx" in i:
                     key = (
                         "fresh"
@@ -352,6 +354,9 @@ class PPO:
                     final_v,
                 )
             )
+        self.rollout_mean_ep_steps = (
+            completed_steps / len(finished) if finished else None
+        )
         self.rollout_conquests = sum(
             m.get("captured_ai_capitals", 0) >= 1 for m in finished
         )
@@ -1061,6 +1066,9 @@ def train(
                 best_tie=best_tie,
                 best_updated=improved,
                 completed_episodes=len(scores),
+                rollout_mean_ep_steps=agent.rollout_mean_ep_steps,
+                # Pre-action global[11:17] is the public phase one-hot (unit = 5).
+                rollout_unit_phase_ratio=batch["global"][:, 16].mean().item(),
                 rollout_conquests=agent.rollout_conquests,
                 rollout_pool_episodes=agent.rollout_pool_episodes,
                 rollout_pool_burst_conquests=agent.rollout_pool_burst_conquests,

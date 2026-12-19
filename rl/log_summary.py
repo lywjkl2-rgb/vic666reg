@@ -71,12 +71,36 @@ def siege_table(rows):
     return "\n".join(lines) + "\n"
 
 
+def rollout_summary(rows):
+    """Weight by completed games or decisions, including non-evaluation updates."""
+    lines = []
+    for key, count in (
+        ("rollout_mean_ep_steps", "completed_episodes"),
+        ("rollout_unit_phase_ratio", "rollout_transitions"),
+    ):
+        if not any(key in row for row in rows):
+            continue
+        samples = [
+            (row[key], row.get(count, 1)) for row in rows if row.get(key) is not None
+        ]
+        total = sum(n for _, n in samples)
+        mean = sum(value * n for value, n in samples) / total if total else None
+        lines.append(
+            f"| {key} (최종 / 누적 평균) | {number(rows[-1].get(key))} / {number(mean)} |"
+        )
+    return lines
+
+
 def summarize(rows):
     rows = list(rows)
     siege = siege_table(rows)
     evaluated = [row for row in rows if row.get("evaluated", True)]
+    density = rollout_summary(rows)
     if not evaluated:
-        return "평가 완료 행이 없습니다.\n" + siege
+        table = (
+            "\n".join(["| 지표 | 값 |", "|---|---:|", *density, ""]) if density else ""
+        )
+        return "평가 완료 행이 없습니다.\n" + table + siege
 
     def values(key):
         return [r[key] for r in evaluated if r.get(key) is not None]
@@ -91,6 +115,7 @@ def summarize(rows):
         f"| 최고 fitness (회차) | {number(best.get('fitness'))} ({best.get('iteration', '—')}) |",
         f"| 최종 fitness (회차) | {number(last.get('fitness'))} ({last.get('iteration', '—')}) |",
     ]
+    lines.extend(density)
     total = pool_totals(rows, "episodes").get("0", 0)
     best_fitness = max(values("best_ppo_fitness"), default=best.get("fitness"))
     if total and best_fitness is not None:
