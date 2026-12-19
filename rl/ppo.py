@@ -236,6 +236,8 @@ class PPO:
         rows = []
         scores = []
         finished = []
+        pool_episodes = {}
+        pool_conquests = {}
         for t in range(steps):
             for k, v in obs.items():
                 buffer[k][t] = v
@@ -268,7 +270,20 @@ class PPO:
             done = term | trunc
             if sil is not None:
                 sil.observe(previous_obs, actions_cpu.numpy(), rewards, done, gamma)
-            finished.extend(i["episode_metrics"] for i, d in zip(infos, done) if d)
+            for i, d in zip(infos, done):
+                if not d:
+                    continue
+                metrics = i["episode_metrics"]
+                finished.append(metrics)
+                if "relay_pool_idx" in i:
+                    key = (
+                        "fresh"
+                        if i["relay_pool_idx"] is None
+                        else str(i["relay_pool_idx"])
+                    )
+                    pool_episodes[key] = pool_episodes.get(key, 0) + 1
+                    if metrics.get("captured_ai_capitals", 0) >= 1:
+                        pool_conquests[key] = pool_conquests.get(key, 0) + 1
             scores.extend(float(r) for r, d in zip(rewards, done) if d)
             rows.append(
                 (
@@ -284,6 +299,8 @@ class PPO:
         self.rollout_conquests = sum(
             m.get("captured_ai_capitals", 0) >= 1 for m in finished
         )
+        self.rollout_pool_episodes = pool_episodes or None
+        self.rollout_pool_conquests = pool_conquests if pool_episodes else None
         self.rollout_metrics = (
             diagnostics(finished, progress)
             if finished
@@ -608,17 +625,19 @@ def train(
     eval_hash = pool_digest(eval_relay_pool)
     overlap = None
     validation_factory = factory
+    loaded_pools = load_pools(pool_paths, stage, difficulty) if pool_paths else []
+    pool_modes = [p.relay_mode for p in loaded_pools] if loaded_pools else None
+    pool_versions = (
+        [
+            sorted("legacy" if v is None else str(v) for v in p.contract_versions)
+            for p in loaded_pools
+        ]
+        if loaded_pools and hasattr(loaded_pools[0], "contract_versions")
+        else None
+    )
     if eval_relay_pool:
         hold = load_pool(eval_relay_pool, stage, difficulty)
-        training_seeds = (
-            {
-                s["seed"]
-                for pool in load_pools(pool_paths, stage, difficulty)
-                for s in pool
-            }
-            if pool_paths
-            else set()
-        )
+        training_seeds = {s["seed"] for pool in loaded_pools for s in pool}
         overlap = len(training_seeds & {s["seed"] for s in hold})
         validation_factory = partial(
             validation_relay, factory=factory, pool=hold, limit=relay_max_turns
@@ -890,6 +909,8 @@ def train(
                 best_updated=improved,
                 completed_episodes=len(scores),
                 rollout_conquests=agent.rollout_conquests,
+                rollout_pool_episodes=agent.rollout_pool_episodes,
+                rollout_pool_conquests=agent.rollout_pool_conquests,
                 draw_penalty=draw_penalty,
                 rollout_metrics=agent.rollout_metrics,
                 max_score_drop=max_score_drop,
@@ -902,6 +923,8 @@ def train(
                 ),
                 relay_pools=[str(p) for p in pool_paths] if pool_paths else None,
                 relay_pool_weights=pool_weights,
+                relay_pool_modes=pool_modes,
+                relay_pool_contract_versions=pool_versions,
                 relay_sha256=pool_hash,
                 relay_max_turns=relay_max_turns,
                 eval_relay_pool=str(eval_relay_pool) if eval_relay_pool else None,
