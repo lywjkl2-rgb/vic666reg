@@ -56,6 +56,12 @@ RELAY_MODE_SIEGE_CONTACT = "siege_contact"  # S13 / CONTRACT v0.3.2 §5.4 revers
 RELAY_MODES = (RELAY_MODE_ERA, RELAY_MODE_SIEGE_CONTACT)
 
 
+def snapshot_contract_version(snap: dict[str, Any]) -> str | None:
+    """S17: the ``"contract_version"`` tag of a snapshot (``None`` for snapshots taken before S17)."""
+    v = snap.get("contract_version")
+    return None if v is None else str(v)
+
+
 def snapshot_relay_mode(snap: dict[str, Any]) -> str:
     """S13: ``"siege_contact"`` for reverse-curriculum snapshots, ``"era"`` for (key-less) era-relay snapshots."""
     mode = snap.get("relay_mode", RELAY_MODE_ERA)
@@ -213,6 +219,10 @@ class SnapshotPool:
     (``Civ6EraEnv.load_snapshot`` refuses it too).
     S13: likewise one relay mode per pool (``"era"`` or ``"siege_contact"``); the ``relay_mode`` key is kept
     as is through ``add`` / ``save`` / ``load``.
+    S17: ``contract_versions`` is the set of ``"contract_version"`` tags in the pool (``None`` for pre-S17
+    snapshots without one) and ``contract_version`` the tag shared by every snapshot (``None`` when the pool is
+    empty, mixed or untagged). Mixing is allowed (old pools keep working); ``load(path, contract_version=...)``
+    refuses a pool with any other or missing tag.
     """
 
     def __init__(self, snaps: Iterable[dict[str, Any]] = ()) -> None:
@@ -238,6 +248,15 @@ class SnapshotPool:
         self.difficulty = diff
         self.relay_mode = mode
         self.snaps.append(snap)
+
+    @property
+    def contract_versions(self) -> frozenset[str | None]:
+        return frozenset(snapshot_contract_version(s) for s in self.snaps)
+
+    @property
+    def contract_version(self) -> str | None:
+        vs = self.contract_versions
+        return next(iter(vs)) if len(vs) == 1 else None
 
     def check_env(self, env: Any) -> None:
         """Raise ``ValueError`` if ``env`` runs at another difficulty than this pool's snapshots."""
@@ -270,9 +289,10 @@ class SnapshotPool:
 
     @classmethod
     def load(cls, path: str | Path, difficulty: str | None = None,
-             relay_mode: str | None = None) -> "SnapshotPool":
+             relay_mode: str | None = None, contract_version: str | None = None) -> "SnapshotPool":
         """Read a JSONL pool; with ``difficulty`` / ``relay_mode`` given, refuse (``ValueError``) a pool of
-        another difficulty / relay mode (S13)."""
+        another difficulty / relay mode (S13); with ``contract_version`` given, refuse a pool in which any
+        snapshot carries another tag or none (S17)."""
         with Path(path).open(encoding="ascii") as fh:
             pool = cls(json.loads(line) for line in fh if line.strip())
         if difficulty is not None and pool.difficulty is not None:
@@ -283,4 +303,8 @@ class SnapshotPool:
                 raise ValueError(f"snapshot pool difficulty {pool.difficulty!r} != requested {want!r}")
         if relay_mode is not None and pool.relay_mode is not None and pool.relay_mode != relay_mode:
             raise ValueError(f"snapshot pool relay_mode {pool.relay_mode!r} != requested {relay_mode!r}")
+        if contract_version is not None:
+            bad = sorted(str(v) for v in pool.contract_versions - {contract_version})
+            if bad:
+                raise ValueError(f"snapshot pool contract_version(s) {bad} != requested {contract_version!r}")
         return pool
