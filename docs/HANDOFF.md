@@ -11,13 +11,13 @@
 | **0~16단계** | `H00~H17` | 3-AI | 고대·고전·중세(`T1~T80`), 4단계 난이도, 최초 실환경 `+1.0` 돌파, `6w×2e` 가속, `MEDIEVAL_WALLS` 보정, `A16` 다중 풀 혼합(`S17` 검토 승인), PR #1~#51 | 완료 | ✅ 통과 |
 | **17단계** | `S17` | Claude | `A16` 독립 검토 `✅ 통과` · 스냅샷 `contract_version = "0.3.5"` 가드 (`deity 90/90` 불변) · L2 6조합 & 중세 10시드 기준선 (PR #52) | 완료 | ✅ 통과 |
 | **17단계** | `A17` | Gemini (대행) | 혼합 풀별 정복 귀속 로깅(`rollout_pool_episodes`/`rollout_pool_conquests`) · `S17 §1.4` R1~R7 정비 (PR #53) — **Claude `S18` 제3 AI 독립 검토 완료!** | 완료 | **✅ 통과 (`S18` 검토 승인)** |
-| **17단계-마감** | `H18` | Gemini | `S17+A17(대행)+Gate-D` 통합 감사, `A16` `✅` 승격, Gate-E(3-풀 `50/30/20`) 확정, `S18` 프롬프트 (PR #54) | 완료 | ✅ 통과 |
+| **17단계-마감** | `H18` | Gemini | `S17+A17(대행)+Gate-D` 통합 감사, `A16` `✅ 통과` 승격, Gate-E(3-풀 `50/30/20`) 확정, `S18` 프롬프트 (PR #54) | 완료 | ✅ 통과 |
 | **18단계** | `S18` | Claude | **`A17` (PR #53) 독립 검토 `✅ 통과`** · **`sim/replay_inspector.py` 전략 카드 비교기(`compare_summary_cards` / `--compare`)** · 중세 30시드 기준선 & L2 종단간 · 490테스트 (PR #55) | 사용자 수동 병합 대기 | ✅ 통과 |
 | **18단계** | `A18` | **Gemini (임시 대행)** | **`S18 §1.3 Q1` 해결: `_inspect_relay_pools()` 분리로 훈련 `SnapshotPool` 메인 프로세스 RAM 상주 해제** · `weakref` L1 테스트 (PR #56) | 사용자 수동 병합 대기 | **⚠️ 확인 필요** (Claude `S19` 독립 검토 대기) |
 | **실기 GPU** | `GPU-9` | 사용자 (RTX 3050) | **Gate-E (`e17_contact` 3-풀 혼합 `50/30/20` · `max_turns=30` · `updates=40`)** | 진행/보고 대기 | ⬜ 미관측 |
-| **18단계-마감** | `H19` | Gemini | **`S18+A18(대행)` 통합 감사, `A17` `✅` 승격, `eval/discovery_report.py --strategy-diff` 구현, 19단계(`S19` + Gate-F) 편성 (PR #57)** | PR 검토 대기 | ✅ 통과 |
-| **19단계** | `S19` | Claude | **`A18` (PR #56) 제3 AI 독립 검토(`AGENTS.md` §5)** + **`--compare-json` & `H19 --strategy-diff` 종단간 연동** + 중세 `T56` 스냅샷 결정론 회귀 | **PR #55+#56+#57 병합 직후** | ⬜ 대기 |
-| **실기 GPU** | `GPU-10` | 사용자 (RTX 3050) | **Gate-F (`A18` RAM 절감 적용 · `T56 → prince T1` 승계 & `eval_compare` + `discovery_report --strategy-diff`)** | **PR #55+#56+#57 병합 직후** | ⬜ 대기 |
+| **18단계-마감** | `H19` | Gemini | **`S18+A18(대행)` 통합 감사, `A17` `✅ 통과` 승격, `eval/discovery_report.py --strategy-diff` 구현, 19단계(`S19` + Gate-F) 편성 (PR #57)** | PR 검토 대기 | ✅ 통과 |
+| **19단계** | `S19` | Claude | **`A18` (PR #56) 제3 AI 독립 검토(`AGENTS.md` §5)** + **`--compare-json` & `H19 --strategy-diff` 종단간 연동** + 중세 `T56` 스냅샷 결정론 회귀 | **PR #55+#56+#57 병합 직후** | ⬜ 미관측 |
+| **실기 GPU** | `GPU-10` | 사용자 (RTX 3050) | **Gate-F (`A18` RAM 절감 적용 · `T56 → prince T1` 승계 & `eval_compare` + `discovery_report --strategy-diff`)** | **PR #55+#56+#57 병합 직후** | ⬜ 미관측 |
 
 ---
 
