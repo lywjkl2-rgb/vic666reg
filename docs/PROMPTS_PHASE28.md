@@ -1,7 +1,8 @@
 # 28단계 작업 프롬프트 (docs/PROMPTS_PHASE28.md)
 
 > **실행 순서 안내 (`A26` + `S27` + `H28` 병합 후 RTX 3050 19차 `nearest_14_10` 공정 A/B와 2-AI 병렬 진행)**:
-> 1. **`[선행 · 사용자 수동 병합]`**: 열려 있는 **`A26` (PR #81)**, **`S27` (PR #82)**, **`H28` (신규 PR)** 세 PR을 최종 검토 후 `main`에 병합합니다 (충돌 0건, 순서 무관).
+> 1. **`[선행 · 병합 완료]`**: **`A26` (PR #81)**, **`S27` (PR #82)**, **`H28` (PR #83)** 세 PR은 `main`에 병합 완료했습니다 (`890c5aa`).
+> 2. **`[운영 규칙 변경 · H29]`**: `AGENTS.md` §4.5에 따라 **6.3 아스트라(`A*`, Codex)는 과제 1건 = 새 채팅창 1개**로 진행하며, 아래 `A27` 블록은 **인수인계 프롬프트 + 본 지시**를 함께 포함합니다.
 > 2. **`[즉시 병행 · 사용자 RTX 3050 19차 nearest_14_10 70회 공정 A/B & Gate-G 돌파]`**: `git pull origin main` 후 [docs/LOCAL_RTX3050_GUIDE.md](LOCAL_RTX3050_GUIDE.md) §1의 **`--dry-run` 확인 → `rl.run_gate --preset gate_g --train-size 64 --val-size 32 --arch v2 --run-tag v2_s64_n14 --updates 70 --obs-units-layout nearest_14_10 ...`**를 실행합니다!
 > 3. **`[28단계 · 병렬 착수 · 파일 소유권 100% 분리]`**:
 >    - **Claude (`S28` · `sim/`, `data/`, `tests/sim/`)**: `nearest_14_10` 실전 풀(`Gate-G`/`Gate-H`/`emperor`/`deity`) 후방 vs 전선 유닛 결정 밀도 감사(`S26 §3.3`) + `emperor`/`deity` 후반 `obs["cities"]` 적 수도 포함률 점검 + `v0.4` 기본값 승격 사전 체크리스트(`legacy` 기본값 및 `deity 90/90` 지문 100% 불변).
@@ -46,22 +47,38 @@ PR #81(A26), PR #82(S27), H28 PR 모두 main에 병합 완료했습니다!
 
 ---
 
-## `[28단계 · 병렬 2]` 6.3 아스트라 (`A27`) 프롬프트
+## `[28단계 · 병렬 2]` 6.3 아스트라 (`A27`) 프롬프트 (새 Codex 채팅 전용 · 인수인계 포함)
 
-> 아래 블록 전체를 복사해 6.3 아스트라(ChatGPT/Codex)에 그대로 전달하세요.
+> 아래 블록 전체를 복사해 **새 Codex 채팅창**에 그대로 전달하세요. (`AGENTS.md` §4.5: 과제 1건 = 새 채팅 1개 원칙 적용)
 
 ```text
-PR #81(A26), PR #82(S27), H28 PR 모두 main에 병합 완료했습니다!
-`A26`의 `--updates` 총목표 관리와 체크포인트별 `obs_units_layout` 자동 복원이 Claude의 `S27`(`sim/env.py`)과 5개 접점 100% 일치로 깔끔하게 연결되었습니다!
-그리고 RTX 3050 18차(`v2` `legacy` 70회) 실측 결과 `best = 0.375` (`overfit_gap = -0.104`, 하락 0%, VRAM `82 MiB`)를 확보했고, `H28` 진단에서 `val_k1` 32시드 중 `62.5%`가 시작 시점부터 `legacy` 적 절단(`own >= 24`가 `50%`)을 겪고 있음을 실증했습니다.
-사용자는 지금 동일 64/32 풀에서 **`nearest_14_10` 70회 공정 A/B(`v2_s64_n14`)**를 실행 중입니다!
+[인수인계 프롬프트 — 새 Codex 채팅용 · A27]
+- 역할·범위: 너는 `vic666reg` 프로젝트의 **6.3 아스트라(`A*`)** 담당이다. 이번 새 채팅에서는 과제 **`A27`** 1건만 수행한다.
+  - 기준 `main`: `890c5aa` (PR #81 `A26`, PR #82 `S27`, PR #83 `H28` 병합 완료)
+  - 작업 브랜치: `a27-s27-e2e-and-eval-policy` (최신 `main`에서 분기)
+  - 전담 경로(수정 허용): `rl/`, `tests/rl/`, `docs/submissions/A27.md`
+  - 수정 금지: `sim/`, `data/`, `tests/sim/` (Claude `S28` 병렬 작업 중), `bridge/`, `eval/`, `tests/eval/`, `docs/CONTRACT_v*.md`
+- 절대 원칙·제약:
+  - 공개 정보 원칙(Zero Information Leakage) 및 인간 정석 비주입(Anti-Bias) 엄수
+  - `worker_torch=[False]`, RTX 3050 Laptop 4GB 예산 준수(VRAM ≤ 2.5 GB, CPU RAM ≤ 4.0 GB)
+  - 기존 CLI 기본값·체크포인트·구형 로그 100% 하위 호환
+- 직전 맥락 요약 (과거 채팅 이력 불필요):
+  - `PR #81 (A26)`: `rl/run_gate.py --updates <int>` 단계별 총목표 관리 및 `--obs-units-layout {legacy,nearest_14_10}` CLI·체크포인트 자동 복원 구현 (`671 passed`, S27 병합 전이라 Mock 검증까지만 완료).
+  - `PR #82 (S27)`: `sim/env.py`에 옵트인 `config["obs_units_layout"] = "legacy" | "nearest_14_10"` 구현 (`legacy` 기본값·스냅샷 풀 100% 호환·`deity 90/90` 불변).
+  - `RTX 3050 18차 (v2 legacy 70회)`: 훈련 `27.07%` (후반 `33.10%`), 보류 `best=0.375` (`overfit_gap=-0.104`, 하락 0%, VRAM `82 MiB`). `H28` 진단 결과 `val_k1` 32시드 중 `62.5%`가 `legacy` 적 절단(`own>=24` 50%), 단일 시드 `greedy=0.281` vs `stochastic=0.312~0.375`.
+  - 현재 사용자는 동일 64/32 풀에서 `nearest_14_10` 70회 공정 A/B(`v2_s64_n14`)를 별도 실행 중.
+- 필독 최소 파일 (저장소 전체 탐색 금지):
+  - `AGENTS.md` (협업·PR·검증 규칙)
+  - `docs/CONTRACT_v0.3.md` (`v0.3.5` + `obs_units_layout` 부록)
+  - `docs/submissions/A26.md`, `docs/submissions/S27.md`, `docs/submissions/H28.md`
+  - `rl/run_gate.py`, `rl/contact_eval.py`, `rl/eval_compare.py`, `rl/export_summary.py`, `rl/ppo.py`, `rl/obs_layout.py`
+- 완료·제출 규칙:
+  - `ruff check rl tests/rl` (0건), `ruff format --check rl tests/rl`, `pytest -q tests/rl tests/eval` (가능하면 `tests/sim` 포함) 통과 확인
+  - `docs/submissions/A27.md` 작성 후 `A27: ...` 제목으로 `main` 대상 PR 생성 (**Merge 금지** — 사용자 최종 검토·병합)
 
-`A26.md §3`에서 `⚠️ 확인 필요`로 남겨 둔 **`S27` 병합 후 실제 시뮬레이터 E2E 통합 검증**과, 18차 진단에서 발견된 **`stochastic`(`0.375` 피크) vs `greedy`(`0.281`) 격차 진단 도구 정비**를 `A27`로 진행해 주세요!
+---
 
-[vic666reg — A27: `S27+A26` 실제 `Civ6EraEnv` E2E 통합 검증 + `run_gate.py --eval-policy` / `contact_eval.py --greedy` 진단 정비]
-
-최신 `main`(PR #81 + #82 + H28 병합 후)에서 `a27-s27-e2e-and-eval-policy` 브랜치를 만들고 `docs/CONTRACT_v0.3.md` (`v0.3.5`), `docs/submissions/A26.md`, `docs/submissions/S27.md`, `docs/submissions/H28.md`, `rl/run_gate.py`, `rl/contact_eval.py`, `rl/eval_compare.py`, `rl/export_summary.py`, `rl/ppo.py`를 확인한 뒤 아래 작업을 진행해 주세요.
-(파일 소유권 엄수: 전담 디렉터리 `rl/`, `tests/rl/`, 보고서 `docs/submissions/A27.md`만 수정 · `sim/`은 Claude가 병렬로 `S28` 작업 중이므로 건드리지 마세요! Zero Information Leakage · `worker_torch=[False]` · RTX 3050 예산 VRAM ≤ 2.5 GB / RAM ≤ 4.0 GB · 기존 CLI 기본값 100% 하위 호환을 준수하세요.)
+[본 지시 — A27: `S27+A26` 실제 `Civ6EraEnv` E2E 통합 검증 + `run_gate.py --eval-policy` / `contact_eval.py --eval-policy` 진단 정비]
 
 1. [P0 · `A26 §3` 후속] `S27 + A26` 실제 `Civ6EraEnv` E2E 통합 테스트 (`tests/rl/test_a27_s27_integration.py`)
    - Mock이 아닌 **실제 `Civ6EraEnv` (`--env sim`)** 로 다음 경로를 종단 검증하세요:
