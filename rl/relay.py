@@ -35,11 +35,58 @@ def env_config(factory, stage, difficulty):
     return config
 
 
-def pool_digest(path):
-    if path is None:
+def parse_relay_pools(relay_pool):
+    """Normalize None, single Path/str, comma-separated str, or sequence into a list of Paths."""
+    if relay_pool is None:
+        return []
+    if isinstance(relay_pool, Path):
+        return [relay_pool]
+    if isinstance(relay_pool, str):
+        parts = [p.strip() for p in relay_pool.split(",")]
+        if not parts or any(not p for p in parts):
+            raise ValueError("Expected nonempty comma-separated relay_pool paths")
+        return [Path(p) for p in parts]
+    paths = [Path(p) for p in relay_pool]
+    if not paths:
+        raise ValueError("Expected nonempty relay_pool sequence")
+    return paths
+
+
+def parse_pool_weights(weights, count):
+    """Parse and normalize optional mixture weights for relay pools."""
+    if count == 0:
+        if weights is not None:
+            raise ValueError("relay_pool_weights requires relay_pool")
         return None
-    with Path(path).open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+    if weights is None:
+        return [1.0 / count] * count
+    if isinstance(weights, str):
+        raw = [float(x.strip()) for x in weights.split(",")]
+    else:
+        raw = [float(x) for x in weights]
+    if (
+        len(raw) != count
+        or any(not math.isfinite(x) or x < 0 for x in raw)
+        or sum(raw) <= 0
+    ):
+        raise ValueError(
+            "relay_pool_weights must match relay_pool count with finite nonnegative values summing > 0"
+        )
+    total = sum(raw)
+    return [x / total for x in raw]
+
+
+def pool_digest(path):
+    if not path:
+        return None
+    paths = parse_relay_pools(path)
+    digests = []
+    for p in paths:
+        with p.open("rb") as f:
+            digests.append(hashlib.file_digest(f, "sha256").hexdigest())
+    if len(digests) == 1:
+        return digests[0]
+    return hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
 
 
 def validate(pool, stage, difficulty=None):
@@ -96,6 +143,13 @@ def load_pool(path, stage, difficulty=None, relay_mode=None):
     )
 
 
+def load_pools(relay_pool, stage, difficulty=None, relay_mode=None):
+    return [
+        load_pool(p, stage, difficulty, relay_mode=relay_mode)
+        for p in parse_relay_pools(relay_pool)
+    ]
+
+
 def checkpoint_policy(path):
     """Load once, then give each game its own sampling stream."""
     import torch
@@ -121,6 +175,48 @@ def checkpoint_policy(path):
     return for_seed
 
 
+def _parse_bound(token):
+    token = token.strip().lower()
+    if token in ("", "none"):
+        return None
+    val = float(token)
+    if not math.isfinite(val) or val < 0:
+        raise ValueError("HP bounds must be finite and nonnegative")
+    return int(val) if val.is_integer() else val
+
+
+def _parse_ladder_bands(spec):
+    bands = []
+    for raw in spec.split(","):
+        item = raw.strip()
+        if not item:
+            raise ValueError("Expected nonempty band specification")
+        if item.lower() == "none":
+            bands.append(None)
+            continue
+        if ":" not in item:
+            raise ValueError("Band items must be 'min:max' or 'none'")
+        lo_s, hi_s = item.split(":", 1)
+        lo, hi = _parse_bound(lo_s), _parse_bound(hi_s)
+        if lo is not None and hi is not None and lo >= hi:
+            raise ValueError("Band requires min_known_hp < max_known_hp")
+        bands.append((lo, hi))
+    if not bands or len(set(bands)) != len(bands):
+        raise ValueError("Expected distinct valid HP bands")
+    return bands
+
+
+def _band_suffix(spec):
+    if spec is None:
+        return "contact"
+    if isinstance(spec, tuple):
+        lo, hi = spec
+        lo_s = "none" if lo is None else str(lo)
+        hi_s = "none" if hi is None else str(hi)
+        return f"b{lo_s}_{hi_s}"
+    return f"hp{spec}"
+
+
 def generate(
     output=None,
     size=40,
@@ -132,52 +228,70 @@ def generate(
     difficulty="deity",
     target=None,
     max_known_hp=None,
+    min_known_hp=None,
     ladder_hp=None,
+    ladder_bands=None,
     output_prefix=None,
+    max_seeds=None,
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
     from sim.random_agent import VICRandomPolicy
 
-    ladder = ladder_hp is not None
+    if ladder_hp is not None and ladder_bands is not None:
+        raise ValueError("Choose --ladder-hp or --ladder-bands, not both")
+    ladder = ladder_hp is not None or ladder_bands is not None
     target = target or ("siege_contact" if ladder else "era")
     if ladder:
         if (
             output is not None
             or not output_prefix
             or max_known_hp is not None
+            or min_known_hp is not None
             or target != "siege_contact"
         ):
             raise ValueError(
-                "--ladder-hp requires --output-prefix and siege_contact without --max-known-hp"
+                "--ladder-hp/--ladder-bands require --output-prefix and siege_contact without --min/max-known-hp"
             )
-        thresholds = [
-            None if x.strip().lower() == "none" else int(x)
-            for x in ladder_hp.split(",")
-        ]
-        if len(set(thresholds)) != len(thresholds) or any(
-            t is not None and t < 0 for t in thresholds
-        ):
-            raise ValueError("Expected distinct nonnegative HP thresholds or none")
+        if ladder_hp is not None:
+            thresholds = [
+                None if x.strip().lower() == "none" else int(x)
+                for x in ladder_hp.split(",")
+            ]
+            if len(set(thresholds)) != len(thresholds) or any(
+                t is not None and t < 0 for t in thresholds
+            ):
+                raise ValueError("Expected distinct nonnegative HP thresholds or none")
+        else:
+            thresholds = _parse_ladder_bands(ladder_bands)
         paths = {
-            t: Path(
-                f"{output_prefix}_" + ("contact" if t is None else f"hp{t}") + ".jsonl"
-            )
-            for t in thresholds
+            t: Path(f"{output_prefix}_{_band_suffix(t)}.jsonl") for t in thresholds
         }
     else:
         if not output or output_prefix is not None:
             raise ValueError(
-                "Use --output for single pools or --ladder-hp with --output-prefix"
+                "Use --output for single pools or --ladder-hp/--ladder-bands with --output-prefix"
             )
-        paths = {max_known_hp: Path(output)}
+        key = (min_known_hp, max_known_hp) if min_known_hp is not None else max_known_hp
+        paths = {key: Path(output)}
     if max_known_hp is not None and (
         target != "siege_contact" or not math.isfinite(max_known_hp) or max_known_hp < 0
     ):
         raise ValueError(
             "max_known_hp requires siege_contact and a finite nonnegative threshold"
         )
+    if min_known_hp is not None:
+        if (
+            target != "siege_contact"
+            or not math.isfinite(min_known_hp)
+            or min_known_hp < 0
+        ):
+            raise ValueError(
+                "min_known_hp requires siege_contact and a finite nonnegative threshold"
+            )
+        if max_known_hp is not None and min_known_hp >= max_known_hp:
+            raise ValueError("min_known_hp must be strictly less than max_known_hp")
     if target not in ("era", "siege_contact"):
         raise ValueError("Unknown relay target")
     contact = getattr(snapshot_pool, "play_to_siege_contact", None)
@@ -217,8 +331,16 @@ def generate(
     env = Civ6EraEnv(env_config(Civ6EraEnv, stage, difficulty))
     pools = {hp: SnapshotPool() for hp in paths}
     last_seed = {}
-    # S14 measured only 12 HP25 hits per 200 king starts. Keep the legacy single-pool budget.
-    attempts = (100 if ladder else 10) * size
+    if max_seeds is not None:
+        if not isinstance(max_seeds, int) or max_seeds < size:
+            raise ValueError("max_seeds must be an integer >= size")
+        attempts = max_seeds
+    elif target == "siege_contact" and difficulty == "king":
+        # S15 §7.2: king (0, 25] hit rate is ~7.3%; search generously to reach target size.
+        attempts = max((100 if ladder else 20) * size, 600)
+    else:
+        # S14 measured only 12 HP25 hits per 200 king starts. Keep the legacy single-pool budget.
+        attempts = (100 if ladder else 10) * size
     for seed in range(seed_start, seed_start + attempts):
         if target == "era":
             source = names[len(pools[None]) % len(names)]
@@ -240,9 +362,22 @@ def generate(
                     max_turn=limit,
                 )
             else:
+                extra = (
+                    {"min_known_hp": min_known_hp} if min_known_hp is not None else {}
+                )
+                key = (
+                    (min_known_hp, max_known_hp)
+                    if min_known_hp is not None
+                    else max_known_hp
+                )
                 hits = {
-                    max_known_hp: contact(
-                        env, policy, seed, max_known_hp=max_known_hp, max_turn=limit
+                    key: contact(
+                        env,
+                        policy,
+                        seed,
+                        max_known_hp=max_known_hp,
+                        max_turn=limit,
+                        **extra,
                     )
                 }
         for hp, snap in hits.items():
@@ -268,8 +403,13 @@ def generate(
         path.parent.mkdir(parents=True, exist_ok=True)
         pools[hp].save(path)
         turns = [s["turn"] for s in pools[hp]]
+        band_desc = (
+            f"band={hp[0]}..{hp[1]}"
+            if isinstance(hp, tuple)
+            else f"max_known_hp={hp}"
+        )
         print(
-            f"target={target} difficulty={difficulty} max_known_hp={hp} turns={min(turns)}..{max(turns)}"
+            f"target={target} difficulty={difficulty} {band_desc} turns={min(turns)}..{max(turns)}"
         )
         print(f"Saved {size} snapshots, seeds {seed_start}..{last_seed[hp]}, to {path}")
 
@@ -277,6 +417,11 @@ def generate(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-known-hp", type=float)
+    parser.add_argument(
+        "--min-known-hp",
+        type=float,
+        help="Exclusive public HP lower bound for siege_contact (S15)",
+    )
     parser.add_argument("--target", choices=("era", "siege_contact"))
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument(
@@ -292,8 +437,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "--ladder-hp", help="Comma-separated public HP thresholds, e.g. 25,50,100,none"
     )
+    parser.add_argument(
+        "--ladder-bands",
+        help="Comma-separated disjoint public HP bands, e.g. 0:25,25:50,50:100,none",
+    )
     parser.add_argument("--output-prefix", type=Path)
     parser.add_argument("--size", type=int, default=40)
+    parser.add_argument(
+        "--max-seeds",
+        type=int,
+        help="Maximum training seeds to search before aborting (default generous for king/ladder)",
+    )
     parser.add_argument(
         "--seed-start", type=int, help="Default T31 1100000, T56 1200000"
     )
