@@ -44,6 +44,8 @@ class RelayEnv:
         pools = list(pool) if isinstance(pool, (list, tuple)) else [pool]
         if not pools:
             raise ValueError("Expected at least one relay pool")
+        if validation and len(pools) != 1:
+            raise ValueError("validation RelayEnv expects a single pool")
         for p in pools:
             if isinstance(p, SnapshotPool):
                 p.check_env(env)
@@ -54,20 +56,25 @@ class RelayEnv:
         self.ratio = ratio
         self.env = env
         self.rng = np.random.default_rng()
+        self.active_pool_idx = None
 
     def reset(self, *, seed=None):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         self.deadline = None
         if self.ratio < 1 and self.rng.random() >= self.ratio:
+            self.active_pool_idx = None
             return self.env.reset(seed=seed)
         if self.validation:
             # PPO validation starts at seed 100000. Visit each snapshot before repeating.
+            self.active_pool_idx = 0
             snap = self.pool.snaps[(seed - VALIDATION_START) % len(self.pool)]
         elif len(self.pools) == 1:
+            self.active_pool_idx = 0
             snap = self.pools[0].sample(self.rng)
         else:
             idx = int(self.rng.choice(len(self.pools), p=self.weights))
+            self.active_pool_idx = idx
             snap = self.pools[idx].sample(self.rng)
         if self.limit is not None:
             self.deadline = snap["turn"] + self.limit
@@ -83,10 +90,13 @@ class RelayEnv:
             info = dict(
                 info,
                 relay_cutoff=True,
+                relay_pool_idx=self.active_pool_idx,
                 episode_metrics=self.env.episode_metrics(),
                 behavior_descriptor=self.env.behavior_descriptor(),
             )
             return obs, 0.0, False, True, info
+        if term or trunc:
+            info = dict(info, relay_pool_idx=self.active_pool_idx)
         return obs, r, term, trunc, info
 
 

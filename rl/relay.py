@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import math
+from itertools import pairwise
 from pathlib import Path
 
 from sim.snapshot_pool import SnapshotPool, play_to_era_relay
@@ -198,11 +199,25 @@ def _parse_ladder_bands(spec):
             raise ValueError("Band items must be 'min:max' or 'none'")
         lo_s, hi_s = item.split(":", 1)
         lo, hi = _parse_bound(lo_s), _parse_bound(hi_s)
+        if lo is None and hi is None:
+            raise ValueError("Use 'none' instead of 'none:none'")
         if lo is not None and hi is not None and lo >= hi:
             raise ValueError("Band requires min_known_hp < max_known_hp")
         bands.append((lo, hi))
     if not bands or len(set(bands)) != len(bands):
         raise ValueError("Expected distinct valid HP bands")
+    intervals = sorted(
+        (
+            (-math.inf if lo is None else lo, math.inf if hi is None else hi)
+            for b in bands
+            if isinstance(b, tuple)
+            for lo, hi in (b,)
+        ),
+        key=lambda pair: (pair[0], pair[1]),
+    )
+    for (_, prev_hi), (curr_lo, _) in pairwise(intervals):
+        if prev_hi > curr_lo:
+            raise ValueError("Expected disjoint HP bands without overlap")
     return bands
 
 
@@ -332,7 +347,7 @@ def generate(
     pools = {hp: SnapshotPool() for hp in paths}
     last_seed = {}
     if max_seeds is not None:
-        if not isinstance(max_seeds, int) or max_seeds < size:
+        if type(max_seeds) is not int or max_seeds < size:
             raise ValueError("max_seeds must be an integer >= size")
         attempts = max_seeds
     elif target == "siege_contact" and difficulty == "king":
