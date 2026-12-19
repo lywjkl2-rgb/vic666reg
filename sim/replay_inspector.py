@@ -101,7 +101,7 @@ def _action_kind(a: int, phase: int) -> str:
 class _OwnView:
     """Snapshot of the agent's own public state, used to diff consecutive steps."""
 
-    __slots__ = ("units", "cities", "bld", "techs", "civics", "pantheon")
+    __slots__ = ("bld", "cities", "civics", "pantheon", "techs", "units")
 
     def __init__(self, w: World) -> None:
         # plain reads of the agent's own entries (no World helper that fills a cache)
@@ -288,8 +288,8 @@ def format_strategy_card(trace: Mapping[str, Any], *, order_limit: int = 12) -> 
         "|---|---|",
         f"| 결과 | {res} (종료 T{o['ended_turn']}, 보상 {o['terminal_reward']:+.1f}) |",
         f"| BD (확장·군사·벌목·탐험) | [{bd}] |",
-        f"| 도시 | {o['cities_count']}개 · 2번째 {t(trace['second_city_turn'])} · 3번째 {t(trace['third_city_turn'])}"
-        f" · 점령 {len(trace['cities_captured'])} (AI 수도 {o['captured_ai_capitals']}) |",
+        (f"| 도시 | {o['cities_count']}개 · 2번째 {t(trace['second_city_turn'])} · 3번째 {t(trace['third_city_turn'])}"
+         f" · 점령 {len(trace['cities_captured'])} (AI 수도 {o['captured_ai_capitals']}) |"),
         f"| 첫 선전포고 | {t(trace['first_war_declared_turn'])} (총 {trace['war_declarations']}회) |",
         f"| 벌목 | {trace['chops']}회 |",
         f"| 판테온 | {trace['pantheon']['pantheon'] + ' (T' + str(trace['pantheon']['turn']) + ')' if trace['pantheon'] else '—'} |",
@@ -300,8 +300,8 @@ def format_strategy_card(trace: Mapping[str, Any], *, order_limit: int = 12) -> 
         f"- **빌드 순서**: {_fmt_order(builds, 'item', order_limit)}",
         f"- **기술 순서**: {_fmt_order(trace['tech_order'], 'tech', order_limit)}",
         f"- **사회제도 순서**: {_fmt_order(trace['civic_order'], 'civic', order_limit)}",
-        f"- 스텝 {trace['steps']} · 기술 {o['techs_completed']} · 사회제도 {o['civics_completed']}"
-        f" · 시대 점수 {o['era_score']} · 군사력 {o['military_strength']}",
+        (f"- 스텝 {trace['steps']} · 기술 {o['techs_completed']} · 사회제도 {o['civics_completed']}"
+         f" · 시대 점수 {o['era_score']} · 군사력 {o['military_strength']}"),
     ]
     return "\n".join(lines) + "\n"
 
@@ -696,6 +696,32 @@ def builtin_policy(name: str, seed: int) -> PolicyFn:
     raise ValueError(f"unknown policy {name!r}; expected one of {POLICIES}")
 
 
+def _summary_name(summary: Mapping[str, Any], path: str) -> str:
+    pols = [str(p) for p in summary.get("policies") or [] if p]
+    if pols:
+        return "/".join(pols)
+    from pathlib import Path
+
+    return Path(path).stem
+
+
+def _compare_json_main(paths: Sequence[str], out_json: str | None) -> int:
+    """S20 ``--compare-json BASE CAND``: read two saved summaries and print their comparison card (read-only)."""
+    sums = []
+    for p in paths:
+        with open(p, encoding="utf-8") as fh:
+            sums.append(json.load(fh))
+    names = [_summary_name(s, p) for s, p in zip(sums, paths)]
+    if names[0] == names[1]:
+        names = [f"{names[0]} (base)", f"{names[1]} (cand)"]
+    diff = compare_summary_cards(sums[0], sums[1], baseline_name=names[0], candidate_name=names[1])
+    sys.stdout.write(format_comparison_card(diff))
+    if out_json:
+        with open(out_json, "w", encoding="utf-8") as fh:
+            json.dump(diff, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Extract a read-only strategy card from one episode (or N seeds).")
     ap.add_argument("--stage", default="classical", choices=("ancient", "classical", "medieval"))
@@ -710,7 +736,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--compare", default=None, metavar="BASE,CAND",
                     help="S18: two policies 'baseline,candidate' (e.g. classic,conquest) -> comparison card over "
                          "--seeds (default: --seed); --policy is ignored")
+    ap.add_argument("--compare-json", nargs=2, default=None, metavar=("BASE_JSON", "CAND_JSON"),
+                    help="S20: compare two saved summarize_traces JSON files (e.g. from --seeds ... --json) without "
+                         "running the simulator; --json writes the diff")
     args = ap.parse_args(argv)
+    if args.compare_json is not None:
+        if args.compare is not None:
+            ap.error("--compare-json and --compare are mutually exclusive")
+        return _compare_json_main(args.compare_json, args.json)
     env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty})
     if args.compare is not None:
         names = [x.strip() for x in args.compare.split(",")]
