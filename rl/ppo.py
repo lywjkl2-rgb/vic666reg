@@ -4,7 +4,7 @@ import argparse
 import json
 from contextlib import nullcontext
 from copy import deepcopy
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from time import perf_counter
 
@@ -13,10 +13,24 @@ import psutil
 
 from .map_elites import Archive
 from .mock_env import MockEnv
-from .relay import DIFFICULTIES, HORIZONS, TRAIN_SEED_MIN, env_config, pool_digest
+from .relay import (
+    DIFFICULTIES,
+    HORIZONS,
+    TRAIN_SEED_MIN,
+    env_config,
+    load_pool,
+    pool_digest,
+)
 from .rewards import terminal, validate_draw_penalty
 from .sil import MAX_CAPACITY, SILBuffer, sil_loss
-from .vec_env import EvaluationPool, SubprocVecEnv, stack
+from .vec_env import (
+    VALIDATION_START,
+    EvaluationPool,
+    SubprocVecEnv,
+    check_turn_limit,
+    stack,
+    validation_relay,
+)
 from .watch import progress_line
 
 MINIBATCH_SIZE = 64
@@ -232,7 +246,9 @@ class PPO:
                 raw
                 if mode == "sparse"
                 else [
-                    terminal(
+                    0.0
+                    if i.get("relay_cutoff")
+                    else terminal(
                         i["episode_metrics"], mode, progress, draw_penalty=draw_penalty
                     )
                     for i in infos
@@ -446,8 +462,8 @@ class PPO:
         if not 1 <= seeds <= 100000:
             raise ValueError("validation seeds must stay below the held-out range")
         infos = []
-        for start in range(100000, 100000 + seeds, 128):
-            block = range(start, min(start + 128, 100000 + seeds))
+        for start in range(VALIDATION_START, VALIDATION_START + seeds, 128):
+            block = range(start, min(start + 128, VALIDATION_START + seeds))
             infos.extend(
                 self.episodes(
                     factory,
@@ -559,6 +575,8 @@ def train(
     sil_updates=2,
     envs_per_worker=1,
     rollout_device="auto",
+    relay_max_turns=None,
+    eval_relay_pool=None,
 ):
     import torch
 
@@ -577,9 +595,24 @@ def train(
     if min(eval_jobs, eval_interval) < 1:
         raise ValueError("eval_jobs and eval_interval must be positive")
 
-    if relay_pool and factory is MockEnv:
+    check_turn_limit(relay_pool, relay_max_turns)
+    if (relay_pool or eval_relay_pool) and factory is MockEnv:
         raise ValueError("Relay pools require the simulator")
     pool_hash = pool_digest(relay_pool)
+    eval_hash = pool_digest(eval_relay_pool)
+    overlap = None
+    validation_factory = factory
+    if eval_relay_pool:
+        hold = load_pool(eval_relay_pool, stage, difficulty)
+        training_seeds = (
+            {s["seed"] for s in load_pool(relay_pool, stage, difficulty)}
+            if relay_pool
+            else set()
+        )
+        overlap = len(training_seeds & {s["seed"] for s in hold})
+        validation_factory = partial(
+            validation_relay, factory=factory, pool=hold, limit=relay_max_turns
+        )
     steps = rollout_steps(stage, steps)
     if (
         min(steps, eval_seeds, workers, updates, envs_per_worker) < 1
@@ -662,6 +695,8 @@ def train(
             or previous.get("stage", "ancient") != stage
             or previous.get("difficulty", "deity") != difficulty
             or previous.get("relay_sha256") != pool_hash
+            or previous.get("relay_max_turns") != relay_max_turns
+            or previous.get("eval_relay_sha256") != eval_hash
             or (relay_pool and previous.get("relay_ratio", 1.0) != relay_ratio)
             or (classical and previous.get("mode") != mode)
             or (
@@ -673,7 +708,7 @@ def train(
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
-                "Resume with matching stage, difficulty, relay ratio, classical reward mode, draw_penalty and evaluation settings"
+                "Resume with matching stage, difficulty, relay ratio, relay_max_turns, eval_relay_pool, classical reward mode, draw_penalty and evaluation settings"
             )
         best_tie = previous.get("best_tie", 0.0)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
@@ -710,8 +745,11 @@ def train(
             relay_pool=relay_pool,
             relay_ratio=relay_ratio,
             envs_per_worker=envs_per_worker,
+            relay_max_turns=relay_max_turns,
         ) as env,
-        EvaluationPool(factory, config, min(eval_jobs, eval_seeds, 128)) as validation,
+        EvaluationPool(
+            validation_factory, config, min(eval_jobs, eval_seeds, 128)
+        ) as validation,
     ):
         obs = env.reset(first_seed)
         sil = SILBuffer(obs, sil_capacity, seed) if sil_coef else None
@@ -838,6 +876,11 @@ def train(
                 stage=stage,
                 relay_pool=str(relay_pool) if relay_pool else None,
                 relay_sha256=pool_hash,
+                relay_max_turns=relay_max_turns,
+                eval_relay_pool=str(eval_relay_pool) if eval_relay_pool else None,
+                eval_relay_sha256=eval_hash,
+                eval_relay_seed_overlap=overlap,
+                official=False,
                 worker_torch=env.worker_torch,
                 eval_policy=eval_policy,
                 temperature=temperature,
@@ -935,6 +978,16 @@ if __name__ == "__main__":
         help="Validate every N updates and on the last update",
     )
     parser.add_argument("--relay-pool", type=Path)
+    parser.add_argument(
+        "--relay-max-turns",
+        type=int,
+        help="Truncate after K elapsed turns from a restored snapshot only",
+    )
+    parser.add_argument(
+        "--eval-relay-pool",
+        type=Path,
+        help="Non-official validation snapshots in file order, cycling for --eval-seeds games. Use disjoint seeds.",
+    )
     parser.add_argument("--init-weights", type=Path)
     parser.add_argument("--gamma", type=float, default=0.999)
     parser.add_argument("--gae-lambda", type=float, default=0.995)

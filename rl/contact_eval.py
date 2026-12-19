@@ -4,6 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
+
 from sim.env import Civ6EraEnv
 
 from .ppo import PPO
@@ -64,6 +66,20 @@ def diagnose(
                 "wins_by_snapshot": wins,
             }
         )
+    # Resample whole snapshots, keeping action repeats and paired policies together.
+    rates = np.asarray([r["wins_by_snapshot"] for r in results], dtype=float) / repeats
+    rng = np.random.default_rng(0)
+    draws = []
+    # Avoid materializing 10,000 copies of a potentially large pool.
+    for _ in range(100):
+        indices = rng.integers(len(pool), size=(100, len(pool)))
+        draws.append(rates[:, indices].mean(axis=2))
+    samples = np.concatenate(draws, axis=1)
+    for row, sample in zip(results, samples, strict=True):
+        row["conquest_rate_ci95"] = np.quantile(sample, [0.025, 0.975]).tolist()
+        row["delta_vs_initial_ci95"] = np.quantile(
+            sample - samples[0], [0.025, 0.975]
+        ).tolist()
     return {
         "official": False,
         "start": "siege_contact",

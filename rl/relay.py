@@ -122,7 +122,7 @@ def checkpoint_policy(path):
 
 
 def generate(
-    output,
+    output=None,
     size=40,
     seed_start=None,
     stage="classical",
@@ -130,14 +130,48 @@ def generate(
     policies=None,
     checkpoint=None,
     difficulty="deity",
-    target="era",
+    target=None,
     max_known_hp=None,
+    ladder_hp=None,
+    output_prefix=None,
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
     from sim.random_agent import VICRandomPolicy
 
+    ladder = ladder_hp is not None
+    target = target or ("siege_contact" if ladder else "era")
+    if ladder:
+        if (
+            output is not None
+            or not output_prefix
+            or max_known_hp is not None
+            or target != "siege_contact"
+        ):
+            raise ValueError(
+                "--ladder-hp requires --output-prefix and siege_contact without --max-known-hp"
+            )
+        thresholds = [
+            None if x.strip().lower() == "none" else int(x)
+            for x in ladder_hp.split(",")
+        ]
+        if len(set(thresholds)) != len(thresholds) or any(
+            t is not None and t < 0 for t in thresholds
+        ):
+            raise ValueError("Expected distinct nonnegative HP thresholds or none")
+        paths = {
+            t: Path(
+                f"{output_prefix}_" + ("contact" if t is None else f"hp{t}") + ".jsonl"
+            )
+            for t in thresholds
+        }
+    else:
+        if not output or output_prefix is not None:
+            raise ValueError(
+                "Use --output for single pools or --ladder-hp with --output-prefix"
+            )
+        paths = {max_known_hp: Path(output)}
     if max_known_hp is not None and (
         target != "siege_contact" or not math.isfinite(max_known_hp) or max_known_hp < 0
     ):
@@ -147,7 +181,7 @@ def generate(
     if target not in ("era", "siege_contact"):
         raise ValueError("Unknown relay target")
     contact = getattr(snapshot_pool, "play_to_siege_contact", None)
-    if target == "siege_contact" and contact is None:
+    if not ladder and target == "siege_contact" and contact is None:
         raise RuntimeError(
             "siege_contact generation requires S13 sim.snapshot_pool.play_to_siege_contact"
         )
@@ -157,8 +191,9 @@ def generate(
         raise ValueError("Use positive size and training seeds >= 1000000")
     if target == "era" and target_era == 2 and stage != "medieval":
         raise ValueError("T56 requires medieval stage")
-    if output.exists():
-        raise FileExistsError(output)
+    for path in paths.values():
+        if path.exists():
+            raise FileExistsError(path)
     sources = {
         "classic": lambda seed: VICClassicPolicy().select_action,
         "conquest": lambda seed: VICClassicConquestPolicy().select_action,
@@ -180,50 +215,69 @@ def generate(
     if len(names) > size and (policies is not None or checkpoint):
         raise ValueError("Pool too small to include every requested policy")
     env = Civ6EraEnv(env_config(Civ6EraEnv, stage, difficulty))
-    pool = SnapshotPool()
-    for seed in range(seed_start, seed_start + 10 * size):
-        if target == "siege_contact":
-            # Rotate attempts: some policies may never reach contact.
-            source = names[(seed - seed_start) % len(names)]
-            snap = contact(
-                env,
-                sources[source](seed),
-                seed,
-                max_known_hp=max_known_hp,
-                max_turn=HORIZONS[stage] - 1,
-            )
+    pools = {hp: SnapshotPool() for hp in paths}
+    last_seed = {}
+    # S14 measured only 12 HP25 hits per 200 king starts. Keep the legacy single-pool budget.
+    attempts = (100 if ladder else 10) * size
+    for seed in range(seed_start, seed_start + attempts):
+        if target == "era":
+            source = names[len(pools[None]) % len(names)]
+            hits = {
+                None: play_to_era_relay(
+                    env, sources[source](seed), seed, target_era=target_era
+                )
+            }
         else:
-            source = names[len(pool) % len(names)]
-            snap = play_to_era_relay(
-                env, sources[source](seed), seed, target_era=target_era
-            )
-        if (
-            snap is not None
-            and not snap["decision"]["done"]
-            and snap["turn"] < HORIZONS[stage]
-        ):
+            source = names[(seed - seed_start) % len(names)]
+            policy = sources[source](seed)
+            limit = HORIZONS[stage] - 1
+            if ladder:
+                hits = snapshot_pool.play_to_siege_ladder(
+                    env,
+                    policy,
+                    seed,
+                    thresholds=[t for t in paths if t not in last_seed],
+                    max_turn=limit,
+                )
+            else:
+                hits = {
+                    max_known_hp: contact(
+                        env, policy, seed, max_known_hp=max_known_hp, max_turn=limit
+                    )
+                }
+        for hp, snap in hits.items():
+            if (
+                snap is None
+                or snap["decision"]["done"]
+                or snap["turn"] >= HORIZONS[stage]
+            ):
+                continue
             if snap.get("relay_mode", "era") != target:
                 raise ValueError("Unexpected generated relay_mode")
-            pool.add(snap)
-        if len(pool) == size:
+            pools[hp].add(snap)
+            if len(pools[hp]) == size:
+                last_seed[hp] = seed
+        if len(last_seed) == len(paths):
             break
-    if len(pool) != size:
+    else:
         raise RuntimeError("Not enough games reached the requested relay target")
-    validate(pool, stage, difficulty)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    pool.save(output)
+    for pool in pools.values():
+        validate(pool, stage, difficulty)
     print("Policy rotation:", ",".join(names))
-    turns = [s["turn"] for s in pool]
-    print(
-        f"target={target} difficulty={difficulty} max_known_hp={max_known_hp} turns={min(turns)}..{max(turns)}"
-    )
-    print(f"Saved {size} snapshots, seeds {seed_start}..{seed}, to {output}")
+    for hp, path in paths.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pools[hp].save(path)
+        turns = [s["turn"] for s in pools[hp]]
+        print(
+            f"target={target} difficulty={difficulty} max_known_hp={hp} turns={min(turns)}..{max(turns)}"
+        )
+        print(f"Saved {size} snapshots, seeds {seed_start}..{last_seed[hp]}, to {path}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-known-hp", type=float)
-    parser.add_argument("--target", choices=("era", "siege_contact"), default="era")
+    parser.add_argument("--target", choices=("era", "siege_contact"))
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument(
         "--policies",
@@ -234,7 +288,11 @@ if __name__ == "__main__":
         type=Path,
         help="Use VIC-Zero alone or append it to explicit --policies",
     )
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--ladder-hp", help="Comma-separated public HP thresholds, e.g. 25,50,100,none"
+    )
+    parser.add_argument("--output-prefix", type=Path)
     parser.add_argument("--size", type=int, default=40)
     parser.add_argument(
         "--seed-start", type=int, help="Default T31 1100000, T56 1200000"
