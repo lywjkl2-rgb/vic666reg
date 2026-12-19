@@ -8,6 +8,7 @@ import numpy as np
 
 from sim.env import Civ6EraEnv
 
+from .obs_layout import with_layout
 from .ppo import PPO
 from .relay import DIFFICULTIES, env_config, load_pool
 
@@ -41,22 +42,26 @@ def diagnose(
     torch.manual_seed(seed)
     # Compare the first checkpoint with an untrained network of the same type.
     checkpoints = list(checkpoints)
-    arch = "v1"
-    if checkpoints:
-        arch = torch.load(checkpoints[0], map_location="meta", weights_only=True).get(
-            "arch", "v1"
-        )
-    agent = PPO(arch=arch)
+    metadata = (
+        torch.load(checkpoints[0], map_location="meta", weights_only=True)
+        if checkpoints
+        else {}
+    )
+    agent = PPO(
+        arch=metadata.get("arch", "v1"),
+        obs_units_layout=metadata.get("obs_units_layout", "legacy"),
+    )
     count = len(pool) * repeats
     results = []
     for path in [None, *checkpoints]:
         if path is not None:
             agent.restore(path, weights_only=True)
+        policy_config = with_layout(config, agent.obs_units_layout)
         wins = [0] * len(pool)
         for start in range(0, count, 64):
             infos = agent.episodes(
                 partial(ContactStart, pool=pool),
-                config,
+                policy_config,
                 range(start, min(start + 64, count)),
                 greedy=False,
             )
@@ -68,6 +73,7 @@ def diagnose(
             {
                 "checkpoint": str(path) if path else None,
                 "arch": agent.arch,
+                "obs_units_layout": agent.obs_units_layout,
                 "conquests": sum(wins),
                 "episodes": count,
                 "conquest_rate": sum(wins) / count,

@@ -9,6 +9,7 @@ from pathlib import Path
 from sim.env import Civ6EraEnv
 
 from .map_elites import Archive
+from .obs_layout import with_layout
 from .ppo import PPO, entropy_schedule, rollout_steps
 from .relay import DIFFICULTIES, env_config, pool_digest
 from .vec_env import SubprocVecEnv
@@ -95,7 +96,10 @@ def evolve(
     trained_difficulty = settings.get("difficulty", "deity")
     if difficulty is not None and difficulty != trained_difficulty:
         raise ValueError("Use the training difficulty for this archive")
-    config = env_config(Civ6EraEnv, stage, trained_difficulty)
+    config = with_layout(
+        env_config(Civ6EraEnv, stage, trained_difficulty),
+        settings.get("obs_units_layout", "legacy"),
+    )
 
     def mutate(parent):
         agent.restore(parent)
