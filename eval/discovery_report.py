@@ -9,6 +9,7 @@ Reads held-out A/B comparison JSON produced by `rl/eval_compare.py` and synthesi
 
 CLI:
     python -m eval.discovery_report runs/a07_rtx_compare.json --out runs/discovery_report.md
+    python -m eval.discovery_report runs/e17_prince_eval.json --strategy-diff base.json cand.json --out runs/report.md
 """
 
 from __future__ import annotations
@@ -31,6 +32,148 @@ from eval.ab_verifier import EpisodeOutcome, compare_strategies
 BASELINE_NAMES: frozenset[str] = frozenset(
     {"VIC-Random", "VIC-Classic", "VIC-Classic-Conquest"}
 )
+
+STRATEGY_SUMMARY_SCHEMA = "vic666reg.strategy_summary/1"
+_STRATEGY_FORBIDDEN_KEYS: frozenset[str] = frozenset({
+    "rng", "seed_state", "players", "units", "cities", "camps", "known_cities",
+    "ai_units", "ai_cities", "ai_production", "ai_yields", "tile_owner",
+    "terrain", "resource", "mil", "civ", "sup", "arrays",
+})
+
+
+def _find_forbidden_keys(obj: Any) -> list[str]:
+    found: set[str] = set()
+    stack: list[Any] = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, Mapping):
+            for k, v in cur.items():
+                if k in _STRATEGY_FORBIDDEN_KEYS:
+                    found.add(str(k))
+                stack.append(v)
+        elif isinstance(cur, (list, tuple)):
+            stack.extend(cur)
+    return sorted(found)
+
+
+def _validate_strategy_summary(summary: Mapping[str, Any], label: str) -> None:
+    if summary.get("schema") != STRATEGY_SUMMARY_SCHEMA:
+        raise ValueError(
+            f"{label} is not a valid strategy summary "
+            f"(expected schema {STRATEGY_SUMMARY_SCHEMA!r}, got {summary.get('schema')!r})"
+        )
+    bad = _find_forbidden_keys(summary)
+    if bad:
+        raise ValueError(f"{label} contains forbidden keys: {bad}")
+
+
+def _summary_display_name(summary: Mapping[str, Any], fallback: str) -> str:
+    policies = summary.get("policies")
+    if isinstance(policies, Sequence) and not isinstance(policies, (str, bytes)) and policies:
+        return "/".join(str(p) for p in policies)
+    return fallback
+
+
+def _fallback_strategy_diff_markdown(
+    baseline: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    baseline_name: str,
+    candidate_name: str,
+) -> str:
+    """Stdlib fallback comparison card when S18 `sim.replay_inspector.compare_summary_cards` is unavailable."""
+    rates_b = baseline.get("rates", {})
+    rates_c = candidate.get("rates", {})
+    mean_b = baseline.get("per_episode_mean", {})
+    mean_c = candidate.get("per_episode_mean", {})
+
+    rows: list[tuple[str, str, str, str]] = []
+    rate_specs = (
+        ("승리율", "won"),
+        ("생존율", "survived"),
+        ("AI 수도 점령률", "ai_capital_captured"),
+        ("도시 점령(≥1)율", "conquest"),
+        ("선전포고율", "declared_war"),
+    )
+    for label, key in rate_specs:
+        if key in rates_b and key in rates_c:
+            bv, cv = float(rates_b[key]), float(rates_c[key])
+            rows.append((label, f"{bv * 100:.0f}%", f"{cv * 100:.0f}%", f"{(cv - bv) * 100:+.0f}%p"))
+
+    count_specs = (
+        ("평균 도시 수", "cities_count"),
+        ("판당 점령 도시", "cities_captured"),
+        ("판당 벌목", "chops"),
+        ("판당 군단병", "trained_legion"),
+        ("판당 트레뷰셋", "trained_trebuchet"),
+    )
+    for label, key in count_specs:
+        if key in mean_b and key in mean_c:
+            bv, cv = float(mean_b[key]), float(mean_c[key])
+            rows.append((label, f"{bv:.2f}", f"{cv:.2f}", f"{cv - bv:+.2f}"))
+
+    bd_b = [float(x) for x in baseline.get("bd_mean", [0.0, 0.0, 0.0, 0.0])]
+    bd_c = [float(x) for x in candidate.get("bd_mean", [0.0, 0.0, 0.0, 0.0])]
+    bd_l2 = _l2_distance(bd_c, bd_b)
+    bd_delta = [c - b for b, c in zip(bd_b, bd_c, strict=True)]
+
+    lines = [
+        f"### 전략 비교 — {candidate_name} vs {baseline_name}",
+        "",
+        f"| 지표 | {baseline_name} | {candidate_name} | Δ ({candidate_name} − {baseline_name}) |",
+        "|---|---|---|---|",
+    ]
+    for label, b_str, c_str, d_str in rows:
+        lines.append(f"| {label} | {b_str} | {c_str} | {d_str} |")
+    b_vec = "[" + ", ".join(f"{x:.2f}" for x in bd_b) + "]"
+    c_vec = "[" + ", ".join(f"{x:.2f}" for x in bd_c) + "]"
+    d_vec = "[" + ", ".join(f"{x:+.2f}" for x in bd_delta) + "]"
+    lines.append(
+        f"| BD 평균 (확장·군사·벌목·탐험) | {b_vec} | {c_vec} | {d_vec} · L2 {bd_l2:.3f} |"
+    )
+    lines.append("")
+    lines.append("- 공개 행동 기록 요약만 비교 (금지 키 0건)")
+    return "\n".join(lines) + "\n"
+
+
+def build_strategy_diff_markdown(
+    baseline_summary: Mapping[str, Any],
+    candidate_summary: Mapping[str, Any],
+    *,
+    baseline_name: str = "baseline",
+    candidate_name: str = "candidate",
+) -> str:
+    """Render a strategy comparison card from two `summarize_traces` JSON dicts.
+
+    Delegates to `sim.replay_inspector.compare_summary_cards` + `format_comparison_card`
+    (S18) when available, and falls back to an equivalent read-only stdlib renderer otherwise.
+    """
+    _validate_strategy_summary(baseline_summary, "baseline")
+    _validate_strategy_summary(candidate_summary, "candidate")
+    try:
+        from sim import replay_inspector
+
+        compare_fn = getattr(replay_inspector, "compare_summary_cards", None)
+        format_fn = getattr(replay_inspector, "format_comparison_card", None)
+    except ImportError:
+        compare_fn = None
+        format_fn = None
+
+    if callable(compare_fn) and callable(format_fn):
+        diff = compare_fn(
+            baseline_summary,
+            candidate_summary,
+            baseline_name=baseline_name,
+            candidate_name=candidate_name,
+        )
+        return str(format_fn(diff))
+
+    return _fallback_strategy_diff_markdown(
+        baseline_summary,
+        candidate_summary,
+        baseline_name=baseline_name,
+        candidate_name=candidate_name,
+    )
 
 
 def wilson_ci95(successes: int, trials: int) -> tuple[float, float]:
@@ -239,6 +382,7 @@ def render_discovery_markdown(
     *,
     reference: str = "VIC-Classic",
     strategy_card_md: str | None = None,
+    strategy_diff_md: str | None = None,
 ) -> str:
     """Render a Markdown discovery report & `vic666idle` L3 briefing summary."""
     stage = payload.get("stage", "unknown")
@@ -303,6 +447,12 @@ def render_discovery_markdown(
         lines.append("")
         lines.append(strategy_card_md.strip())
 
+    if strategy_diff_md:
+        lines.append("")
+        lines.append("## 전략 비교 카드 (`sim/replay_inspector.py` 기준선 vs 후보)")
+        lines.append("")
+        lines.append(strategy_diff_md.strip())
+
     return "\n".join(lines) + "\n"
 
 
@@ -312,6 +462,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--reference", default="VIC-Classic")
     parser.add_argument("--min-divergence", type=float, default=0.25)
     parser.add_argument("--strategy-card", type=Path, default=None, help="Optional Markdown card from sim/replay_inspector.py")
+    parser.add_argument(
+        "--strategy-diff",
+        nargs=2,
+        type=Path,
+        metavar=("BASE_JSON", "CAND_JSON"),
+        default=None,
+        help="Optional pair of summarize_traces JSON files (baseline, candidate) to embed a strategy comparison card.",
+    )
     parser.add_argument(
         "--require-official",
         action="store_true",
@@ -338,8 +496,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.strategy_card is not None
         else None
     )
+    diff_md: str | None = None
+    if args.strategy_diff is not None:
+        base_path, cand_path = args.strategy_diff
+        base_summary = json.loads(base_path.read_text(encoding="utf-8"))
+        cand_summary = json.loads(cand_path.read_text(encoding="utf-8"))
+        diff_md = build_strategy_diff_markdown(
+            base_summary,
+            cand_summary,
+            baseline_name=_summary_display_name(base_summary, base_path.stem),
+            candidate_name=_summary_display_name(cand_summary, cand_path.stem),
+        )
     md = render_discovery_markdown(
-        payload, verdicts, reference=args.reference, strategy_card_md=card_md
+        payload,
+        verdicts,
+        reference=args.reference,
+        strategy_card_md=card_md,
+        strategy_diff_md=diff_md,
     )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)

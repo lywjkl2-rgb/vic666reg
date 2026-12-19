@@ -1,6 +1,6 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #52 (S17)` + `PR #53 (A17 Gemini 대행)` + `PR #54 (H18)` 병합 기준 (`CONTRACT v0.3.5` · 2026-12-19)  
+> **최신화 기준**: `PR #55 (S18)` + `PR #56 (A18 Gemini 대행)` + `PR #57 (H19)` 병합 기준 (`CONTRACT v0.3.5` · 2026-12-19)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
@@ -19,7 +19,7 @@
 
 ---
 
-## 1. 최신 코드 동기화 (`PR #52 + #53 + #54` 병합 후)
+## 1. 최신 코드 동기화 (`PR #55 + #56 + #57` 병합 후)
 
 ```bat
 cd %USERPROFILE%\vic666reg
@@ -62,3 +62,26 @@ python -m rl.ppo %OPT% --updates 25 --env-seed-start 46000000 --relay-pool runs/
 python -m rl.ppo %OPT% --updates 25 --env-seed-start 47000000 --init-weights runs/e17_t56/best_ppo.pt --out runs/e17_t1
 python -m rl.eval_compare runs/e17_t1 --env sim --stage medieval --difficulty prince --ppo-checkpoint best_ppo.pt --seed-start 270000 --eval-policy both --jobs 6 --output runs/e17_prince_eval.json
 ```
+
+---
+
+## 3. [Gate-F · PR #55+#56+#57 병합 후] `A18` RAM 절감 확인 + `S18`/`H19` 전략 비교 리포트 실측
+
+> **`A18` (PR #56) 적용 효과**: 다중 대형 풀(`contact + hp150 + hp75` 또는 `T56 + contact + hp150`) 실행 시 메인 프로세스의 훈련 `SnapshotPool` 상주 메모리(최대 ~300 MB)가 메타데이터 조회 직후 즉시 해제됩니다.
+
+### Step 1 — 기준선 30시드 전략 요약 JSON 생성 (`S18` · 왕자/신 기준선)
+
+```bat
+python -m sim.replay_inspector --stage medieval --difficulty prince --policy classic --seeds 0:30 --json runs/base_prince_classic_30.json
+python -m sim.replay_inspector --stage medieval --difficulty prince --policy conquest --seeds 0:30 --json runs/base_prince_conquest_30.json
+python -m sim.replay_inspector --stage medieval --difficulty prince --compare classic,conquest --seeds 0:30
+```
+
+### Step 2 — Gate-E/F 평가 JSON → 파격 전략 발굴 & 전략 비교 리포트 (`H19 --strategy-diff`)
+
+```bat
+python -m eval.discovery_report runs/e17_prince_eval.json --strategy-diff runs/base_prince_classic_30.json runs/base_prince_conquest_30.json --out runs/f19_discovery_report.md
+type runs\f19_discovery_report.md
+```
+
+- 공식 `deity` 평가(`runs/f19_deity_eval.json`) 진입 시에는 `--require-official` 플래그를 함께 붙여 L3 실전 브리핑 자격을 자동 판정합니다.
