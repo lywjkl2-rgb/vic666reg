@@ -1108,7 +1108,7 @@ class World:
             city["bld"].append("ANCIENT_WALLS")
 
     def _add_medieval_walls(self, city: dict[str, Any], add: int) -> None:
-        """CONTRACT v0.3: MEDIEVAL_WALLS on top of ANCIENT_WALLS -- wall pool max 300, +add current wall HP."""
+        """CONTRACT v0.3.5: MEDIEVAL_WALLS on top of ANCIENT_WALLS -- wall pool max 200, +add (100) current wall HP."""
         if "MEDIEVAL_WALLS" in city["bld"]:
             return
         city["bld"].append("MEDIEVAL_WALLS")

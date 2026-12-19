@@ -44,7 +44,7 @@ def _siege(env: Civ6EraEnv, medieval_walls: bool = True, seed: int = 5) -> tuple
     _clear_tile(w, ai["r"], ai["c"])
     w._add_walls(ai)
     if medieval_walls:
-        w._add_medieval_walls(ai, 200)
+        w._add_medieval_walls(ai, 100)  # S16 🔄 v0.3.5: +100 (pool 200)
     r, c = ai["r"] + DIRS[3][0], ai["c"] + DIRS[3][1]
     _clear_tile(w, r, c)
     uid = w.spawn_unit(PLAYER, w.MAN_AT_ARMS, r, c, near=False)
@@ -72,7 +72,7 @@ def _bombard_unit(w: World, city: dict, key: str) -> dict:
 
 
 # ---------------------------------------------------------------- (1) siege tower breach
-@pytest.mark.parametrize("medieval_walls,wall0", [(True, 300), (False, 100)])
+@pytest.mark.parametrize("medieval_walls,wall0", [(True, 200), (False, 100)])  # S16 🔄 v0.3.5: 200 (was 300)
 def test_siege_tower_sends_85_percent_to_the_city(menv: Civ6EraEnv, medieval_walls: bool, wall0: int) -> None:
     w, ai, maa = _siege(menv, medieval_walls)
     assert (ai["hp"], ai["wall_hp"]) == (200, wall0)
@@ -87,7 +87,7 @@ def test_rams_still_only_work_on_ancient_walls(menv: Civ6EraEnv) -> None:
     w, ai, maa = _siege(menv, medieval_walls=True)
     _support(w, ai, 0, w.RAM)
     _hit(w, maa, ai)
-    assert (ai["hp"], ai["wall_hp"]) == (200, 294)
+    assert (ai["hp"], ai["wall_hp"]) == (200, 194)  # S16 🔄 v0.3.5 (was 294)
     w2, ai2, maa2 = _siege(Civ6EraEnv({"stage": "medieval"}), medieval_walls=False)
     _support(w2, ai2, 0, w2.RAM)
     _hit(w2, maa2, ai2)
@@ -98,9 +98,9 @@ def test_tower_assault_captures_with_walls_standing(menv: Civ6EraEnv) -> None:
     w, ai, maa = _siege(menv, medieval_walls=True)
     _support(w, ai, 5, w.TOWER)
     ai["hp"] = 30
-    assert ai["wall_hp"] == 300
+    assert ai["wall_hp"] == 200  # S16 🔄 v0.3.5 (was 300)
     _hit(w, maa, ai)
-    # 0.85 * 40 = 34 > 30: the city falls with 294 wall HP left (capture resets HP to 50, walls to 0)
+    # 0.85 * 40 = 34 > 30: the city falls with 194 wall HP left (capture resets HP to 50, walls to 0)
     assert ai["owner"] == PLAYER and (maa["r"], maa["c"]) == (ai["r"], ai["c"])
     assert (ai["hp"], ai["wall_hp"]) == (50, 0)
     assert w.p["captured_ai_capitals"] == 1
@@ -169,15 +169,15 @@ def test_bombard_hits_walls_at_full_strength_without_counter(menv: Civ6EraEnv) -
     w, ai, _ = _siege(menv, medieval_walls=True)
     tre = _bombard_unit(w, ai, "TREBUCHET")
     w.ranged_attack(tre, ai["r"], ai["c"])
-    assert (ai["hp"], ai["wall_hp"], tre["hp"]) == (200, 260, 100)  # x1.0 to walls, no counter-attack
+    assert (ai["hp"], ai["wall_hp"], tre["hp"]) == (200, 160, 100)  # x1.0 to walls, no counter-attack (S16: was 260)
     ai["wall_hp"] = 0
     tre.update(attacked=False, mp=2)
     w.ranged_attack(tre, ai["r"], ai["c"])
     assert ai["hp"] == 160  # walls down: x1.0 to the city HP (normal ranged x0.5)
     xb = _bombard_unit(w, ai, "CROSSBOWMAN")
-    ai["wall_hp"] = 300
+    ai["wall_hp"] = 200  # S16 🔄 v0.3.5: pool 200 (was 300 -> 280)
     w.ranged_attack(xb, ai["r"], ai["c"])
-    assert ai["wall_hp"] == 280  # normal ranged stays x0.5
+    assert ai["wall_hp"] == 180  # normal ranged stays x0.5
 
 
 def test_bombard_is_weak_against_units(menv: Civ6EraEnv) -> None:
@@ -206,7 +206,7 @@ def test_bombard_through_the_action_mask(menv: Civ6EraEnv) -> None:
     tgt = [i for i, rr, cc in w.ranged_targets(tre) if (rr, cc) == (ai["r"], ai["c"])]
     assert tgt and obs["action_mask"][A_RANGED + tgt[0]]
     menv._apply(A_RANGED + tgt[0])
-    assert ai["wall_hp"] == 260
+    assert ai["wall_hp"] == 160  # S16 🔄 v0.3.5 (was 260)
 
 
 # ---------------------------------------------------------------- (3) Deity AI pacing

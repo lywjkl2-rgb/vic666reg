@@ -82,14 +82,14 @@ def test_walls_repair_only_after_three_undamaged_turns(menv: Civ6EraEnv) -> None
     assert ai["last_damaged_turn"] == NEVER_DAMAGED and w.wall_repair_ready(ai)
     t0 = w.turn
     _hit(w, maa, ai)
-    assert (ai["hp"], ai["wall_hp"], ai["last_damaged_turn"]) == (200, 294, t0)
+    assert (ai["hp"], ai["wall_hp"], ai["last_damaged_turn"]) == (200, 194, t0)  # S16 🔄 v0.3.5: pool 200 (was 294)
     for dt in (0, 1, 2):
         w.turn = t0 + dt
         w._heal_city(ai)
-        assert ai["wall_hp"] == 294, dt  # still inside the 3-turn cooldown
+        assert ai["wall_hp"] == 194, dt  # still inside the 3-turn cooldown
     w.turn = t0 + 3
     w._heal_city(ai)
-    assert ai["wall_hp"] == 300
+    assert ai["wall_hp"] == 200  # S16 🔄 v0.3.5: repair capped at 200 (was 300)
 
 
 def test_new_damage_restarts_the_cooldown(menv: Civ6EraEnv) -> None:
@@ -98,13 +98,13 @@ def test_new_damage_restarts_the_cooldown(menv: Civ6EraEnv) -> None:
     _hit(w, maa, ai)
     w.turn = t0 + 2
     _hit(w, maa, ai)  # damaged again on t0+2
-    assert (ai["wall_hp"], ai["last_damaged_turn"]) == (288, t0 + 2)
+    assert (ai["wall_hp"], ai["last_damaged_turn"]) == (188, t0 + 2)  # S16 🔄 v0.3.5 (was 288)
     w.turn = t0 + 4
     w._heal_city(ai)
-    assert ai["wall_hp"] == 288
+    assert ai["wall_hp"] == 188
     w.turn = t0 + 5
     w._heal_city(ai)
-    assert ai["wall_hp"] == 300  # 288 + 20, capped
+    assert ai["wall_hp"] == 200  # 188 + 20, capped at 200 (S16 🔄 v0.3.5, was 300)
 
 
 def test_city_hp_heals_first_and_walls_take_the_rest(menv: Civ6EraEnv) -> None:
@@ -299,7 +299,7 @@ def test_escorted_tower_still_breaches(menv: Civ6EraEnv) -> None:
     tower = _put(w, PLAYER, "SIEGE_TOWER", maa["r"], maa["c"])  # stacked on the attacking Man-at-Arms
     assert w.sup[maa["r"], maa["c"]] == tower["id"]
     _hit(w, maa, ai)
-    assert (ai["hp"], ai["wall_hp"]) == (166, 294)  # 85 / 15 split (CONTRACT v0.3.1)
+    assert (ai["hp"], ai["wall_hp"]) == (166, 194)  # 85 / 15 split (CONTRACT v0.3.1; S16 🔄 pool 200, was 294)
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical"])

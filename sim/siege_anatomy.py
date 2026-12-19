@@ -457,7 +457,8 @@ def _install_what_ifs(w: World, what_if: Sequence[str], counts: Counter[str]) ->
     - ``flanking``: Civ6 flanking (+2 per other unit of the attacker's side adjacent to the defending unit,
       melee only) and support (+2 per unit of the defender's side adjacent to it, melee and ranged); unit
       vs unit only (no bonus against or for cities), every owner.
-    - ``walls200``: medieval walls hold 200 HP in total instead of 300 (AI cities, at the probe start).
+    - ``walls200``: medieval walls hold 200 HP in total (AI cities, at the probe start). Since CONTRACT v0.3.5
+      (S16) this is the rule itself, so the switch changes nothing; kept for the S15 comparison.
     ``promotion`` and ``pillage`` are probe-army behaviours (see :func:`siege_probe`).
     """
     if "walls200" in what_if:

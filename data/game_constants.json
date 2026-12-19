@@ -457,7 +457,8 @@
       "bombard": 1.0,
       "bombard_vs_units_penalty": 17
     },
-    "medieval_walls_hp": 300,
+    "medieval_walls_hp": 200,
+    "_medieval_walls_hp_note": "S16 / CONTRACT v0.3.5 (🔄 의도된 변경): the wall pool of a city with MEDIEVAL_WALLS is Ancient Walls 100 + Medieval Walls 100 = 200 (was 300, the Renaissance Walls cumulative value). Sources: https://civilization.fandom.com/wiki/Ancient_Walls_(Civ6), https://civilization.fandom.com/wiki/Medieval_Walls_(Civ6) (Gathering Storm).",
     "defense": {
       "_formula": "max(min_strength, best_melee_cs_ever - best_melee_offset, garrison_base_cs) + capital_palace + hills + per_district * districts + ancient_walls (+ Deity AI combat bonus for AI majors)",
       "min_strength": 10,
