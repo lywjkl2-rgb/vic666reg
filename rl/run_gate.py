@@ -518,6 +518,22 @@ def execute(steps, opts, emit, stamp):
                         "Use positive target --updates and let run_gate manage --resume"
                     )
                 rows = list(read_log(log)) if log.is_file() and not opts.force else []
+                for flag, override, default in (
+                    ("--sil-eviction", opts.sil_eviction, "score"),
+                    ("--sil-max-per-episode", opts.sil_max_per_episode, 64),
+                ):
+                    key = flag[2:].replace("-", "_")
+                    requested = override
+                    if requested is None:
+                        requested = (
+                            type(default)(option(args, flag))
+                            if flag in args
+                            else default
+                        )
+                    if rows and rows[-1].get(key, default) != requested:
+                        raise ValueError(
+                            f"Resume requires matching {key}. Use a new --run-tag"
+                        )
                 completed = rows[-1]["iteration"] if rows else 0
                 expected_arch = opts.arch or (
                     option(args, "--arch") if "--arch" in args else None
@@ -577,6 +593,8 @@ def execute(steps, opts, emit, stamp):
                     ("--eval-policy", opts.eval_policy),
                     *layouts.items(),
                     ("--sil-coef", opts.sil_coef),
+                    ("--sil-eviction", opts.sil_eviction),
+                    ("--sil-max-per-episode", opts.sil_max_per_episode),
                     ("--shaping-coef", opts.shaping_coef),
                     ("--sil-max-per-seed", opts.sil_max_per_seed),
                     ("--weight-decay", opts.weight_decay),
@@ -663,7 +681,7 @@ def tag_outputs(steps, tag):
         redirects[original] = tagged
 
 
-def start_at(steps, name):
+def start_at(steps, name, init_weights=None):
     matches = [
         i
         for i, step in enumerate(steps)
@@ -676,7 +694,7 @@ def start_at(steps, name):
     current = steps[index]
     prior = next((s for s in reversed(steps[:index]) if s["module"] == "ppo"), None)
     if current["module"] == "ppo" and prior:
-        expected = Path(option(prior["args"], "--out")) / "best_ppo.pt"
+        expected = init_weights or Path(option(prior["args"], "--out")) / "best_ppo.pt"
         if not expected.is_file():
             raise ValueError(
                 f"--start-from-step {name} requires previous checkpoint {expected}"
@@ -684,6 +702,8 @@ def start_at(steps, name):
         args = current["args"]
         if "--init-weights" not in args:
             args.extend(["--init-weights", str(expected)])
+        elif init_weights:
+            args[args.index("--init-weights") + 1] = str(init_weights)
         elif Path(option(args, "--init-weights")) != expected:
             raise ValueError(f"Expected previous checkpoint {expected} for {name}")
     return steps[index:]
@@ -736,9 +756,11 @@ def main(argv=None):
     parser.add_argument(
         "--init-weights",
         type=Path,
-        help="Optional initial weights for Gate-G, Gate-H or Gate-I k1",
+        help="Initial weights for Gate-G/H/I k1 or the selected PPO start step",
     )
     parser.add_argument("--stop-on-gate-pass", action="store_true")
+    parser.add_argument("--sil-eviction", choices=("score", "episode_uniform"))
+    parser.add_argument("--sil-max-per-episode", type=int)
     parser.add_argument("--sil-balance-pools", action="store_true")
     parser.add_argument(
         "--sil-coef", type=float, help="Override PPO self-imitation coefficient"
@@ -764,6 +786,8 @@ def main(argv=None):
         parser.error("--updates must be positive")
     if opts.steps is not None and opts.steps < 1:
         parser.error("--steps must be positive")
+    if opts.sil_max_per_episode is not None and opts.sil_max_per_episode < 2:
+        parser.error("--sil-max-per-episode must be >= 2")
     if opts.sil_max_per_seed is not None and opts.sil_max_per_seed < 0:
         parser.error("--sil-max-per-seed must be nonnegative")
     if opts.sil_coef is not None and (
@@ -802,7 +826,7 @@ def main(argv=None):
     if opts.run_tag is not None:
         tag_outputs(steps, opts.run_tag)
     if opts.start_from_step is not None:
-        steps = start_at(steps, opts.start_from_step)
+        steps = start_at(steps, opts.start_from_step, opts.init_weights)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if opts.dry_run:
         execute(steps, opts, print, stamp)

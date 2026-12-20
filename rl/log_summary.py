@@ -74,6 +74,18 @@ def siege_table(rows):
 def rollout_summary(rows):
     """Weight by completed games or decisions, including non-evaluation updates."""
     lines = []
+    for key in (
+        "sil_eviction",
+        "sil_ep_len_median",
+        "sil_ep_len_max",
+        "sil_min_score",
+        "sil_pass_frac",
+    ):
+        if rows and key in rows[-1]:
+            value = rows[-1][key]
+            lines.append(
+                f"| {key} (최종) | {value if key == 'sil_eviction' else number(value)} |"
+            )
     drops = [
         r["sil_pending_dropped_steps"] for r in rows if "sil_pending_dropped_steps" in r
     ]
