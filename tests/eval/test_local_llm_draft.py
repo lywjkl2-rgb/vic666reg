@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 from pathlib import Path
 from typing import Self
@@ -261,3 +262,107 @@ def test_log_summary_jsonl_preserves_korean_without_parent_utf8_env(
     content = payload["messages"][1]["content"]
     assert "지표" in content and "값" in content
     assert "\ufffd" not in content
+
+
+def test_detect_task_id_and_owner_follow_agents_rules() -> None:
+    assert mod.detect_task_id("a33-timeout-bootstrap") == "A33"
+    assert mod.detect_task_id("s34-v04-cli") == "S34"
+    assert mod.detect_task_id("h38-stage35-audit") == "H38"
+    assert mod.detect_task_id("main") == "MAIN"
+    assert mod.detect_owner("S34") == "claude"
+    assert mod.detect_owner("A33") == "astra"
+    assert mod.detect_owner("H38") == "gemini"
+
+
+def test_detect_latest_log_and_last_summary_use_real_keys(tmp_path: Path) -> None:
+    old_log = tmp_path / "run_old" / "train.jsonl"
+    new_log = tmp_path / "run_new" / "train.jsonl"
+    old_log.parent.mkdir()
+    new_log.parent.mkdir()
+    old_log.write_text('{"iteration": 1}\n', encoding="utf-8")
+    new_log.write_text(
+        json.dumps(
+            {
+                "iteration": 70,
+                "fitness": 0.281,
+                "best_ppo_fitness": 0.3125,
+                "survival_rate": 0.97,
+                "sil_min_score": 0.46,
+                "sil_pending_dropped_steps": 17,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.utime(old_log, (1000, 1000))
+    os.utime(new_log, (2000, 2000))
+    latest = mod.detect_latest_log(tmp_path)
+    assert latest == new_log
+    summary = mod.detect_last_log_summary(latest)
+    assert "run_new:" in summary
+    assert "iteration=70" in summary
+    assert "best_ppo_fitness=0.3125" in summary
+    assert "sil_pending_dropped_steps=17" in summary
+
+
+def test_handoff_draft_zero_args_dry_run_auto_populates(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    with (
+        patch.object(mod, "detect_branch", return_value="a34-auto-test"),
+        patch.object(mod, "detect_base_ref", return_value="abc123def456"),
+        patch.object(mod, "detect_latest_log", return_value=None),
+    ):
+        code = mod.main(["handoff-draft", "--dry-run"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    content = payload["messages"][1]["content"]
+    assert "과제 ID: A34" in content
+    assert "담당: astra" in content
+    assert "작업 브랜치: a34-auto-test" in content
+    assert "기준 ref/커밋: abc123def456" in content
+    assert "수정 허용: rl/, tests/rl/" in content
+    assert "직전 로그 없음" in content
+
+
+def test_resolve_defaults_auto_sets_out_only_when_not_dry_run(
+    tmp_path: Path,
+) -> None:
+    sample_log = tmp_path / "run_a" / "train.jsonl"
+    sample_log.parent.mkdir()
+    sample_log.write_text('{"iteration": 1}\n', encoding="utf-8")
+    parser = mod.build_parser()
+    with patch.object(mod, "detect_latest_log", return_value=sample_log):
+        args_dry = mod.resolve_defaults(parser.parse_args(["log-summary", "--dry-run"]))
+        assert args_dry.log_file == sample_log
+        assert args_dry.out is None
+
+        args_real = mod.resolve_defaults(parser.parse_args(["log-summary"]))
+        assert args_real.log_file == sample_log
+        assert args_real.out is not None
+        assert args_real.out.name.startswith("log_summary_")
+        assert args_real.out.suffix == ".md"
+
+
+def test_pr_draft_zero_args_auto_detects_task_and_base(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    diff_file = tmp_path / "d.diff"
+    diff_file.write_text("+pass\n", encoding="utf-8")
+    with (
+        patch.object(mod, "detect_branch", return_value="h39-auto-pr"),
+        patch.object(mod, "detect_base_ref", return_value="1234567890ab"),
+    ):
+        code = mod.main(["pr-draft", "--diff-file", str(diff_file), "--dry-run"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "H39: ..." in payload["messages"][1]["content"]
+
+
+def test_log_summary_prompt_includes_rtx3050_budget_baselines() -> None:
+    _sys, user = mod._build_log_summary_prompt("| 지표 | 값 |", "train.jsonl", 4000)
+    assert "2560 MiB" in user
+    assert "4096 MiB" in user
+    assert "worker_torch=false" in user
+    assert "zero_city_rate=0" in user
+    assert "sil_unique_seeds=0" in user

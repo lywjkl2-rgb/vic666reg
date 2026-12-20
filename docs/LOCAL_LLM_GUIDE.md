@@ -192,19 +192,36 @@ ollama stop vic-docs
 
 외부 유료 API 호출 및 추가 패키지 없이 **loopback(`localhost` / `127.0.0.1` / `::1`) 전용**으로만 Ollama에 연결합니다. `:cloud` 태그 및 원본 게임/비밀 파일 확장자(`.sqlite`, `.civ6save`, `.xml`, `.dll`, `.env`)는 자동 차단합니다.
 
-```powershell
-# 1) Ollama 상태 점검 (GPU 학습 전 적재 모델 경보 포함)
+> 이제 **인자 없이 실행하면** 최신 `runs/**/train.jsonl`, 현재 git 브랜치·공통 조상 커밋, `AGENTS.md §2` 소유권 기본값, 출력 파일 경로(`runs\<prefix>_YYYYMMDD_HHMMSS.md`)를 자동 탐색합니다. 특정 값만 바꾸고 싶을 때 해당 옵션을 넘기면 수동 입력값이 우선 적용됩니다. Ollama를 호출하지 않고 전송될 요청 JSON만 미리 보려면 끝에 `--dry-run`을 붙이세요(stdout JSON 출력).
+
+```bat
+rem 1) Ollama 상태 점검 (GPU 학습 전 적재 모델 0건 확인용)
 .venv\Scripts\python.exe -m eval.local_llm_draft status
 
-# 2) train.jsonl 요약 → 제출 보고서 초안 (원본 수치 블록 자동 보존!)
-.venv\Scripts\python.exe -m eval.local_llm_draft log-summary --log-file runs\g20_s128_v32_k8_v2_s128_n14_cap_a30_1024\train.jsonl --out runs\draft_h37.md
+rem 2) 최신 train.jsonl 자동 탐색 -> 요약 초안 (runs\log_summary_YYYYMMDD_HHMMSS.md 자동 저장)
+.venv\Scripts\python.exe -m eval.local_llm_draft log-summary
 
-# 3) 현재 git diff 기반 PR 제목·본문 초안
-.venv\Scripts\python.exe -m eval.local_llm_draft pr-draft --task-id H37
+rem 3) 현재 브랜치/커밋 자동 탐색 -> PR 제목·본문 초안 (runs\pr_draft_YYYYMMDD_HHMMSS.md 자동 저장)
+.venv\Scripts\python.exe -m eval.local_llm_draft pr-draft
 
-# 4) AGENTS.md §4.5 5항목 인수인계 프롬프트 초안 (Ollama 미호출 페이로드 점검: --dry-run)
-.venv\Scripts\python.exe -m eval.local_llm_draft handoff-draft --task-id A33 --owner astra --branch a33-example --base-ref origin/main --allowed "rl/, tests/rl/" --forbidden "sim/, data/" --context "직전 실측 요약" --files "AGENTS.md, rl/sil.py" --verify "pytest -q tests/rl" --dry-run
+rem 4) AGENTS.md §4.5 5항목 인수인계 프롬프트 초안 (runs\handoff_YYYYMMDD_HHMMSS.md 자동 저장)
+.venv\Scripts\python.exe -m eval.local_llm_draft handoff-draft
 ```
+
+### 수동 덮어쓰기 옵션 (자동 탐색 대신 직접 지정하고 싶을 때만 사용)
+
+| 서브커맨드 | 생략 시 자동 채움 | 수동 지정 예시 |
+|---|---|---|
+| **`status`** | *(없음)* | 인자 변경 없이 그대로 실행 |
+| **`log-summary`** | `--log-file`=`runs/` 최신 `train.jsonl`, `--out`=`runs\log_summary_<시각>.md` | `--log-file runs\<런_폴더명>\train.jsonl --out runs\draft.md` *(또는 `--run-dir runs\<런_폴더명>`)* |
+| **`pr-draft`** | `--task-id`=브랜치 대문자 ID(`S34`/`A33`/`H39`), `--base-ref`=`merge-base`, `--out`=`runs\pr_draft_<시각>.md` | `--task-id H39 --base-ref origin/main --out runs\pr_h39.md` |
+| **`handoff-draft`** | `--branch`=현재 브랜치, `--task-id`=브랜치 ID, `--owner`=`S→claude / A→astra / H→gemini`, `--allowed`/`--forbidden`/`--files`/`--verify`=`AGENTS.md §2` 기본값, `--context`=최신 `train.jsonl` 마지막 줄, `--out`=`runs\handoff_<시각>.md` | `--task-id A34 --owner astra --context "핵심 요약" --dry-run` *(긴 내용은 `--context-file <경로>`)* |
+
+### Windows CMD 입력 팁 및 활용 권장
+
+- **줄바꿈·따옴표**: 여러 줄로 나눠 입력할 때 Windows CMD는 줄 끝에 `^`를, PowerShell은 `` ` ``를 사용합니다. 공백이나 쉼표가 들어가는 인자(`--allowed`, `--forbidden`, `--context`, `--files`, `--verify`)는 반드시 큰따옴표(`"..."`)로 감싸세요.
+- **작업별 효율화**: `handoff-draft`처럼 인자 8개 이상을 직접 채워야 하는 작업은 이미 맥락이 열려 있는 클라우드 AI 창에서 바로 생성하는 편이 빠르며, 로컬 LLM은 주로 **`log-summary` 원클릭 요약**이나 **오프라인·한도 절약 보조**에 활용하는 것을 권장합니다.
+- **GPU 학습 전 VRAM 회수**: 로컬 초안 생성 후 `rl.run_gate`를 실행하기 전에는 반드시 `ollama stop vic-docs` / `ollama stop vic-coder` 실행 후 `ollama ps` 공백(또는 `eval.local_llm_draft status` `OK`)을 확인하세요.
 
 > **VS Code / 터미널 에이전트 참고**: `Continue` 확장은 단일 파일 채팅 용도로 `vic-coder`와 연결 가능하나 오픈소스 코어 저장소가 2026년 중반 유지보수(읽기 전용) 상태로 전환되었습니다. `ollama launch opencode` 등 다중 파일 자율 에이전트는 공식 권장 컨텍스트가 `64,000+` 토큰이므로 4GB VRAM(`4K~8K`)에서는 단일 파일 작업 외에는 권장하지 않습니다.
 
