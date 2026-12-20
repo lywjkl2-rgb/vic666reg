@@ -8,9 +8,11 @@ verbatim ground-truth summaries so draft hallucinations are easy to catch.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import ipaddress
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -32,6 +34,38 @@ FORBIDDEN_SUFFIXES = frozenset(
     {".sqlite", ".sqlite3", ".db", ".civ6save", ".xml", ".dll", ".env"}
 )
 FORBIDDEN_NAME_TOKENS = ("credentials", "id_rsa", "api_key", "apikey", "secret")
+
+TASK_ID_RE = re.compile(r"^([sah]\d+)(?:[-_]|$)", re.IGNORECASE)
+LAST_LOG_KEYS = (
+    "iteration",
+    "fitness",
+    "best_ppo_fitness",
+    "survival_rate",
+    "sil_eviction",
+    "sil_min_score",
+    "sil_pass_frac",
+    "sil_pending_dropped_steps",
+)
+OWNERSHIP_DEFAULTS: dict[str, dict[str, str]] = {
+    "claude": {
+        "allowed": "sim/, data/, tests/sim/",
+        "forbidden": "rl/, tests/rl/, bridge/, eval/, tests/eval/, docs/CONTRACT_v*.md",
+        "files": "AGENTS.md, docs/HANDOFF.md",
+        "verify": "pytest -q tests/sim",
+    },
+    "astra": {
+        "allowed": "rl/, tests/rl/",
+        "forbidden": "sim/, data/, tests/sim/, bridge/, eval/, tests/eval/, docs/CONTRACT_v*.md",
+        "files": "AGENTS.md, docs/HANDOFF.md",
+        "verify": "pytest -q tests/rl",
+    },
+    "gemini": {
+        "allowed": "docs/, bridge/, eval/, tests/eval/",
+        "forbidden": "sim/, data/, tests/sim/, rl/, tests/rl/",
+        "files": "AGENTS.md, docs/HANDOFF.md",
+        "verify": "pytest -q tests/eval",
+    },
+}
 
 DRAFT_BANNER = (
     "> ⚠️ 확인 필요 — 로컬 LLM 자동 초안입니다. "
@@ -259,6 +293,11 @@ def _build_log_summary_prompt(
         f"아래 `{label}`의 원본 요약 표를 바탕으로 제출 보고서(`docs/submissions/H*.md`)용 "
         "짧은 한국어 초안을 작성해라.\n"
         "- 핵심 수치 3~5개를 정확히 인용\n"
+        "- 판정 기준(오판 금지): `cuda_peak_reserved` ≤ 2560 MiB(2.5 GB) 및 "
+        "`rss_bytes` ≤ 4096 MiB(4.0 GB)는 `✅ 통과`, `worker_torch=false`는 정상(`✅ 통과`), "
+        "`zero_city_rate=0`은 도시 전멸 0회로 정상(`✅ 통과`), "
+        "`overfit_gap = train_conq_rate - best_fitness`(최고/최종 fitness 차이와 구분), "
+        "`sil_unique_seeds=0`이면 SIL 비활성(`--sil-coef 0`)이므로 `sil_eviction=score`는 정상\n"
         "- 이상 징후 확인 항목(`sil_pending_dropped_steps`, `sil_pass_frac`, `sil_min_score`, "
         "`overfit_gap`, `worker_torch`, RAM/VRAM 피크) 점검\n"
         "- 원인이 불명확하면 추측하지 말고 `⚠️ 확인 필요`로 표기\n\n"
@@ -341,6 +380,146 @@ def _add_common_llm_args(
     parser.add_argument("--out", type=Path)
 
 
+def _run_git(*args: str) -> str:
+    """Return stripped git stdout, or empty string when git is unavailable."""
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            check=False,
+        )
+    except OSError:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
+def detect_latest_log(runs_dir: str | Path = "runs") -> Path | None:
+    """Return the most recently modified train.jsonl under runs_dir."""
+    root = Path(runs_dir)
+    if not root.exists():
+        return None
+    candidates = [p for p in root.rglob("train.jsonl") if p.is_file()]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def detect_branch() -> str:
+    """Return current lowercase git branch name, falling back to 'main'."""
+    branch = _run_git("rev-parse", "--abbrev-ref", "HEAD")
+    return branch.lower() if branch and branch != "HEAD" else "main"
+
+
+def detect_task_id(branch: str | None = None) -> str:
+    """Extract uppercase task ID (e.g. A33, S34, H39) from branch name."""
+    raw = (branch if branch is not None else detect_branch()).strip()
+    match = TASK_ID_RE.match(raw)
+    if match:
+        return match.group(1).upper()
+    return raw.upper() if raw else "TASK"
+
+
+def detect_owner(task_id: str | None = None) -> str:
+    """Map task ID prefix (S/A/H) to AGENTS.md §2 owner."""
+    prefix = (task_id or "").strip().upper()[:1]
+    if prefix == "S":
+        return "claude"
+    if prefix == "A":
+        return "astra"
+    return "gemini"
+
+
+def detect_base_ref(default_branch: str = "main") -> str:
+    """Return short merge-base SHA against main (or origin/main), else HEAD~1."""
+    for target in (default_branch, f"origin/{default_branch}"):
+        merge_base = _run_git("merge-base", "HEAD", target)
+        if merge_base:
+            return merge_base[:12]
+    return "HEAD~1"
+
+
+def detect_changed_files(base_ref: str) -> str:
+    """Return comma-separated changed file paths against base_ref or worktree."""
+    diff_out = _run_git("diff", "--name-only", base_ref)
+    if diff_out:
+        return ", ".join(line.strip() for line in diff_out.splitlines() if line.strip())
+    status_out = _run_git("status", "--porcelain")
+    files = [line[3:].strip() for line in status_out.splitlines() if len(line) > 3]
+    return ", ".join(files)
+
+
+def detect_last_log_summary(log_file: Path | None) -> str:
+    """Summarize the last JSONL row of train.jsonl using vic666reg metric keys."""
+    if log_file is None or not log_file.exists():
+        return "직전 로그 없음"
+    lines = [
+        ln.strip()
+        for ln in log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        if ln.strip()
+    ]
+    if not lines:
+        return f"{log_file.parent.name}: 로그 비어 있음"
+    last = lines[-1]
+    try:
+        data = json.loads(last)
+    except json.JSONDecodeError:
+        return f"{log_file.parent.name}: {last[:160]}"
+    if not isinstance(data, dict):
+        return f"{log_file.parent.name}: {last[:160]}"
+    picked = [f"{key}={data[key]}" for key in LAST_LOG_KEYS if key in data]
+    if picked:
+        return f"{log_file.parent.name}: " + ", ".join(picked)
+    return f"{log_file.parent.name}: {last[:160]}"
+
+
+def default_out_path(prefix: str, runs_dir: str | Path = "runs") -> Path:
+    """Return runs/<prefix>_YYYYMMDD_HHMMSS.md."""
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    return Path(runs_dir) / f"{prefix}_{stamp}.md"
+
+
+def resolve_defaults(args: argparse.Namespace) -> argparse.Namespace:
+    """Fill omitted CLI arguments from local git state and latest train.jsonl."""
+    if args.command == "log-summary":
+        if args.log_file is None and args.run_dir is None:
+            latest = detect_latest_log()
+            if latest is None:
+                raise FileNotFoundError(
+                    "runs/ 하위에서 train.jsonl을 찾지 못했습니다. --log-file을 지정하세요."
+                )
+            args.log_file = latest
+        if not args.dry_run and args.out is None:
+            args.out = default_out_path("log_summary")
+    elif args.command == "pr-draft":
+        branch = detect_branch()
+        args.task_id = args.task_id or detect_task_id(branch)
+        args.base_ref = args.base_ref or detect_base_ref()
+        if not args.dry_run and args.out is None:
+            args.out = default_out_path("pr_draft")
+    elif args.command == "handoff-draft":
+        args.branch = (args.branch or detect_branch()).lower()
+        args.task_id = args.task_id or detect_task_id(args.branch)
+        args.owner = args.owner or detect_owner(args.task_id)
+        ownership = OWNERSHIP_DEFAULTS[args.owner]
+        args.base_ref = args.base_ref or detect_base_ref()
+        args.allowed = args.allowed or ownership["allowed"]
+        args.forbidden = args.forbidden or ownership["forbidden"]
+        args.files = args.files or ownership["files"]
+        args.verify = args.verify or ownership["verify"]
+        if not args.context and args.context_file is None:
+            args.context = detect_last_log_summary(detect_latest_log())
+        if not args.dry_run and args.out is None:
+            args.out = default_out_path("handoff")
+    return args
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -365,9 +544,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pr = sub.add_parser("pr-draft", help="Draft a PR title and body from git diff.")
     p_pr.add_argument(
-        "--task-id", required=True, help="Task ID prefix such as H37 or A33."
+        "--task-id",
+        default=None,
+        help="Task ID prefix such as H37 or A33 (auto-detected from branch if omitted).",
     )
-    p_pr.add_argument("--base-ref", default="HEAD", help="Git ref passed to git diff.")
+    p_pr.add_argument(
+        "--base-ref",
+        default=None,
+        help="Git ref passed to git diff (auto-detected merge-base if omitted).",
+    )
     p_pr.add_argument(
         "--diff-file", type=Path, help="Optional pre-saved diff text file."
     )
@@ -376,18 +561,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff = sub.add_parser(
         "handoff-draft", help="Draft an AGENTS.md §4.5 handoff block."
     )
-    p_handoff.add_argument("--task-id", required=True)
+    p_handoff.add_argument("--task-id", default=None)
     p_handoff.add_argument(
-        "--owner", required=True, choices=("claude", "astra", "gemini")
+        "--owner", default=None, choices=("claude", "astra", "gemini")
     )
-    p_handoff.add_argument("--branch", required=True)
-    p_handoff.add_argument("--base-ref", required=True)
-    p_handoff.add_argument("--allowed", required=True)
-    p_handoff.add_argument("--forbidden", required=True)
+    p_handoff.add_argument("--branch", default=None)
+    p_handoff.add_argument("--base-ref", default=None)
+    p_handoff.add_argument("--allowed", default=None)
+    p_handoff.add_argument("--forbidden", default=None)
     p_handoff.add_argument("--context", default="")
     p_handoff.add_argument("--context-file", type=Path)
-    p_handoff.add_argument("--files", required=True)
-    p_handoff.add_argument("--verify", required=True)
+    p_handoff.add_argument("--files", default=None)
+    p_handoff.add_argument("--verify", default=None)
     _add_common_llm_args(p_handoff, DEFAULT_DOCS_MODEL, DEFAULT_DOCS_NUM_CTX)
 
     p_ask = sub.add_parser("ask", help="Send one bounded prompt to local Ollama.")
@@ -407,6 +592,7 @@ def main(argv: list[str] | None = None) -> int:
             _emit_output(render_status(args.endpoint, args.timeout), None)
             return 0
 
+        args = resolve_defaults(args)
         verbatim_section = ""
         if args.command == "log-summary":
             summary_text = load_log_summary_text(

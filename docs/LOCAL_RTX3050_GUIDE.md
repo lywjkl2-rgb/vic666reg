@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #106 (A33)` · `H38` 검증 기준 (`CONTRACT v0.4` · 25차 `GPU-23` 즉시 실행 준비 완료 · 2026-12-21)  
+> **최신화 기준**: `PR #106 (A33)` · `PR #107 (S34)` · `PR #108 (H38)` · `H39` 검증 기준 (`CONTRACT v0.4` · 36단계 `A34 --arch v3` 편성 완료 · 2026-12-21)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~24차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~26차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -17,11 +17,13 @@
 | 21차 | Gate-G 128/32 `v2` + `nearest_14_10` + `--lr-max 5e-5` | `82.0 MiB` | `2486.01 MiB` | `k1` 5회(`0.594`) → `k2` 5회(`0.625`) → `k4` 50회(`0.531`, `overfit_gap=-0.140`), `k8` `0.250` | ✅ 통과 (`k1·k2·k4`) / ❌ 실패 (`k8`) |
 | 22차 | Gate-G 128/32 `v2` + `v0.4` 번들 + `--sil-coef 0.05` (`steps=512`) | `82.0 MiB` | `2500.80 MiB` | **전 단계 최고치!** `k1` `0.781` · `k2` `0.719` · `k4` 10회(`0.469`) · **`k8` `0.3125`** (로컬 T16 `11/32=34.4%`!) → `u40→u70` `PASS` `15→44%` 수동화로 `0.156` 하락 | ✅ 통과 (`k1·k2·k4` + 번들 우위) / ❌ 실패 (`k8`) |
 | 23차 | Gate-G 128/32 `v2` + 번들 + `--sil-coef 0.05` + `A30` (`steps=1024`, `16 MB`) | `82.0 MiB` | `2615.14 MiB` | `best=0.250(35회)→0.094(70회)`, `drops=40,973`, `SILBuffer` min-heap 꼬리 절단(`19~33`스텝) 규명 | ❌ 실패 (`A32` `episode_uniform` 개발) |
-| **24차** | **Gate-G 128/32 `v2` + 번들 + `A31(32 MB)` + `A32(episode_uniform, steps=512)`** | **`82.0 MiB`** (예산 3.2%) | **`2501.69 MiB`** (`worker_torch=false`) | `ep_len 64/64`, `min_score 0.464`, `drops 40,973→17` 정상 확인. 그러나 `best=0.250(55회)→0.1875(70회)`, `when_move_only` `FORTIFY 49.4~51.5%`. **`H37` 배치 실측으로 진짜 근본 원인 확정**: `bootstrap_on_truncation=True`로 88% 타임아웃 실패 시 `V_to_end=+0.41~+0.45`, `V_loss=+0.42~+0.50` 영구 팽창(타임아웃 무페널티!) + `rewards.py:80` PBRS 타임아웃 함정 + `--init-weights` 엔트로피 `0.020` 리셋! | ❌ 실패 (**크리틱 타임아웃 팽창 확정** → **25차 `A33`!**) |
+| 24차 | Gate-G 128/32 `v2` + 번들 + `A31(32 MB)` + `A32(episode_uniform, steps=512)` | `82.0 MiB` | `2501.69 MiB` | `ep_len 64/64`, `drops 40,973→17` 정상 확인. `H37`으로 `bootstrap=True` 크리틱 타임아웃 팽창(`Vto +0.44` → `FORTIFY 51.5%`) 확정 → `A33` 개발 | ❌ 실패 (`A33` 개발) |
+| **25차** | **Gate-G 128/32 `v2` + `A33` (`--no-bootstrap-on-truncation --entropy-coef 0.005 --sil-coef 0.05`)** | `82.0 MiB` | `~2500 MiB` | **`Vto +0.44→+0.014` · `FORTIFY 51.5%→3.5%` 완치!** `pool 0` `171/962 (17.8%)`, `best=0.3125(35회)→0.28125(70회)`. 단 낮아진 `V`가 unclipped SIL `PASS`를 `34.4%`로 팽창 | ❌ 실패 (`sil=0` A/B 검증으로 이행) |
+| **26차** | **Gate-G 128/32 `v2` + `A33` (`--no-bootstrap-on-truncation --entropy-coef 0.005 --sil-coef 0`)** | **`82.0 MiB`** (예산 3.2%) | **`2453.77 MiB`** (`worker_torch=false`) | **`pool 0` 역대 최고 `201/1029 (19.53%, 지속 137승, u41-50 25.2%)`**, `RANGED ATK 89.6%`, `PASS 15.3%`, `FORT 6.4%`, `Vto +0.0053`. 그러나 `best=0.21875`. **`H39` 공간 해부로 진짜 구조 병목 확정**: `v2`가 `MELEE ADJ ATK_CAP 48~67%`(`MOVE_AWAY 27~44%`), `dist 4..8 CLOSER 31~35%`(무작위 수준), `pingpong 23~32%`, `a1 31% vs a5 4%` 고정 방향 편향에 갇힘! | ❌ 실패 (**`v2` 공간-행동 병목 확정 → 36단계 `A34 --arch v3`!**) |
 
 ---
 
-## 1. [재부팅 후 처음부터 실행 · `A33` 병합 직후 25차 `GPU-23` 본 돌파 예정]
+## 1. [재부팅 후 처음부터 실행 · `A34 (--arch v3)` 병합 직후 27차 `GPU-25` 본 돌파 예정]
 
 ### Step 1. CMD 열기 → 저장소 경로 이동 → 최신 `main` 확인
 ```bat
@@ -43,28 +45,26 @@ ollama stop vic-docs
 nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 ```
 
-### Step 3. 25차 `GPU-23` (`A33` PR 병합 직후 실행!)
-- **왜 `A33` 병합을 기다려야 하는가? (`H37` RTX 3050 실측 증거)**:
-  - 현재 `main`에서는 `bootstrap_on_truncation=True` 때문에 16턴 타임아웃(88%)의 종료 가치가 `0.0`이 아니라 **`+0.44`**로 부트스트랩되고, `--no-bootstrap-on-truncation`만 단독으로 켜면 `rl/rewards.py:80`이 `HP=200` 무피해 타임아웃에 `+0.05` 공짜 보너스를 주는 숨은 함정이 있습니다.
-  - **35단계 `A33`** 에서 ① `rl/rewards.py:80` 타임아웃 PBRS 수정, ② `rl/run_gate.py` `--no-bootstrap-on-truncation` 전달, ③ 옵트인 `--entropy-coef 0.005`, ④ `rollout_v_timeout_end` 계측이 병합되면 아래 25차 CMD(`A33` 드라이런 검증 후 확정)를 바로 실행합니다:
+### Step 3. 27차 `GPU-25` (`A34` PR 병합 직후 실행!)
+- **왜 `A34 (--arch v3)` 병합을 기다려야 하는가? (`H39` CUDA 32시드 실측 증거)**:
+  - `A33` + `sil=0`으로 `FORTIFY`(51%→6%)·`PASS`(34%→15%)·크리틱 타임아웃 팽창(`+0.44→+0.005`)을 모두 완치했으나, `EntityAttentionPolicy (v2)`는 `local_map`에 유닛·도시 채널이 없고 6방향 이동/근접(`a1..a6`)을 비구조 MLP로 매핑하기 때문에 **적 수도 인접 시 `27~44%` 이탈**, **`dist 4..8` `CLOSER 31~35%` 무작위 배회**, **`23~32%` 핑퐁**에 구조적으로 갇혀 있습니다.
+  - **36단계 `A34`** 에서 ① `17×17` 공간 엔티티 스캐터 + 6방향 가중치 공유 액션 헤드(`--arch v3`), ② `--critic-warmup-updates`, ③ `--sil-max-adv`가 병합되면, `v3`를 처음부터 `--no-bootstrap-on-truncation`으로 **`k1 → k2 → k4 → k8 → assembly → contact`** 일괄 돌파에 투입합니다(`A34` 드라이런 검증 후 확정):
 
 ```bat
-rem [A33 PR 병합 직후] 25차 GPU-23 드라이런 확인 후 --dry-run 제거하고 실행
+rem [A34 PR 병합 직후] 27차 GPU-25 드라이런 확인 후 --dry-run 제거하고 실행
 .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
-  --start-from-step g20_k8 --run-tag a33_r25 ^
-  --init-weights runs\g20_s128_v32_k8_v2_s128_n14_cap\best_ppo.pt ^
-  --arch v2 --steps 512 --updates 70 ^
+  --arch v3 --run-tag a34_r27_v3 --steps 512 --updates 70 ^
   --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
   --no-bootstrap-on-truncation --entropy-coef 0.005 ^
   --sil-eviction episode_uniform --sil-max-per-episode 64 ^
-  --sil-balance-pools --sil-max-per-seed 4 --sil-coef 0.05 ^
+  --sil-balance-pools --sil-max-per-seed 4 --sil-coef 0.02 --sil-max-adv 0.3 ^
   --shaping-coef 0.05 --weight-decay 0.0001 ^
-  --lr 3e-5 --lr-max 5e-5 --eval-policy greedy --stop-on-gate-pass
+  --lr 1e-4 --lr-max 1e-4 --eval-policy greedy --stop-on-gate-pass
 ```
 
-> **실행 후 확인 포인트 (`H38` 감사 예정)**:
-> - `runs\g20_s128_v32_k8_a33_r25\train.jsonl`의 `rollout_v_timeout_end` (`+0.44 → ~0.00` 정상화 여부!), `rollout_v_mean`, `sil_pass_frac`, `best_fitness`
-> - 학습 종료 후 Ollama를 다시 켤 경우, 시작 메뉴에서 **Ollama**를 실행하면 5개 최적화 환경변수가 자동 적용됩니다.
+> **실행 후 확인 포인트 (`H40` 감사 예정)**:
+> - `eval.local_llm_draft log-summary`로 최신 `train.jsonl` 자동 요약 생성(학습 완료 후 Ollama 실행 시 VRAM 여유 확인)
+> - `S35` 전술 기하 감사로 `v3`의 `MELEE ADJ ATK_CAP` (`48~67% → 90%+`), `dist 4..8 CLOSER` (`31~35% → 65%+`), `pingpong` (`23~32% → <10%`) 개선 폭 검증!
 
 ---
 
@@ -75,6 +75,6 @@ rem 1) Gate-G 완주 체크포인트 vs 18차 legacy 공식 신(deity) T1 동일
 .venv\Scripts\python.exe -m rl.eval_compare --extra-checkpoints bundle=runs/g20_s128_v32_contact_<RUN_TAG>/best_ppo.pt,legacy=runs/g20_s64_v32_k1_v2_s64/best_ppo.pt --env sim --stage medieval --difficulty deity --seed-start 276000 --eval-policy greedy --jobs 2 --output runs/ab_s128_bundle_vs_legacy_deity.json
 .venv\Scripts\python.exe -m eval.discovery_report runs/ab_s128_bundle_vs_legacy_deity.json --require-official --out runs/ab_s128_bundle_vs_legacy_deity.md
 
-rem 2) Gate-H (king · Gate-G 완주 체크포인트 승계) 사전 확인
-.venv\Scripts\python.exe -m rl.run_gate --preset gate_h --train-size 128 --val-size 32 --arch v2 --run-tag <RUN_TAG> --updates 70 --steps 512 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 --eval-policy greedy --init-weights runs/g20_s128_v32_contact_<RUN_TAG>/best_ppo.pt --lr 3e-5 --lr-max 5e-5 --sil-coef 0.05 --sil-balance-pools --sil-max-per-seed 4 --weight-decay 1e-4 --shaping-coef 0.05 --stop-on-gate-pass --post-eval --dry-run
+rem 2) Gate-H (king · Gate-G 완주 체크포인트 승계 · S34 권고: 기본 마감 4/6/10/16/18/22/30 + v0.4 번들 유지) 사전 확인
+.venv\Scripts\python.exe -m rl.run_gate --preset gate_h --train-size 128 --val-size 32 --arch v3 --run-tag <RUN_TAG> --updates 70 --steps 512 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 --no-bootstrap-on-truncation --entropy-coef 0.005 --eval-policy greedy --init-weights runs/g20_s128_v32_contact_<RUN_TAG>/best_ppo.pt --lr 3e-5 --lr-max 5e-5 --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-coef 0.02 --sil-max-adv 0.3 --sil-balance-pools --sil-max-per-seed 4 --weight-decay 1e-4 --shaping-coef 0.05 --stop-on-gate-pass --post-eval --dry-run
 ```
