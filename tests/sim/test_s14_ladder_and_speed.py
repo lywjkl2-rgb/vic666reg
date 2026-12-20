@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from bridge.classic_policy import VICClassicPolicy
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
 from sim.replay_inspector import builtin_policy
 from sim.snapshot_pool import (
@@ -174,7 +174,7 @@ def test_ladder_snapshots_enter_the_pool(ladder: dict[int | None, dict[str, Any]
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
 def test_deity_fingerprints_unchanged(stage: str) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    env = Civ6EraEnv({"stage": stage})
+    env = Civ6EraEnv({"stage": stage, **LEGACY_OBS_LAYOUTS})  # S33: pinned pre-v0.4 fingerprints
     out = {}
     for name in ("random", "classic"):
         for s in range(n):

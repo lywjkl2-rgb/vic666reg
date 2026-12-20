@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
 from sim.rules import DIFFICULTY_CHOICES
 
@@ -33,12 +33,13 @@ def _peak_rss_mb() -> float | None:
 
         r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         return r / 1024.0 if sys.platform != "darwin" else r / (1024.0 * 1024.0)
-    except Exception:  # pragma: no cover - Windows
+    except Exception:  # noqa: BLE001  # pragma: no cover - Windows
         return None
 
 
 def run_benchmark(episodes: int = 100, seed: int = 0, config: dict[str, Any] | None = None) -> dict[str, Any]:
-    env = Civ6EraEnv(config)
+    # S33: benchmark continuity -- "legacy" observation layouts unless ``config`` names a layout.
+    env = Civ6EraEnv({**LEGACY_OBS_LAYOUTS, **(config or {})})
     policy = VICRandomPolicy(seed)
     step_time = 0.0
     reset_time = 0.0
@@ -68,7 +69,7 @@ def run_benchmark(episodes: int = 100, seed: int = 0, config: dict[str, Any] | N
                 done = bool(term or trunc)
                 if not done and not obs["action_mask"].any():
                     empty_masks += 1
-        except Exception:  # pragma: no cover - surfaced in report
+        except Exception:  # noqa: BLE001  # pragma: no cover - surfaced in report
             errors += 1
             continue
         total_steps += steps

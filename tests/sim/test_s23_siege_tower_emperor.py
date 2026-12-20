@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from bridge.classic_policy import VICClassicConquestPolicy
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.hexgrid import dist
 from sim.siege_anatomy import (
     BREACH_BASE,
@@ -43,7 +43,7 @@ SEED_EARLY = 1_600_017  # emperor: assembly on T37 (ancient walls), close enough
 
 
 def _env() -> Civ6EraEnv:
-    return Civ6EraEnv({"stage": "medieval", "difficulty": "emperor"})
+    return Civ6EraEnv({"stage": "medieval", "difficulty": "emperor", **LEGACY_OBS_LAYOUTS})
 
 
 @cache

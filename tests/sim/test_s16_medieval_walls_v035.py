@@ -20,7 +20,7 @@ import pytest
 
 from bridge.classic_policy import VICClassicPolicy
 from eval.contract_checker import verify_env_contract
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
 from sim.replay_inspector import builtin_policy
 from sim.rules import load_rules
@@ -145,7 +145,7 @@ def test_contract_checker_medieval() -> None:
 
 # ---------------------------------------------------------------- deity fingerprints
 def _stage_digest(stage: str, n: int) -> tuple[str, dict[str, str]]:
-    env = Civ6EraEnv({"stage": stage})
+    env = Civ6EraEnv({"stage": stage, **LEGACY_OBS_LAYOUTS})  # S33: pinned pre-v0.4 fingerprints
     out: dict[str, str] = {}
     for name in ("random", "classic"):
         for s in range(n):

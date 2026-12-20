@@ -239,25 +239,30 @@ def test_run_relay_anatomy_is_deterministic_and_headroom() -> None:
 
 # ---------------------------------------------------------------- ⑤ CONTRACT v0.4 promotion probes (read only)
 def test_v04_config_probe_reports_todays_behaviour() -> None:
+    # S33 🔄: after A31 (explicit legacy in rl.obs_layout) and the S33 default promotion (plan B: keys always kept)
     p = v04_config_probe(steps=120)
-    assert p["default"]["units_layout"] == p["default"]["cities_layout"] == "legacy"
-    assert p["default"]["config_layout_keys"] == p["legacy"]["config_layout_keys"] == []
-    assert p["bundle"]["config_layout_keys"] == ["obs_cities_layout", "obs_units_layout"]
+    assert (p["default"]["units_layout"], p["default"]["cities_layout"]) == ("nearest_14_10", "cap_reserve_1")
+    assert (p["legacy"]["units_layout"], p["legacy"]["cities_layout"]) == ("legacy", "legacy")
+    keys = ["obs_cities_layout", "obs_units_layout"]
+    assert p["default"]["config_layout_keys"] == p["legacy"]["config_layout_keys"] == keys
+    assert p["bundle"]["config_layout_keys"] == keys
     assert p["state_hash_equal"] and p["snapshot_config_equal"] and p["snapshot_config_layout_keys"] == []
-    assert p["default_equals_legacy_obs"]
-    assert p["with_layouts_legacy_keys"] == [] and not p["legacy_agent_pinned"]  # H33 finding, pinned
-    assert p["with_layouts_bundle_keys"] == ["obs_cities_layout", "obs_units_layout"]
+    assert p["default_equals_bundle_obs"] and not p["default_equals_legacy_obs"]
+    assert p["legacy_obs_keys_differ"] == ["units"] and p["bundle_obs_keys_differ"] == []
+    assert p["with_layouts_legacy_keys"] == keys and p["legacy_agent_pinned"]  # A31: was False (H33 finding)
+    assert p["with_layouts_bundle_keys"] == keys
 
 
 def test_v04_inventory_finds_the_known_sites() -> None:
     inv = v04_migration_inventory(str(ROOT))
     by_file = inv["by_file"]
     assert by_file["sim/env.py"]["layout_key_pop"] == 2
-    assert by_file["rl/obs_layout.py"]["layout_key_pop"] == 2
+    assert "layout_key_pop" not in by_file.get("rl/obs_layout.py", {})  # S33 🔄: A31 stopped popping "legacy"
     assert by_file["rl/ppo.py"]["legacy_fallback"] >= 3
     assert by_file["rl/run_gate.py"]["legacy_fallback"] >= 1
     assert by_file["tests/sim/test_s16_medieval_walls_v035.py"]["fingerprint_pin"] == 1
-    assert by_file["tests/sim/test_s30_obs_cities_layout.py"]["layout_key_absent_check"] >= 2
+    # S33 🔄 (was >= 2): only the snapshot-config check remains (env.config now always keeps the keys)
+    assert by_file["tests/sim/test_s30_obs_cities_layout.py"]["layout_key_absent_check"] >= 1
     assert {h["owner"] for h in inv["hits"] if h["path"].startswith("rl/")} == {"A"}
     assert {h["owner"] for h in inv["hits"] if h["path"].startswith("tests/sim/")} == {"S"}
     assert not any(h["path"] == "sim/obs_audit.py" for h in inv["hits"])
@@ -272,11 +277,12 @@ def test_contact_start_regen_diff_is_deterministic() -> None:
 
 
 # ---------------------------------------------------------------- ⑥ default env and deity 90/90 fingerprints
-def test_default_env_layouts_are_legacy() -> None:
+def test_default_env_layouts_are_the_v04_bundle() -> None:
+    # S33 🔄 (was test_default_env_layouts_are_legacy): bundle default, keys always kept in env.config (plan B)
     env = Civ6EraEnv({"stage": "medieval"})
-    assert env.obs_units_layout == "legacy" and env.obs_cities_layout == "legacy"
-    assert "obs_cities_layout" not in env.config and "obs_units_layout" not in env.config
-    assert "obs_units_layout" not in relay_env().config
+    assert env.obs_units_layout == "nearest_14_10" and env.obs_cities_layout == "cap_reserve_1"
+    assert env.config["obs_units_layout"] == "nearest_14_10" and env.config["obs_cities_layout"] == "cap_reserve_1"
+    assert relay_env().config["obs_units_layout"] == relay_env().config["obs_cities_layout"] == "legacy"
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])

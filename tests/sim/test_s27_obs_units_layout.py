@@ -27,10 +27,11 @@ SEED_CLEAN = 1_400_003  # prince medieval: capital taken on T47 with 9 own units
 SEED_FULL = 1_400_006  # prince medieval: capital taken on T48 with 31 own units (2 enemies next to it)
 
 
-def _env(layout: str | None = None, difficulty: str = "prince") -> Civ6EraEnv:
-    cfg: dict[str, Any] = {"stage": "medieval", "difficulty": difficulty}
-    if layout is not None:
-        cfg["obs_units_layout"] = layout
+def _env(layout: str = "legacy", difficulty: str = "prince") -> Civ6EraEnv:
+    # S33: the reference env names "legacy" explicitly (the CONTRACT v0.4 default is now the bundle); cities stay
+    # legacy so this file keeps testing the units layout alone.
+    cfg: dict[str, Any] = {"stage": "medieval", "difficulty": difficulty, "obs_units_layout": layout,
+                           "obs_cities_layout": "legacy"}
     return Civ6EraEnv(cfg)
 
 
@@ -39,7 +40,7 @@ def _obs_bytes(obs: Any, skip: tuple[str, ...] = ()) -> bytes:
 
 
 def _lockstep(seed: int, layout: str) -> list[tuple[Any, Any, Any, Any]]:
-    """Play ``seed`` with the conquest baseline on a default env and replay the same actions on ``layout``."""
+    """Play ``seed`` with the conquest baseline on a legacy env and replay the same actions on ``layout``."""
     a, b = _env(), _env(layout)
     oa, _ = a.reset(seed=seed)
     ob, _ = b.reset(seed=seed)
@@ -61,10 +62,13 @@ def _lockstep(seed: int, layout: str) -> list[tuple[Any, Any, Any, Any]]:
 
 
 # ---------------------------------------------------------------- ① legacy byte-identical
-def test_legacy_is_the_default_and_byte_identical() -> None:
-    envs = [_env(), _env("legacy"), _env("LEGACY")]
+def test_explicit_legacy_is_byte_identical_and_kept_in_config() -> None:
+    # S33 🔄 (was test_legacy_is_the_default_and_byte_identical): "legacy" is no longer the default; an explicit
+    # "legacy" (any case) is kept in env.config (S32 §3.3 plan B) and still gives byte-identical legacy envs.
+    envs = [_env(), _env("LEGACY"), _env("Legacy")]
     for e in envs:
-        assert e.obs_units_layout == "legacy" and "obs_units_layout" not in e.config
+        assert e.obs_units_layout == "legacy" and e.config["obs_units_layout"] == "legacy"
+    assert Civ6EraEnv({"stage": "medieval"}).obs_units_layout == "nearest_14_10"
     assert envs[0].config == envs[1].config == envs[2].config
     obs = [e.reset(seed=SEED_CLEAN)[0] for e in envs]
     pol = VICClassicConquestPolicy().select_action

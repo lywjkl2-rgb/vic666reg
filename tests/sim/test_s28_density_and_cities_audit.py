@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from bridge.classic_policy import VICClassicConquestPolicy
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.obs_audit import (
     baseline_scores,
     cities_cut_scan,
@@ -39,7 +39,7 @@ NEAREST_FINGERPRINTS = {  # expected v0.4 values if nearest_14_10 became the def
 
 @cache
 def _k1() -> tuple[dict[str, Any], tuple[int, int]]:
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince"})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", **LEGACY_OBS_LAYOUTS})
     info: dict[str, Any] = {}
     out = play_to_capture_countdown(env, VICClassicConquestPolicy().select_action, SEED_K1, max_turn=79, info=info)
     snap = out[1]
@@ -73,8 +73,9 @@ def test_trace_density_is_deterministic_and_read_only() -> None:
 
 def test_layout_never_changes_the_game_or_the_cities_rows() -> None:
     snap, _tgt = _k1()
-    a = Civ6EraEnv({"stage": "medieval", "difficulty": "prince"})
-    b = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", "obs_units_layout": "nearest_14_10"})
+    a = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", **LEGACY_OBS_LAYOUTS})
+    b = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", "obs_units_layout": "nearest_14_10",
+                    "obs_cities_layout": "legacy"})
     oa, _ = a.load_snapshot(snap)
     ob, _ = b.load_snapshot(snap)
     pa, pb = VICRandomPolicy(3).select_action, VICRandomPolicy(3).select_action
@@ -112,7 +113,8 @@ def test_baseline_scores_are_deterministic() -> None:
     b = baseline_scores(difficulty="prince", seeds=[0, 1], obs_units_layout="nearest_14_10")
     assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
     assert set(a) == {"classic", "conquest"} and a["classic"]["n"] == 2
-    assert Civ6EraEnv({"stage": "medieval"}).obs_units_layout == "legacy"  # the default is untouched
+    # S33 🔄: the CONTRACT v0.4 default is the bundle (was "legacy"); the audit above names its layouts explicitly
+    assert Civ6EraEnv({"stage": "medieval"}).obs_units_layout == "nearest_14_10"
 
 
 # ---------------------------------------------------------------- ④ deity 90/90 fingerprints (default legacy)

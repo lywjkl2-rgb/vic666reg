@@ -92,23 +92,29 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 REWARD_MODES = ("sparse", "stage1_neutral_end", "stage3_conquest_anneal")
 
-# S27 (S26 §4, opt-in): how the 24 ``obs["units"]`` rows are ordered and cut. ``"legacy"`` (default) is the
+# S27 (S26 §4): how the 24 ``obs["units"]`` rows are ordered and cut. ``"legacy"`` (the default up to S32) is the
 # CONTRACT v0.1 C14 order (active -> own by id -> visible foreign by distance). ``"nearest_14_10"`` keeps the
 # active unit first, then the nearest own units (<= 13 more) and reserves 10 rows for the nearest visible foreign
 # units; reserved rows a side cannot use go to the other side. Same rows, same features, same shape -- only the
 # order / selection differs. The layout is an observation encoding, not game state: it is never written into a
-# snapshot and never enters state_hash(), and with "legacy" it is not even kept in ``env.config``.
+# snapshot and never enters state_hash(). S33 (CONTRACT v0.4): ``"nearest_14_10"`` is the default, and the chosen
+# layout -- default or explicit, ``"legacy"`` included -- is always kept in ``env.config`` (S32 §3.3 plan B).
 OBS_UNITS_LAYOUTS = ("legacy", "nearest_14_10")
 _UNITS_FOREIGN_RESERVED = {"nearest_14_10": 10}
-# S30 (S29 plan B, opt-in): how the 8 ``obs["cities"]`` rows are cut. ``"legacy"`` (default) is the CONTRACT
+# S30 (S29 plan B): how the 8 ``obs["cities"]`` rows are cut. ``"legacy"`` (the default up to S32) is the CONTRACT
 # order (active city -> own cities by distance -> known foreign cities by distance, cut at 8). ``"cap_reserve_1"``
 # first reserves 1 row for a remembered major-AI capital (``world.known_cities`` memory only; an AI the player is
 # at war with first, then the nearest), fills the other rows with the legacy order and keeps the legacy order
 # among the chosen rows (the active city stays row 0). Same features, same shape -- only which rows survive the
-# cut differs. Like ``obs_units_layout`` it is an observation encoding: never in a snapshot or state_hash(), and
-# with "legacy" not even kept in ``env.config``.
+# cut differs. Like ``obs_units_layout`` it is an observation encoding: never in a snapshot or state_hash(). S33
+# (CONTRACT v0.4): ``"cap_reserve_1"`` is the default, always kept in ``env.config`` like ``obs_units_layout``.
 OBS_CITIES_LAYOUTS = ("legacy", "cap_reserve_1")
 _CITIES_CAPITAL_RESERVED = {"cap_reserve_1": 1}
+# S33: the CONTRACT v0.4 observation bundle is the default (S27 + S30 layouts). Pass "legacy" explicitly for the
+# pre-v0.4 observation (old checkpoints, L2 / VIC-Classic continuity, pinned legacy fingerprints).
+DEFAULT_OBS_UNITS_LAYOUT = "nearest_14_10"
+DEFAULT_OBS_CITIES_LAYOUT = "cap_reserve_1"
+LEGACY_OBS_LAYOUTS: dict[str, str] = {"obs_units_layout": "legacy", "obs_cities_layout": "legacy"}
 
 _NOT_STATE_CONFIG = ("terminal_reward_fn", "obs_units_layout", "obs_cities_layout")  # never in a snapshot / hash
 
@@ -182,18 +188,16 @@ class Civ6EraEnv:
         cfg["difficulty"] = normalize_difficulty(cfg["difficulty"])  # S11: 'prince'/'emperor'/'deity' -> upper-case key
         if cfg["reward_mode"] not in REWARD_MODES:
             raise ValueError(f"Unknown reward_mode {cfg['reward_mode']!r}")
-        layout = cfg.pop("obs_units_layout", "legacy")
+        layout = cfg.pop("obs_units_layout", DEFAULT_OBS_UNITS_LAYOUT)
         if not isinstance(layout, str) or layout.lower() not in OBS_UNITS_LAYOUTS:
             raise ValueError(f"Unknown obs_units_layout {layout!r} (expected one of {OBS_UNITS_LAYOUTS})")
         self.obs_units_layout = layout.lower()
-        if self.obs_units_layout != "legacy":  # S27: the default leaves env.config byte-identical
-            cfg["obs_units_layout"] = self.obs_units_layout
-        clayout = cfg.pop("obs_cities_layout", "legacy")
+        cfg["obs_units_layout"] = self.obs_units_layout  # S33 (S32 §3.3 plan B): always explicit; _NOT_STATE_CONFIG
+        clayout = cfg.pop("obs_cities_layout", DEFAULT_OBS_CITIES_LAYOUT)
         if not isinstance(clayout, str) or clayout.lower() not in OBS_CITIES_LAYOUTS:
             raise ValueError(f"Unknown obs_cities_layout {clayout!r} (expected one of {OBS_CITIES_LAYOUTS})")
         self.obs_cities_layout = clayout.lower()
-        if self.obs_cities_layout != "legacy":  # S30: the default leaves env.config byte-identical
-            cfg["obs_cities_layout"] = self.obs_cities_layout
+        cfg["obs_cities_layout"] = self.obs_cities_layout  # S33: always explicit, never in a snapshot / state_hash()
         self.config = cfg
         self.stage = cfg["stage"]
         self.classical = self.stage in ("classical", "medieval")  # medieval runs every classical rule

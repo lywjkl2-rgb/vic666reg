@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from rl.rewards import known_capital_hp
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.obs_audit import (
     OWN_BUCKETS,
     baseline_scores,
@@ -52,7 +52,7 @@ def _bands() -> dict[str, Any]:
 
 
 def _env() -> Civ6EraEnv:
-    return Civ6EraEnv({"stage": "medieval", "difficulty": "prince"})
+    return Civ6EraEnv({"stage": "medieval", "difficulty": "prince", **LEGACY_OBS_LAYOUTS})
 
 
 # ---------------------------------------------------------------- ① paired countdown starts
@@ -221,7 +221,7 @@ def test_own_city_rows_step_on_a_real_state() -> None:
 def _late_deity_snapshot() -> str:
     from bridge.classic_policy import VICClassicConquestPolicy
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": "deity"})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": "deity", **LEGACY_OBS_LAYOUTS})
     pol = VICClassicConquestPolicy().select_action
     obs, _ = env.reset(seed=1_700_021)  # S29 cut seed: 2 known AI capitals on T50
     while env.world.turn < 50:
@@ -246,10 +246,14 @@ def test_synthetic_many_city_probe_on_real_envs() -> None:
 
 
 # ---------------------------------------------------------------- ⑤ default env and deity 90/90 fingerprints
-def test_default_env_layouts_are_legacy() -> None:
+def test_default_env_layouts_are_the_v04_bundle() -> None:
+    # S33 🔄 (was test_default_env_layouts_are_legacy): the CONTRACT v0.4 bundle is the default and both keys are
+    # always kept in env.config (S32 §3.3 plan B); an explicit "legacy" is kept too.
     env = Civ6EraEnv({"stage": "medieval"})
-    assert env.obs_units_layout == "legacy" and env.obs_cities_layout == "legacy"
-    assert "obs_cities_layout" not in env.config and "obs_units_layout" not in env.config
+    assert env.obs_units_layout == "nearest_14_10" and env.obs_cities_layout == "cap_reserve_1"
+    assert env.config["obs_units_layout"] == "nearest_14_10" and env.config["obs_cities_layout"] == "cap_reserve_1"
+    legacy = Civ6EraEnv({"stage": "medieval", **LEGACY_OBS_LAYOUTS})
+    assert legacy.config["obs_units_layout"] == legacy.config["obs_cities_layout"] == "legacy"
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
