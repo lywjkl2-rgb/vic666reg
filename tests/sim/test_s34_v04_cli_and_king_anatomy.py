@@ -74,7 +74,7 @@ RI_ARGV = ["--stage", "ancient", "--policy", "conquest", "--seed", "1", "--max-s
 
 
 def _sha(b: bytes) -> str:
-    return hashlib.sha256(b).hexdigest()[:24]
+    return hashlib.sha256(b.replace(b"\r\n", b"\n")).hexdigest()[:24]
 
 
 def _l2(tmp_path: Path, extra: list[str], name: str) -> bytes:
