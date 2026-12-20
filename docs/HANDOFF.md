@@ -1,26 +1,31 @@
 # 진행 상황 및 인수인계 (docs/HANDOFF.md)
 
-[프로젝트 개요 및 전체 로드맵](../README.md) · [협업 헌장](../AGENTS.md) · [아키텍처](ARCHITECTURE.md) · [계약서 v0.2.1](CONTRACT_v0.2.md) · [계약서 v0.3.5](CONTRACT_v0.3.md) · [아스트라 복귀 인수인계서](ASTRA_RETURN_HANDOFF.md) · [31단계 프롬프트](PROMPTS_PHASE31.md) · [로컬 GPU 장기 학습 가이드](LOCAL_RTX3050_GUIDE.md)
+[프로젝트 개요 및 전체 로드맵](../README.md) · [협업 헌장](../AGENTS.md) · [아키텍처](ARCHITECTURE.md) · [계약서 v0.2.1](CONTRACT_v0.2.md) · [계약서 v0.3.5](CONTRACT_v0.3.md) · [아스트라 복귀 인수인계서](ASTRA_RETURN_HANDOFF.md) · [32단계 프롬프트](PROMPTS_PHASE32.md) · [로컬 GPU 장기 학습 가이드](LOCAL_RTX3050_GUIDE.md)
 
 ---
 
-## 1. 현재 단계: `30단계 완료 (S30 PR #91 · A29 PR #92 · RTX 3050 21차 Gate-G k1 0.594 → k2 0.625 → k4 0.531 3단계 연속 돌파!)` → `H32 완료` → `31단계 (RTX 3050 22차 v0.4 번들 A/B ∥ S31 새 Claude 채팅 ∥ A30 새 Codex 채팅)`
+## 1. 현재 단계: `31단계 완료 (S31 PR #94 통과 · PR #95 중복 Draft 정리 · RTX 3050 22차 v0.4 번들 k1 0.781 · k2 0.719 · k4 0.469(10회) · k8 0.3125(+6.25%p) 전 단계 최고치 경신!)` → `H33 완료` → `32단계 (6.3 아스트라 A30 새 Codex 채팅 정식 착수 ∥ Claude S32 새 Claude 채팅 → A30 병합 직후 23차 k8 본 돌파!)`
 
 | 단계 | 과제 ID | 담당 | 작업 요약 | 실행 순서 | 상태 |
 |---|---|---|---|---|---|
-| **0~29단계** | `H00~H31` | 3-AI | 고대·고전·중세(`T1~T80`), `A19~A28` (`v2`+`nearest_14_10`+`--eval-policy`+`--lr-max`+전선 로그), `S20~S29` (시간 계단+`nearest_14_10`+`cap_reserve_1` 반사실), `H28~H31` (새 채팅 규칙+20차 `k1·k2` 돌파 분석), PR #1~#90 | 완료 | ✅ 통과 |
-| **실기 GPU** | `GPU-19` | 사용자 (RTX 3050) | **21차 실측 (`g20_s128_v32_*_v2_s128_n14_g`, `128/32` + `--lr 3e-5 --lr-max 5e-5` + `greedy`)**: **역사적 3단계 연속 돌파!! `k1` 5회(`0.594`) → `k2` 5회(`0.625`) → `k4` 50회 통과(`best=0.531`, `overfit_gap=-0.140` 과적합 완전 해소!, `sil_unique=110/128`, 지속 공성 `215승`)!** RAM `2486 MiB`, VRAM `82 MiB`, `worker_torch=false`. 단 `k8` `best=0.250(30회)→0.156(70회) < 0.40` | 완료 | ✅ 통과 (`k1·k2·k4`) / ❌ 실패 (`k8` → `H32` 4대 원인 규명) |
-| **30단계** | `S30` | **Claude (새 채팅)** | **`sim/env.py` 옵트인 `config["obs_cities_layout"] = "legacy" \| "cap_reserve_1"` 구현**: 기본 `"legacy"`·스냅샷·`state_hash()`·`deity 90/90` 3종 바이트 불변, `1,700,021` 1,770결정 안 B 100% 일치, `v0.4` 번들 지문 3종 `S29` 예상값 정확 일치 · `746 passed, 1 skipped`, Ruff 0건 (PR #91) | 사용자 수동 병합 대기 | ✅ 통과 |
-| **30단계** | `A29` | **6.3 아스트라 (새 채팅)** | **`--obs-cities-layout {legacy,cap_reserve_1}` CLI·체크포인트 자동 복원·혼합 평가/재생/진화 연동 + `run_gate.py --sil-coef` 오버라이드** (Gate-F~I 기본 드라이런 SHA-256 불변) · `738 passed`, Ruff/포맷 0건, Mock RAM `1.49 GB`/VRAM `50 MB`/`worker_torch=[False]` (PR #92 · Ready) | 사용자 수동 병합 대기 | ✅ 통과 |
-| **30단계-마감** | `H32` | **Gemini** | **`S30+A29+GPU-19` 통합 감사, `k8` 정체 4대 구조적 원인(`rl/sil.py PENDING_BYTES` ~155스텝 앞부분 조용한 절단·`known_capital_hp==None` 셰이핑 노이즈·초기 HP 194 절벽·`sil_loss 0.56~0.62`) 규명, `CONTRACT v0.3.5` `S30` 확정 반영, 31단계 편성** | PR 검토 대기 | ✅ 통과 |
-| **실기 GPU** | `GPU-20` | **사용자 (RTX 3050)** | **22차 실측: `S30+A29` `v0.4` 번들(`nearest_14_10 + cap_reserve_1`) + `--sil-coef 0.05` + `21차 k4 best_ppo.pt` 승계 `Gate-G` 128/32 실기 A/B (`runs/` 128/32 풀 6개 즉시 `SKIP` 재사용!)** | **PR #91+#92+H32 병합 직후 (병렬)** | ⬜ 미관측 |
-| **31단계** | `S31` | **Claude (새 채팅)** | **읽기 전용 `k8` 실패 공성 해부(`hp_drop_med=0` 원인 분해) & `k6` 징검다리 반사실 타당성 + `v0.4` 번들(`nearest_14_10 + cap_reserve_1`) `VIC-Classic`/`Conquest` 30시드 동등성 감사** | **PR #91+#92+H32 병합 직후 (병렬 · 새 Claude 채팅)** | ⬜ 미관측 |
-| **31단계** | `A30` | **6.3 아스트라 (새 채팅)** | **`k8+` 핵심 병목 수정: ① `rl/sil.py PENDING_BYTES` 상향(`4→16 MB`) + `sil_pending_dropped_steps` 로깅, ② `rl/rewards.py` `known_capital_hp==None` 가짜 셰이핑 차단, ③ `S30+A29` 실제 `Civ6EraEnv` 통합 E2E·T1 재생 검증, ④ `run_gate.py --steps` 선택 오버라이드** | **PR #91+#92+H32 병합 직후 (병렬 · 새 Codex 채팅)** | ⬜ 미관측 |
+| **0~30단계** | `H00~H32` | 3-AI | 고대·고전·중세(`T1~T80`), `A19~A29` (`v2`+`nearest_14_10`+`cap_reserve_1`+`--eval-policy`+`--lr-max`+`--sil-coef`), `S20~S30` (시간 계단+`nearest_14_10`+`cap_reserve_1`), `H28~H32` (21차 `k1·k2·k4` 돌파 + `k8` 4대 병목 규명), PR #1~#93 | 완료 | ✅ 통과 |
+| **실기 GPU** | `GPU-20` | 사용자 (RTX 3050) | **22차 실측 (`g20_s128_v32_*_v2_s128_n14_cap`, `nearest_14_10 + cap_reserve_1` + `--sil-coef 0.05` + `21차 k4` 승계)**: **전 단계 최고치 경신!! `k1` 5회(`0.781`, +18.8%p) → `k2` 5회(`0.719`, +9.4%p) → `k4` 10회(`0.469`) → `k8` `0.3125` (40회, +6.25%p vs 21차 `0.250`!, 훈련 `12.8%→15.0%`, `sil_unique 82/128`)!** RAM `2501 MiB`, VRAM `82 MiB`, `worker_torch=false`. 단 `A30` 미적용 상태라 `k8` 70회 진동(`0.3125→0.156 < 0.40`) | 완료 | ✅ 통과 (`k1·k2·k4` + `v0.4` 번들 우위 입증) / ❌ 실패 (`k8` `0.3125 < 0.40` → `A30` 후 23차 돌파!) |
+| **31단계** | `S31` | **Claude (새 채팅)** | **읽기 전용 `k4/k6/k8` 공성 해부(12,700롤아웃) + `v0.4` 번들 30시드 기준선·다도시 감사**: `k8` 실패 `hp_drop==0`의 절반은 회복 상쇄·절반은 접근 실패(성벽 0), `k6`·`k8` 승리 64~90%가 `>155`스텝(`A30 PENDING_BYTES` + `--steps 1024` 1순위 권고), `v0.4` 번들 4조합 전부 Fisher `p=1.000`, 240판 자국 도시 탈락 `0건` · `783 passed, 1 skipped`, Ruff 0건 (PR #94) | 사용자 수동 병합 대기 | ✅ 통과 (**PR #94 병합**, 중복 Draft **PR #95는 Close**) |
+| **31단계** | `A30` | **6.3 아스트라** | *(31단계에서 프롬프트 교차 전달로 미실행 — 중복 `PR #95` Close 후 32단계 새 Codex 채팅으로 정식 이관)* | **32단계 이관** | ⬜ 미관측 (32단계 최우선 착수) |
+| **31단계-마감** | `H33` | **Gemini** | **`S31`(PR #94 채택·PR #95 정리)+`GPU-20` 22차 번들 A/B 통합 감사, `v0.4` 승격 3대 요건 충족 및 `rl/obs_layout.py` `"legacy"` 키 생략 호환성 함정 사전 식별, 32단계(`A30` ∥ `S32`) 편성** | PR 검토 대기 | ✅ 통과 |
+| **32단계** | `A30` | **6.3 아스트라 (새 Codex 채팅)** | **31단계 누락분 정식 실행 — `k8+` 핵심 병목 3종 수정(`rl/sil.py PENDING_BYTES 4→16 MB` + 드롭 로깅, `rl/rewards.py` `None` 가드, `run_gate.py --steps`) + `S30+A29` 실제 `Civ6EraEnv` 통합 E2E·T1 재생 검증 + 23차 `--steps 1024` 드라이런 검증** | **PR #94+H33 병합 직후 최우선 (새 Codex 채팅)** | ⬜ 미관측 |
+| **32단계** | `S32` | **Claude (새 Claude 채팅)** | **읽기 전용 `assembly`(22턴)·`contact`(30턴) 사전 공성·길이 해부(`k8` 돌파 직후 이어달리기 대비) + `v0.4` 번들 기본값 승격 마이그레이션 영향 체크리스트 감사** (`sim/env.py` 미수정) | **PR #94+H33 병합 직후 병렬 (새 Claude 채팅)** | ⬜ 미관측 |
+| **실기 GPU** | `GPU-21` | **사용자 (RTX 3050)** | **23차 본 돌파 (`A30` 병합 직후 실행 권장)**: `PENDING_BYTES 16 MB` + `shaping None 가드` + `--steps 1024` + `v0.4` 번들 + `--sil-coef 0.05`로 `k8 → assembly → contact` `Gate-G` 완주! | **`A30` PR 병합 직후 실행** | ⬜ 미관측 |
 
 ---
 
 ## 2. 다음 실행 순서
 
-1. **`[선행 · 사용자 수동 병합]`** GitHub에서 **`S30` (PR #91)**, **`A29` (PR #92)**, **`H32` (신규 PR)** 세 PR을 최종 검토 후 `main`에 병합합니다 (충돌 0건, 순서 무관).
-2. **`[즉시 병행 · RTX 3050 22차 S30+A29 번들 실기 A/B]`** `git pull origin main` 후 [docs/LOCAL_RTX3050_GUIDE.md](LOCAL_RTX3050_GUIDE.md) §1의 **`--dry-run` 확인 → `rl.run_gate ... --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 --sil-coef 0.05 ...`** 를 실행합니다!
-3. **`[31단계 · 2-AI 모두 새 채팅창으로 병렬 전달]`** [docs/PROMPTS_PHASE31.md](PROMPTS_PHASE31.md)의 **Claude (`S31` · 새 채팅)** 와 **6.3 아스트라 (`A30` · 새 채팅)** 프롬프트(인수인계 포함)를 각각 새 채팅창에 복사·전달합니다.
+1. **`[선행 · 사용자 수동 정리]`** GitHub에서 아래 3건을 처리해 주세요:
+   - **PR #94 (`S31` · Claude 원담당)**: 검토 후 **`main` 병합 (Merge)**
+   - **PR #95 (`S31` · Codex 중복 Draft)**: **병합하지 않고 닫기 (Close without merge)**
+   - **PR #96 (`H33` · Gemini 신규 PR)**: 검토 후 **`main` 병합 (Merge)**
+2. **`[32단계 · 2-AI 새 채팅창 병렬 전달 — 대상 AI 확인 주의!]`** [docs/PROMPTS_PHASE32.md](PROMPTS_PHASE32.md)에서:
+   - **6.3 아스트라 (`A30`)** 프롬프트 → **새 Codex 채팅창**에 전달 (**`A30`이 23차 `k8` 본 돌파의 핵심 선행 과제!**)
+   - **Claude (`S32`)** 프롬프트 → **새 Claude Code 채팅창**에 전달
+3. **`[RTX 3050 GPU]`**: `A30`이 아직 적용되지 않았으므로 동일 조건 70회 반복 학습 대신 GPU를 잠시 대기시키고(**원할 경우 [LOCAL_RTX3050_GUIDE.md](LOCAL_RTX3050_GUIDE.md) §1의 5분 진단 `rl.contact_eval`만 선택 실행**), **`A30` 병합 직후 23차(`PENDING_BYTES 16 MB + --steps 1024`)로 `k8 → contact` 본 돌파**를 진행합니다!
