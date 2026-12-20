@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from bridge.classic_policy import VICClassicConquestPolicy
-from sim.env import PH_UNIT, Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, PH_UNIT, Civ6EraEnv
 from sim.hexgrid import hex_dist
 from sim.obs_audit import (
     UNIT_LAYOUTS,
@@ -132,7 +132,7 @@ def test_comparator_is_read_only_and_deterministic() -> None:
 
 
 def test_assembly_turn_trace_matches_the_env_on_deity() -> None:
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": "deity"})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": "deity", **LEGACY_OBS_LAYOUTS})
     snap = play_to_siege_contact(env, VICClassicConquestPolicy().select_action, SEED_DEITY, max_turn=79,
                                  min_units=4, max_dist=2)
     assert snap is not None

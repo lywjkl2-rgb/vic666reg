@@ -41,13 +41,12 @@ BUNDLE_FINGERPRINTS = {  # S29 §4 expected values of nearest_14_10 + cap_reserv
 CITIES = ("cities", "cities_mask")
 
 
-def _env(cities: str | None = None, *, units: str | None = None, difficulty: str = "deity",
+def _env(cities: str = "legacy", *, units: str | None = None, difficulty: str = "deity",
          stage: str = "medieval") -> Civ6EraEnv:
-    cfg: dict[str, Any] = {"stage": stage, "difficulty": difficulty}
-    if cities is not None:
-        cfg["obs_cities_layout"] = cities
-    if units is not None:
-        cfg["obs_units_layout"] = units
+    # S33: the reference env names "legacy" for both layouts (the CONTRACT v0.4 default is now the bundle);
+    # ``units=None`` means legacy units, so this file keeps testing the cities layout alone unless asked.
+    cfg: dict[str, Any] = {"stage": stage, "difficulty": difficulty, "obs_cities_layout": cities,
+                           "obs_units_layout": units or "legacy"}
     return Civ6EraEnv(cfg)
 
 
@@ -72,13 +71,16 @@ def _late_snapshot() -> str:
 
 
 # ---------------------------------------------------------------- ① legacy byte-identical
-def test_legacy_is_the_default_and_byte_identical() -> None:
+def test_explicit_legacy_is_byte_identical_and_kept_in_config() -> None:
+    # S33 🔄 (was test_legacy_is_the_default_and_byte_identical): "legacy" is no longer the default; an explicit
+    # "legacy" (any case) is kept in env.config (S32 §3.3 plan B) and still gives byte-identical legacy envs.
     envs = [_env(), _env("legacy"), _env("LEGACY"), _env("Legacy")]
     for e in envs:
-        assert e.obs_cities_layout == "legacy" and "obs_cities_layout" not in e.config
+        assert e.obs_cities_layout == "legacy" and e.config["obs_cities_layout"] == "legacy"
     assert all(e.config == envs[0].config for e in envs)
-    assert Civ6EraEnv({"stage": "medieval"}).config == Civ6EraEnv({"stage": "medieval",
-                                                                   "obs_cities_layout": "legacy"}).config
+    default = Civ6EraEnv({"stage": "medieval"})
+    assert default.obs_cities_layout == "cap_reserve_1" and default.config["obs_cities_layout"] == "cap_reserve_1"
+    assert default.config != Civ6EraEnv({"stage": "medieval", "obs_cities_layout": "legacy"}).config
     obs = [e.load_snapshot(json.loads(_late_snapshot()))[0] for e in envs]
     pol = VICClassicConquestPolicy().select_action
     n = 0

@@ -52,6 +52,7 @@ from sim.env import (
     A_RANGED,
     A_SETTLE,
     A_UPGRADE,
+    LEGACY_OBS_LAYOUTS,
     PH_CITY,
     PH_UNIT,
     Civ6EraEnv,
@@ -744,7 +745,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.compare is not None:
             ap.error("--compare-json and --compare are mutually exclusive")
         return _compare_json_main(args.compare_json, args.json)
-    env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty})
+    # S33: strategy cards stay comparable with the pre-v0.4 reports -- "legacy" observation layouts explicitly.
+    env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty, **LEGACY_OBS_LAYOUTS})
     if args.compare is not None:
         names = [x.strip() for x in args.compare.split(",")]
         if len(names) != 2 or any(n not in POLICIES for n in names):

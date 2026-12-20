@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sim.env import PH_CITY, Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, PH_CITY, Civ6EraEnv
 from sim.obs_audit import (
     CITY_RESERVE,
     CitiesLayoutEnv,
@@ -56,7 +56,7 @@ def test_layout_a_matches_env_obs_late_scan() -> None:
 
 
 def test_layout_a_matches_env_obs_random_game_with_city_phase() -> None:
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince"})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", **LEGACY_OBS_LAYOUTS})
     obs, _ = env.reset(seed=3)
     pol = VICRandomPolicy(3).select_action
     n = city = 0
@@ -89,7 +89,7 @@ def test_layout_a_matches_env_obs_relay_trace() -> None:
 def _late_env() -> Civ6EraEnv:
     from bridge.classic_policy import VICClassicConquestPolicy
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": "deity"})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": "deity", **LEGACY_OBS_LAYOUTS})
     pol = VICClassicConquestPolicy().select_action
     obs, _ = env.reset(seed=SEED_CUT)
     while env.world.turn < 50:
@@ -146,7 +146,7 @@ def test_reserve_ignores_forgotten_capitals_and_unknown_layout() -> None:
 
 
 def test_short_candidate_lists_are_identical_across_layouts() -> None:
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince"})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", **LEGACY_OBS_LAYOUTS})
     env.reset(seed=0)
     cands = city_candidates(env)
     assert len(cands["rows"]) <= 8
@@ -177,7 +177,7 @@ def test_step_counter_is_deterministic() -> None:
 
 # ---------------------------------------------------------------- audit-only env (expected bundle fingerprints)
 def test_cities_layout_env_changes_only_the_cities_rows() -> None:
-    base = Civ6EraEnv({"stage": "medieval", "difficulty": "deity"})
+    base = Civ6EraEnv({"stage": "medieval", "difficulty": "deity", **LEGACY_OBS_LAYOUTS})
     envs = {lay: CitiesLayoutEnv({"stage": "medieval", "difficulty": "deity"}, cities_layout=lay)
             for lay in CITY_RESERVE}
     snap = _late_env().export_snapshot()  # deity T50: more than 8 candidate rows, the nearest capital cut in A
@@ -211,9 +211,11 @@ def test_bundle_fingerprint_ancient_is_unchanged() -> None:
         BUNDLE_FINGERPRINTS["ancient"]["B"]
 
 
-# ---------------------------------------------------------------- ④ default legacy + deity 90/90 fingerprints
-def test_default_layout_is_legacy() -> None:
-    assert Civ6EraEnv({"stage": "medieval"}).obs_units_layout == "legacy"
+# ---------------------------------------------------------------- ④ default (S33: v0.4 bundle) + deity 90/90
+def test_default_layout_is_the_v04_bundle() -> None:
+    # S33 🔄 (was test_default_layout_is_legacy): the CONTRACT v0.4 default is the bundle; legacy is explicit.
+    env = Civ6EraEnv({"stage": "medieval"})
+    assert (env.obs_units_layout, env.obs_cities_layout) == ("nearest_14_10", "cap_reserve_1")
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])

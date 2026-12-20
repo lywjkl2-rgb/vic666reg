@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from bridge.classic_policy import VICClassicConquestPolicy
-from sim.env import A_MOVE, PH_UNIT, Civ6EraEnv
+from sim.env import A_MOVE, LEGACY_OBS_LAYOUTS, PH_UNIT, Civ6EraEnv
 from sim.hexgrid import DIRS
 from sim.obs_audit import audit_capture_obs, main, summarize_audit, trace_capture_window
 from sim.snapshot_pool import play_to_capture_countdown
@@ -104,7 +104,7 @@ def test_audit_is_deterministic_and_matches_the_k1_snapshot() -> None:
     b = audit_capture_obs(_trace(SEED_CLEAN))
     assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
     info: dict[str, Any] = {}
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince"})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", **LEGACY_OBS_LAYOUTS})
     out = play_to_capture_countdown(env, VICClassicConquestPolicy().select_action, SEED_CLEAN, max_turn=79,
                                     info=info)
     tr = _trace(SEED_CLEAN)

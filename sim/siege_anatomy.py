@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.hexgrid import DIRS, dist
 from sim.replay_inspector import POLICIES, builtin_policy, parse_seeds
 from sim.rules import DIFFICULTY_CHOICES
@@ -533,7 +533,7 @@ def siege_probe(seed: int, *, army: Sequence[tuple[str, int]], start_turn: int =
     bad = [x for x in what_if if x not in WHAT_IFS]
     if bad:
         raise ValueError(f"unknown what-if {bad[0]!r}; expected some of {WHAT_IFS}")
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     pol = builtin_policy("classic", seed)
     obs, _ = env.reset(seed=seed)
     while env.world.turn < start_turn and not env.done:
@@ -749,7 +749,7 @@ def main(argv: list[str] | None = None) -> int:
     seeds = parse_seeds(args.seeds)
     records = []
     for d in diffs:
-        env = Civ6EraEnv({"stage": args.stage, "difficulty": d})
+        env = Civ6EraEnv({"stage": args.stage, "difficulty": d, **LEGACY_OBS_LAYOUTS})
         for sd in seeds:
             records.append(record_siege_anatomy(env, builtin_policy(args.policy, sd), sd, policy_name=args.policy))
     records.sort(key=lambda r: (seeds.index(r["seed"]), DIFFICULTY_CHOICES.index(r["difficulty"])))
@@ -820,7 +820,7 @@ def collect_cliff_snapshots(*, difficulty: str = "prince", n: int = 25, seed_sta
     from bridge.classic_policy import VICClassicConquestPolicy
     from sim.snapshot_pool import play_to_siege_ladder
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     out: dict[int | None, list[dict[str, Any]]] = {t: [] for t in points}
     tally = {cliff_label(t): _YieldTally(seed_start) for t in points}
     for seed in range(seed_start, seed_start + max_seeds):
@@ -852,7 +852,7 @@ def collect_countdown_snapshots(*, difficulty: str = "prince", n: int = 25, seed
     from bridge.classic_policy import VICClassicConquestPolicy
     from sim.snapshot_pool import play_to_capture_countdown
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     snaps: dict[int, list[dict[str, Any]]] = {int(k): [] for k in ks}
     cids: dict[int, list[int]] = {int(k): [] for k in ks}
     tally = {f"k{k}": _YieldTally(seed_start) for k in snaps}
@@ -1165,7 +1165,7 @@ def run_cliff(snaps: Mapping[str, Sequence[Mapping[str, Any]]], *, difficulty: s
     from bridge.classic_policy import VICClassicConquestPolicy
     from sim.random_agent import VICRandomPolicy
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     out: dict[str, Any] = {}
     for label, pool in snaps.items():
         spec = dict((specs or {}).get(label) or {})
@@ -1314,7 +1314,7 @@ def tower_mask_check(snap: Mapping[str, Any], *, difficulty: str = "emperor") ->
     Returns per-city rows ``{city_id, before: {item, legal}, after: {item, legal}}`` plus ``construction_done``."""
     from sim.env import A_PRODUCE, PH_CITY
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     env.load_snapshot(dict(snap))
     w = env.world
 
@@ -1338,7 +1338,7 @@ def tower_production_trace(snap: Mapping[str, Any], *, difficulty: str = "empero
     action 39 legal (and what slot 9 builds then), how often 39 is chosen, and siege towers produced."""
     from sim.env import A_PRODUCE, PH_CITY
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     obs, _ = env.load_snapshot(dict(snap))
     w = env.world
     pol = (_conquest_select() if policy == "conquest" else builtin_policy(policy, 0))
@@ -1399,7 +1399,7 @@ def tower_escort_reach(snap: Mapping[str, Any], *, difficulty: str = "emperor", 
     (escort stacking). Records per turn the tower's distance, whether it is escorted, and its survival."""
     from sim.env import A_FORTIFY, A_MOVE, A_PASS, PH_UNIT
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     obs, _ = env.load_snapshot(dict(snap))
     w = env.world
     st = cliff_state(w, None, min_units=min_units, max_dist=max_dist, city_id=city_id)
@@ -1483,7 +1483,7 @@ def breach_expected(snap: Mapping[str, Any], *, difficulty: str = "emperor", cit
     v0.3.5 wall rules -- MAN_AT_ARMS melee (x0.15 to the walls; a ram changes nothing on medieval walls),
     MAN_AT_ARMS melee with an adjacent siege tower (85% city / 15% walls), TREBUCHET bombard (x1.0 to the walls,
     then the city). Strengths come from the world's own ``unit_strength`` / ``city_strength`` (no promotions)."""
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     env.load_snapshot(dict(snap))
     w = env.world
     st = cliff_state(w, None, min_units=min_units, max_dist=max_dist, city_id=city_id)
@@ -1538,7 +1538,7 @@ def wall_breach_probe(snap: Mapping[str, Any], arm: str, *, difficulty: str = "e
 
     if arm not in TOWER_ARMS:
         raise ValueError(f"unknown arm {arm!r}; expected one of {tuple(TOWER_ARMS)}")
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     env.load_snapshot(dict(snap))
     w = env.world
     st = cliff_state(w, None, min_units=min_units, max_dist=max_dist, city_id=city_id)
@@ -1677,7 +1677,7 @@ def _tower_main(args: argparse.Namespace) -> int:
     from sim.snapshot_pool import play_to_siege_contact
 
     diff = args.difficulty or "emperor"
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": diff})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": diff, **LEGACY_OBS_LAYOUTS})
     recs: list[dict[str, Any] | None] = []
     used: list[int] = []
     for seed in parse_seeds(args.seeds):
@@ -1996,7 +1996,7 @@ def run_countdown_anatomy(bands: Mapping[str, Any], *, difficulty: str = "prince
     :func:`collect_countdown_bands`. ``limits[k]`` lists the relay deadlines to play from ``k`` starts (default:
     the Gate-G one, ``K_RELAY_LIMITS[k]``); stochastic policies (``random``, ``epsNN``) run ``random_repeats`` seeds per start, the other policies
     one deterministic run each. DIAGNOSTIC ONLY (true HP / AI units are read for the report)."""
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     res: dict[str, Any] = {"schema": COUNTDOWN_SCHEMA}
     for band, data in bands.items():
         res[band] = {}
@@ -2044,8 +2044,8 @@ _LAYOUT_PAIRS = {"legacy": ("legacy", "legacy"), "bundle": BUNDLE_LAYOUTS}
 
 def relay_env(layouts: str = "legacy", *, difficulty: str = "prince") -> Civ6EraEnv:
     """A medieval env with the ``"legacy"`` or ``"bundle"`` observation layouts (the config ``rl.relay`` uses).
-    Both layout keys are always named, ``"legacy"`` included, so the env keeps its layouts if the ``sim/env.py``
-    default is ever promoted (today the env drops a ``"legacy"`` key: ``env.config`` is byte-identical)."""
+    Both layout keys are always named, ``"legacy"`` included, so the env keeps its layouts across the S33
+    ``sim/env.py`` default promotion (CONTRACT v0.4 bundle); since S33 ``env.config`` keeps both keys."""
     units, cities = _LAYOUT_PAIRS[layouts]
     return Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, "reward_mode": "sparse", "max_turns": 80,
                        "obs_units_layout": units, "obs_cities_layout": cities})

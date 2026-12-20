@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 from bridge.classic_policy import VICClassicConquestPolicy
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
 from sim.siege_anatomy import (
     TOWER_ARMS,
@@ -42,7 +42,7 @@ SEED_CAP = 1_700_173  # deity: one of the 2 / 1,000 seeds on which the conquest 
 
 
 def _env() -> Civ6EraEnv:
-    return Civ6EraEnv({"stage": "medieval", "difficulty": "deity"})
+    return Civ6EraEnv({"stage": "medieval", "difficulty": "deity", **LEGACY_OBS_LAYOUTS})
 
 
 def _pol() -> Any:

@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sim.env import _ONEHOT3, PH_UNIT, Civ6EraEnv
+from sim.env import _ONEHOT3, LEGACY_OBS_LAYOUTS, PH_UNIT, Civ6EraEnv
 from sim.hexgrid import DIRS, DISKS, HALF, PATCH
 from sim.random_agent import VICRandomPolicy
 from sim.replay_inspector import (
@@ -160,7 +160,7 @@ def test_perm6_is_the_numpy_permutation_stream() -> None:
 
 @pytest.mark.parametrize("stage,seed", [("ancient", 5), ("classical", 6), ("medieval", 7)])
 def test_fast_paths_match_s08_formulations_during_play(stage: str, seed: int) -> None:
-    env = Civ6EraEnv({"stage": stage})
+    env = Civ6EraEnv({"stage": stage, **LEGACY_OBS_LAYOUTS})
     obs, _ = env.reset(seed=seed)
     pol = VICRandomPolicy(seed)
     w = env._w()

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.l2_runner import calibrate, run_l2_trajectory
 from sim.l2_runner import main as l2_main
 from sim.replay_inspector import (
@@ -35,7 +35,7 @@ from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_di
 
 @cache
 def _summary(policy: str, difficulty: str = "prince", seeds: tuple[int, ...] = (0, 1, 2)) -> dict[str, Any]:
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     return summarize_traces([record_episode_trace(env, builtin_policy(policy, s), s, policy_name=policy)
                              for s in seeds])
 
@@ -134,7 +134,7 @@ def test_compare_is_pure_and_deterministic() -> None:
     assert json.dumps(d1, sort_keys=True) == json.dumps(d2, sort_keys=True)
     assert format_comparison_card(d1) == format_comparison_card(d2)
     # recomputing the summaries from scratch gives the same card (simulation determinism)
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince"})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": "prince", **LEGACY_OBS_LAYOUTS})
     again = summarize_traces([record_episode_trace(env, builtin_policy("conquest", s), s, policy_name="conquest")
                               for s in (0, 1, 2)])
     assert compare_summary_cards(base, again) == d1
@@ -177,7 +177,7 @@ def _synthetic_real(summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("difficulty", ["prince", "deity"])
 def test_medieval_l2_end_to_end(difficulty: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    payload = run_l2_trajectory(Civ6EraEnv({"stage": "medieval", "difficulty": difficulty}),
+    payload = run_l2_trajectory(Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS}),
                                 builtin_policy("classic", 0), 0, policy_name="classic")
     sims = payload["l2_turn_summaries"]
     assert payload["complete"] and [s["turn"] for s in sims] == list(range(1, 81))

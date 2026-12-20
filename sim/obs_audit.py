@@ -32,6 +32,7 @@ from sim.env import (
     A_MOVE,
     A_PASS,
     A_RANGED,
+    LEGACY_OBS_LAYOUTS,
     PH_CITY,
     PH_UNIT,
     Civ6EraEnv,
@@ -188,7 +189,7 @@ def trace_capture_window(seed: int, *, difficulty: str = "prince", stage: str = 
         def policy_factory() -> Callable[[Mapping[str, np.ndarray]], int]:
             return VICClassicConquestPolicy().select_action
     pol = policy_factory()
-    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     obs, _ = env.reset(seed=seed)
     w = env.world
     buf: list[dict[str, Any]] = []
@@ -442,7 +443,7 @@ def trace_turn_from_snapshot(snap: Mapping[str, Any], *, difficulty: str, stage:
         def policy_factory() -> Callable[[Mapping[str, np.ndarray]], int]:
             return VICClassicConquestPolicy().select_action
     pol = policy_factory()
-    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     obs, _ = env.load_snapshot(dict(snap))
     w = env.world
     t0 = int(w.turn)
@@ -532,7 +533,7 @@ def run_slot_compare(*, pool: str = "k1", difficulty: str = "prince", n: int = 6
     parts: list[dict[str, Any]] = []
     seeds: list[int] = []
     tried = 0
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     for seed in range(seed_start, seed_start + max_seeds):
         if len(parts) >= n:
             break
@@ -635,7 +636,8 @@ def trace_density(snap: Mapping[str, Any], tgt: tuple[int, int], *, difficulty: 
     from sim.random_agent import VICRandomPolicy
 
     pol = VICClassicConquestPolicy().select_action if policy == "conquest" else VICRandomPolicy(policy_seed).select_action
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, "obs_units_layout": layout})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, "obs_units_layout": layout,
+                      "obs_cities_layout": "legacy"})
     obs, _ = env.load_snapshot(dict(snap))
     w = env.world
     t0 = int(w.turn)
@@ -681,7 +683,7 @@ def cities_cut_scan(seed: int, *, difficulty: str, t_from: int = 50, t_to: int =
     by the player are a row of ``obs["cities"]`` (``MAX_CITIES = 8``)."""
     from bridge.classic_policy import VICClassicConquestPolicy
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     pol = VICClassicConquestPolicy().select_action
     obs, _ = env.reset(seed=seed)
     w = env.world
@@ -711,24 +713,25 @@ def cities_cut_scan(seed: int, *, difficulty: str, t_from: int = 50, t_to: int =
 
 
 def stage_fingerprint(stage: str, n: int, *, obs_units_layout: str = "legacy", cities_layout: str = "A",
-                      obs_cities_layout: str | None = None) -> str:
+                      obs_cities_layout: str = "legacy") -> str:
     """S28 (read only): the deity 90/90 digest of ``tests/sim/test_s16_medieval_walls_v035._stage_digest`` (random +
     classic policies, every obs / action / info / periodic state hash) on an env with ``obs_units_layout``.
     With ``"legacy"`` it reproduces the pinned fingerprints; other layouts give the expected v0.4 values.
     S29: ``cities_layout`` ``"B"`` / ``"C"`` builds ``obs["cities"]`` with :func:`layout_cities` on the audit-only
     :class:`CitiesLayoutEnv` (expected values of a reservation bundle; ``sim/env.py`` is not changed).
     S30: ``obs_cities_layout`` (with ``cities_layout="A"``) passes ``config["obs_cities_layout"]`` to the real
-    :class:`Civ6EraEnv` instead, to pin the implemented layout against the S29 expected values."""
+    :class:`Civ6EraEnv` instead, to pin the implemented layout against the S29 expected values.
+    S33: both layouts are always passed explicitly (default ``"legacy"`` for both, so the pinned pre-v0.4 audits
+    reproduce after the CONTRACT v0.4 default flip); ``"B"`` / ``"C"`` need ``obs_cities_layout="legacy"``."""
     import hashlib
 
     from bridge.classic_policy import VICClassicPolicy
     from sim.random_agent import VICRandomPolicy
 
-    cfg: dict[str, Any] = {"stage": stage, "obs_units_layout": obs_units_layout}
-    if obs_cities_layout is not None:
-        if cities_layout != "A":
-            raise ValueError("obs_cities_layout needs cities_layout='A'")
-        cfg["obs_cities_layout"] = obs_cities_layout
+    if cities_layout != "A" and obs_cities_layout != "legacy":
+        raise ValueError("obs_cities_layout needs cities_layout='A'")
+    cfg: dict[str, Any] = {"stage": stage, "obs_units_layout": obs_units_layout,
+                           "obs_cities_layout": obs_cities_layout}
     env = Civ6EraEnv(cfg) if cities_layout == "A" else CitiesLayoutEnv(cfg, cities_layout=cities_layout)
     out: dict[str, str] = {}
     for name in ("random", "classic"):
@@ -762,13 +765,13 @@ def baseline_scores(*, stage: str = "medieval", difficulty: str = "prince", seed
     win count, captured AI capitals, mean end turn and a few episode metrics.
 
     S31: ``obs_cities_layout`` is passed to the real env too (default ``"legacy"``: the S28 result, byte for
-    byte), every row also has ``survived`` and every policy ``survived``. If ``city_rows`` is a Counter it
+    byte; S33: always passed explicitly, so it stays so after the v0.4 default flip), every row also has
+    ``survived`` and every policy ``survived``. If ``city_rows`` is a Counter it
     receives :func:`own_city_rows_step` of every decision (keys ``"<policy>|..."``)."""
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
 
-    cfg = {"stage": stage, "difficulty": difficulty, "obs_units_layout": obs_units_layout}
-    if obs_cities_layout != "legacy":
-        cfg["obs_cities_layout"] = obs_cities_layout
+    cfg = {"stage": stage, "difficulty": difficulty, "obs_units_layout": obs_units_layout,
+           "obs_cities_layout": obs_cities_layout}
     env = Civ6EraEnv(cfg)
     res: dict[str, Any] = {}
     for name, cls in (("classic", VICClassicPolicy), ("conquest", VICClassicConquestPolicy)):
@@ -926,13 +929,14 @@ def layout_cities(cands: Mapping[str, Any], layout: str, cap: int = 8) -> tuple[
 
 class CitiesLayoutEnv(Civ6EraEnv):
     """S29 audit-only env whose ``obs["cities"]`` is :func:`layout_cities` of ``cities_layout`` (``"A"`` is
-    byte-identical to :class:`Civ6EraEnv`). Used only to compute expected fingerprints; never a training default."""
+    byte-identical to a legacy :class:`Civ6EraEnv`; S33: ``obs_units_layout`` defaults to ``"legacy"`` here so the
+    S29 expected values survive the v0.4 default flip). Used only to compute expected fingerprints; never a training default."""
 
     def __init__(self, config: Mapping[str, Any] | None = None, *, cities_layout: str = "A") -> None:
         if cities_layout not in CITY_RESERVE:
             raise ValueError(f"unknown cities layout {cities_layout!r}")
         self.cities_layout = cities_layout
-        super().__init__(dict(config or {}))
+        super().__init__({**LEGACY_OBS_LAYOUTS, **dict(config or {})})  # S33: legacy units unless named
 
     def _obs_cities(self, cr: int, cc: int) -> tuple[np.ndarray, np.ndarray]:
         _chosen, arr, msk = layout_cities(city_candidates(self, centre=(cr, cc)), self.cities_layout)
@@ -998,7 +1002,7 @@ def cities_reserve_scan(seed: int, *, difficulty: str, t_from: int = 50, t_to: i
     ``t_from..t_to``) graded for layouts A / B / C. The game is played on the real observation (layout A)."""
     from bridge.classic_policy import VICClassicConquestPolicy
 
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     pol = VICClassicConquestPolicy().select_action
     obs, _ = env.reset(seed=seed)
     out: Counter[str] = Counter()
@@ -1018,7 +1022,7 @@ def cities_reserve_trace(snap: Mapping[str, Any], target: int, *, difficulty: st
     from sim.random_agent import VICRandomPolicy
 
     pol = VICClassicConquestPolicy().select_action if policy == "conquest" else VICRandomPolicy(policy_seed).select_action
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     obs, _ = env.load_snapshot(dict(snap))
     w = env.world
     t0 = int(w.turn)
@@ -1060,7 +1064,7 @@ def collect_contact_pool(pool: str, *, difficulty: str, n: int = 30, seed_start:
     budget = POOL_MAX_SEEDS[pool] if max_seeds is None else max_seeds
     snaps = collect_cliff_snapshots(difficulty=difficulty, n=n, seed_start=start, max_seeds=budget, points=(None,),
                                     min_units=mu, max_dist=md)["contact"]
-    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     res = []
     for s in snaps:
         env.load_snapshot(dict(s))
@@ -1173,7 +1177,7 @@ def synthetic_own_city_probe(snap: Mapping[str, Any], n_own: int, *, difficulty:
 
     from sim.hexgrid import dist
 
-    base = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    base = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, **LEGACY_OBS_LAYOUTS})
     base.load_snapshot(copy.deepcopy(dict(snap)))
     w = base.world
     have = list(w.owner_alive_cities(PLAYER))
@@ -1273,7 +1277,9 @@ def v04_config_probe(*, seed: int = 0, steps: int = 200, stage: str = "medieval"
     Reports each env's layout attributes and ``env.config`` layout keys, whether ``export_snapshot()["config"]`` and
     ``state_hash()`` agree across the three (layouts are never game state), whether the default and explicit legacy
     observations are byte-identical, how the bundle observation differs, and what ``rl.obs_layout.with_layouts``
-    emits for a legacy agent (no key -> such an agent would follow whatever the env default is)."""
+    emits for a legacy agent (no key -> such an agent would follow whatever the env default is).
+    S33: after the CONTRACT v0.4 default promotion ``default`` is the bundle, so ``default_equals_bundle_obs`` is
+    also reported (``default_equals_legacy_obs`` / ``bundle_obs_keys_differ`` keep comparing against default)."""
     import copy
 
     from rl.obs_layout import with_layouts
@@ -1306,6 +1312,10 @@ def v04_config_probe(*, seed: int = 0, steps: int = 200, stage: str = "medieval"
     out["snapshot_config_layout_keys"] = sorted(k for k in snap_cfgs["default"] if k.startswith("obs_"))
     out["default_equals_legacy_obs"] = all(np.array_equal(obs_by["default"][k], obs_by["legacy"][k])
                                            for k in obs_by["default"])
+    out["default_equals_bundle_obs"] = all(np.array_equal(obs_by["default"][k], obs_by["bundle"][k])
+                                           for k in obs_by["default"])
+    out["legacy_obs_keys_differ"] = sorted(k for k in obs_by["default"]
+                                           if not np.array_equal(obs_by["legacy"][k], obs_by["bundle"][k]))
     out["bundle_obs_keys_differ"] = sorted(k for k in obs_by["default"]
                                            if not np.array_equal(obs_by["default"][k], obs_by["bundle"][k]))
     wl = with_layouts(dict(base), "legacy", "legacy")

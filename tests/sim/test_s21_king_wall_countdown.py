@@ -20,7 +20,7 @@ import pytest
 
 from bridge.classic_policy import VICClassicConquestPolicy
 from sim import replay_inspector
-from sim.env import Civ6EraEnv
+from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
 from sim.siege_anatomy import (
     cliff_rollout,
@@ -51,7 +51,7 @@ S21_POLICY_KEYS = {"wall_dmg_per_turn_mean", "city_dmg_per_turn_mean", "wall_hea
 
 
 def _env() -> Civ6EraEnv:
-    return Civ6EraEnv({"stage": "medieval", "difficulty": "king"})
+    return Civ6EraEnv({"stage": "medieval", "difficulty": "king", **LEGACY_OBS_LAYOUTS})
 
 
 def _pol() -> Any:
