@@ -217,5 +217,5 @@ ollama stop vic-docs
 | 생성 속도 `2~5 tok/s` 급감 | VRAM 초과 → CPU/RAM 오프로드 | `ollama ps` 확인 → `num_ctx` 축소(`4096→2048`), `OLLAMA_KV_CACHE_TYPE=q8_0` 재확인 |
 | `qwen3:4b` 응답이 장황함 | `<think>` 추론 토큰 과다 | `/no_think` 추가 또는 단순 작업은 `vic-coder` 사용 |
 | `gemma3:4b` 일부 CPU 오프로드 | 브라우저·IDE가 VRAM 일부 점유 | `num_ctx 2048`로 축소 또는 텍스트 전용 `qwen3:4b` 전환 |
-| PowerShell 한글 깨짐 | CP949 코드페이지 | `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8` |
+| PowerShell/CMD 한글·이모지 깨짐 | CP949 코드페이지 (`✅`/`⚠️`가 `?`로 치환) | `--out runs\draft.md` 파일 저장 권장, 콘솔 출력 시 CMD는 `chcp 65001` / PowerShell은 `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8` (`eval/local_llm_draft.py` 자식 프로세스는 `H38`부터 `PYTHONUTF8=1`·`PYTHONIOENCODING=utf-8` 자동 강제) |
 | `rl.run_gate` 메모리 경보 | Ollama 모델 잔류 | `ollama stop vic-coder` / `ollama stop vic-docs` 후 `ollama ps` 공백 확인 |
