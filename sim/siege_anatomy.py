@@ -734,7 +734,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--yield-json", default=None,
                     help="S22: also write the collection yield per pool (seeds tried, hits, hit seeds) to this file")
     ap.add_argument("--gate-anatomy", action="store_true",
-                    help="S34: read-only Gate ladder anatomy (--difficulty king = Gate-H [default], prince = Gate-G): "
+                    help="S34: read-only Gate ladder anatomy (--difficulty king = Gate-H [default], prince = Gate-G, "
+                         "emperor = Gate-I [S36]): "
                          "wall / siege-train start physics, burst vs sustained wins, SIL fit, legacy vs v0.4 cut")
     ap.add_argument("--gate-n-tr", type=int, default=64, help="S34: starts per training-band pool")
     ap.add_argument("--gate-n-va", type=int, default=32, help="S34: starts per validation-band pool")
@@ -754,8 +755,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tactics-layout", default="legacy", choices=("legacy", "bundle"))
     ap.add_argument("--assembly-failures", action="store_true",
                     help="S35: also decompose the failures of each policy by primary cause (with --what-ifs arms)")
-    ap.add_argument("--what-ifs", default="none", help=f"S35: comma list of {WHAT_IF_ARMS} (counterfactual probes)")
+    ap.add_argument("--what-ifs", default="none",
+                    help=f"S35: comma list of {WHAT_IF_ARMS + L2_WHAT_IFS} (counterfactual probes)")
+    ap.add_argument("--l2-whatif", action="store_true",
+                    help=f"S36: R18 / R16 counterfactual sensitivity ({', '.join(L2_ARMS)}) on prince k8, king "
+                         "assembly (Gate seed bands) and deity full episodes")
+    ap.add_argument("--l2-scenarios", default=",".join(L2_SCENARIOS),
+                    help=f"S36: comma list of {', '.join(L2_SCENARIOS)}")
+    ap.add_argument("--l2-arms", default=",".join(L2_ARMS))
+    ap.add_argument("--l2-relay-policies", default="conquest,eps25")
+    ap.add_argument("--l2-deity-policies", default="conquest,classic")
+    ap.add_argument("--l2-deity-seeds", default="0:30", help="S36: deity full-episode seeds ('start:stop' or list)")
     args = ap.parse_args(argv)
+    if args.l2_whatif:
+        return _l2_main(args)
     if args.tactical_geometry:
         return _tactics_main(args)
     if args.gate_anatomy:
@@ -2343,8 +2356,11 @@ def gate_headroom(win_rates: Mapping[str, float | None]) -> dict[str, float | No
 
 # ---------------------------------------------------------------- S34: Gate-H (king) relay ladder anatomy
 GATE_ANATOMY_SCHEMA = "vic666reg.gate_anatomy/1"
-# rl/run_gate.py gate_g / gate_h (read only): seed bands (tr; va = tr + 100000), relay ladder (label, relay_max_turns,
-# min_best_fitness) and pool order (pool i searches from band + i * 10000 with that pool's rl.relay flags).
+# rl/run_gate.py gate_g / gate_h / gate_i (read only): seed bands (tr; va = tr + 100000), relay ladder (label,
+# relay_max_turns, min_best_fitness) and pool order (pool i searches from band + i * 10000 with that pool's rl.relay
+# flags). S36: Gate-I (emperor) trains only k1..hp150; its tr band searches only cd + hp150 (``band_pools``) while
+# va also builds assembly + contact. ``probe_stages`` (read-only S36 checks, never a Gate stage) replays those two
+# with the Gate-H deadlines; their thresholds are the Gate-H ones, as a reference for the headroom column only.
 GATE_LADDERS: dict[str, dict[str, Any]] = {
     "prince": {
         "gate": "gate_g", "tag": "g20", "seeds": {"tr": 4_100_000, "va": 4_200_000},
@@ -2357,6 +2373,13 @@ GATE_LADDERS: dict[str, dict[str, Any]] = {
         "stages": (("k1", 4, 0.50), ("k2", 6, 0.50), ("k4", 10, 0.48), ("k8", 16, 0.47), ("hp150", 18, 0.20),
                    ("assembly", 22, 0.14), ("contact", 30, 0.08)),
         "pools": ("cd", "hp150", "assembly", "contact"),
+    },
+    "emperor": {
+        "gate": "gate_i", "tag": "i22", "seeds": {"tr": 6_100_000, "va": 6_200_000},
+        "stages": (("k1", 4, 0.50), ("k2", 6, 0.50), ("k4", 10, 0.50), ("k8", 16, 0.37), ("hp150", 18, 0.17)),
+        "pools": ("cd", "hp150", "assembly", "contact"),
+        "band_pools": {"tr": ("cd", "hp150"), "va": ("cd", "hp150", "assembly", "contact")},
+        "probe_stages": (("assembly", 22, 0.14), ("contact", 30, 0.08)),
     },
 }
 # rl.relay search flags of each pool: (min_units, max_dist, max_known_hp); "cd" = capture_countdown k = 1, 2, 4, 8.
@@ -2375,16 +2398,26 @@ GATE_POLICIES = ("conquest", "eps25", "eps50", "random")
 
 
 def gate_ladder(difficulty: str = "king") -> dict[str, Any]:
-    """The Gate ladder of ``difficulty`` (``"prince"`` = Gate-G, ``"king"`` = Gate-H)."""
+    """The Gate ladder of ``difficulty`` (``"prince"`` = Gate-G, ``"king"`` = Gate-H, ``"emperor"`` = Gate-I)."""
     return GATE_LADDERS[difficulty]
 
 
+def gate_stages(difficulty: str = "king") -> tuple[tuple[str, int, float], ...]:
+    """S36: the Gate stages of ``difficulty`` followed by its read-only ``probe_stages`` (emperor only)."""
+    lad = GATE_LADDERS[difficulty]
+    return tuple(lad["stages"]) + tuple(lad.get("probe_stages", ()))
+
+
+def is_probe_stage(difficulty: str, label: str) -> bool:
+    return any(lab == label for lab, _, _ in GATE_LADDERS[difficulty].get("probe_stages", ()))
+
+
 def gate_stage_limit(difficulty: str, label: str) -> int:
-    return int(next(lim for lab, lim, _ in GATE_LADDERS[difficulty]["stages"] if lab == label))
+    return int(next(lim for lab, lim, _ in gate_stages(difficulty) if lab == label))
 
 
 def gate_thresholds(difficulty: str = "king") -> dict[str, float]:
-    return {lab: float(th) for lab, _, th in GATE_LADDERS[difficulty]["stages"]}
+    return {lab: float(th) for lab, _, th in gate_stages(difficulty)}
 
 
 def gate_pool_seed(difficulty: str, band: str, pool: str) -> int:
@@ -2394,8 +2427,11 @@ def gate_pool_seed(difficulty: str, band: str, pool: str) -> int:
 
 def gate_pool_budget(difficulty: str, band: str, pool: str, n: int) -> int:
     """Seeds the Gate would search for a pool of ``n`` starts (``rl/run_gate.countdown_gate`` + ``rl.relay`` default
-    budgets): king ``max(20 n, 600)``; prince unscaled (32 / 16) countdown ``max(6 n, 200)``, scaled
-    ``max(200, ceil(200 n / (32 | 16)))``, contact pools ``10 n``."""
+    budgets): king ``max(20 n, 600)``; emperor countdown ``max(70 n, 2100)``, other pools ``max(25 n, 800)``;
+    prince unscaled (32 / 16) countdown ``max(6 n, 200)``, scaled ``max(200, ceil(200 n / (32 | 16)))``, contact
+    pools ``10 n``."""
+    if difficulty == "emperor":
+        return max(70 * n, 2100) if pool == "cd" else max(25 * n, 800)
     if difficulty == "king":
         return max(20 * n, 600)
     if pool != "cd":
@@ -2443,27 +2479,35 @@ def collect_gate_pool(difficulty: str, band: str, pool: str, n: int, *,
 def gate_start_state(w: World, city_id: int) -> dict[str, Any] | None:
     """S34 (DIAGNOSTIC ONLY: true wall / city HP and the player's whole army): :func:`relay_start_state` plus the
     ancient-wall and siege-train physics of a start -- walls standing (``wall_hp > 0``), owned rams / catapults /
-    trebuchets and the hex distance of the nearest ram and nearest bombard (catapult / trebuchet) to the target."""
+    trebuchets and the hex distance of the nearest ram and nearest bombard (catapult / trebuchet) to the target.
+    S36 (additive): medieval walls (``wall_level == 2``), owned siege towers, towers within 3 tiles, nearest tower."""
     st = relay_start_state(w, city_id)
     if st is None:
         return None
     city = w.cities[city_id]
-    near: dict[str, int | None] = {"ram": None, "bombard": None}
+    near: dict[str, int | None] = {"ram": None, "bombard": None, "tower": None}
     owned: Counter[str] = Counter()
+    tower_r3 = 0
     for u in w.units_of(PLAYER).values():
         key = _unit_key(w, u)
         owned[key] += 1
-        kind = "ram" if key == "BATTERING_RAM" else "bombard" if key in BOMBARD_UNITS else None
+        kind = ("ram" if key == "BATTERING_RAM" else "bombard" if key in BOMBARD_UNITS
+                else "tower" if key == "SIEGE_TOWER" else None)
         if kind is not None:
             d = dist(u["r"], u["c"], city["r"], city["c"])
             near[kind] = d if near[kind] is None else min(near[kind], d)  # type: ignore[type-var]
+            tower_r3 += int(kind == "tower" and d <= 3)
     return {**st,
             "walls_standing": bool(st["wall_hp"] > 0),
             "walls_built": bool(st["wall_max_hp"] > 0),
             "trebuchet_owned": int(owned.get("TREBUCHET", 0)),
             "bombard_owned": int(sum(owned.get(k, 0) for k in BOMBARD_UNITS)),
             "ram_nearest": near["ram"],
-            "bombard_nearest": near["bombard"]}
+            "bombard_nearest": near["bombard"],
+            "medieval_walls": bool(w.wall_level(city) >= 2),
+            "tower_owned": int(owned.get("SIEGE_TOWER", 0)),
+            "tower_r3": int(tower_r3),
+            "tower_nearest": near["tower"]}
 
 
 class SilMeter:
@@ -2530,7 +2574,11 @@ def summarize_gate(starts: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[s
             "bombard_r3_rate": _frac([s["bombard_r3"] > 0 for s in starts]),
             "ram_nearest_median": _median([s["ram_nearest"] for s in starts if s["ram_nearest"] is not None]),
             "bombard_nearest_median": _median([s["bombard_nearest"] for s in starts
-                                               if s["bombard_nearest"] is not None])}
+                                               if s["bombard_nearest"] is not None]),
+            # S36 (additive; .get keeps pre-S36 start records readable)
+            "medieval_walls_rate": _frac([bool(s.get("medieval_walls")) for s in starts]),
+            "tower_owned_rate": _frac([s.get("tower_owned", 0) > 0 for s in starts]),
+            "tower_r3_rate": _frac([s.get("tower_r3", 0) > 0 for s in starts])}
     pol = {**base["policy"],
            "burst_rate": _frac([r["burst"] for r in rs]),
            "sustained_rate": _frac([r["sustained"] for r in rs]),
@@ -2659,7 +2707,7 @@ def run_gate_anatomy(*, difficulty: str = "king", n_tr: int = 64, n_va: int = 32
                 out.setdefault("runs", {}).update(part["runs"])
                 out.setdefault("starts", part["starts"])
         res.setdefault(band, {})[label] = out
-    order = [lab for lab, _, _ in lad["stages"]]
+    order = [lab for lab, _, _ in gate_stages(difficulty)]
     for band in ("tr", "va"):
         if band in res:
             res[band] = {lab: res[band][lab] for lab in order if lab in res[band]}
@@ -2670,13 +2718,15 @@ def run_gate_anatomy(*, difficulty: str = "king", n_tr: int = 64, n_va: int = 32
 def gate_cliff(res: Mapping[str, Any]) -> dict[str, Any]:
     """Per band, layout and policy: the win rate of every stage in ladder order, its headroom over the Gate's
     ``min_best_fitness`` and the two-sided Fisher p between consecutive stages. The bottleneck is the stage with
-    the lowest headroom; the cliff is the consecutive pair with the largest headroom drop."""
+    the lowest headroom; the cliff is the consecutive pair with the largest headroom drop. S36: read-only
+    ``probe_stages`` (emperor ``assembly`` / ``contact``) get rows (``"probe": True``, headroom against the Gate-H
+    reference threshold) but never decide the bottleneck or the cliff."""
     thr = gate_thresholds(res["difficulty"])
     out: dict[str, Any] = {}
     for band in ("tr", "va"):
         if band not in res:
             continue
-        stages = [lab for lab, _, _ in GATE_LADDERS[res["difficulty"]]["stages"] if lab in res[band]]
+        stages = [lab for lab, _, _ in gate_stages(res["difficulty"]) if lab in res[band]]
         for lay in res["layouts"]:
             for name in res["policies"]:
                 rows = []
@@ -2684,15 +2734,19 @@ def gate_cliff(res: Mapping[str, Any]) -> dict[str, Any]:
                     p = res[band][lab]["policies"].get(f"{name}@{res[band][lab]['limit']}/{lay}")
                     if p is None or not p["runs"]:
                         continue
-                    rows.append({"stage": lab, "won": int(p["won"]), "runs": int(p["runs"]),
-                                 "win_rate": p["win_rate"], "headroom": round(p["win_rate"] / thr[lab], 3)})
+                    row = {"stage": lab, "won": int(p["won"]), "runs": int(p["runs"]),
+                           "win_rate": p["win_rate"], "headroom": round(p["win_rate"] / thr[lab], 3)}
+                    if is_probe_stage(res["difficulty"], lab):
+                        row["probe"] = True
+                    rows.append(row)
                 for a, b in pairwise(rows):
                     b["fisher_p_prev"] = fisher_exact_two_sided(a["won"], a["runs"], b["won"], b["runs"])
                     b["headroom_drop"] = round(a["headroom"] - b["headroom"], 3)
-                if not rows:
+                gate_rows = [x for x in rows if not x.get("probe")]
+                if not gate_rows:
                     continue
-                low = min(rows, key=lambda x: x["headroom"])
-                drop = max(rows[1:], key=lambda x: x["headroom_drop"], default=None)
+                low = min(gate_rows, key=lambda x: x["headroom"])
+                drop = max(gate_rows[1:], key=lambda x: x["headroom_drop"], default=None)
                 out[f"{band}/{lay}/{name}"] = {
                     "rows": rows, "bottleneck": low["stage"], "bottleneck_headroom": low["headroom"],
                     "cliff": None if drop is None else drop["stage"],
@@ -2710,7 +2764,7 @@ def compare_difficulties(base: Mapping[str, Any], cand: Mapping[str, Any], *, la
             continue
         for name in cand["policies"]:
             rows = []
-            for lab, _, _ in GATE_LADDERS[cand["difficulty"]]["stages"]:
+            for lab, _, _ in gate_stages(cand["difficulty"]):
                 if lab not in base[band] or lab not in cand[band]:
                     continue
                 pb = base[band][lab]["policies"].get(f"{name}@{base[band][lab]['limit']}/{layout}")
@@ -2742,8 +2796,8 @@ def format_gate_tables(res: Mapping[str, Any]) -> str:
             continue
         lines += [f"### {res['difficulty']} · {band}", "",
                   ("| 단계 | 시작점 | 턴 | 성벽 잔존 | 성벽 HP | 총 HP 중앙 | 공성추 보유/3칸/최근접 | "
-                   "투석·트레뷰셋 보유/3칸 | 반경 2 근접 | 반경 2 AI 수비 |"),
-                  "|---|---:|---:|---:|---:|---:|---|---|---:|---:|"]
+                   "투석·트레뷰셋 보유/3칸 | 공성탑 보유/3칸 | 중세 성벽 | 반경 2 근접 | 반경 2 AI 수비 |"),
+                  "|---|---:|---:|---:|---:|---:|---|---|---|---:|---:|---:|"]
         for lab, d in res[band].items():
             ph = d["physics"]
             if ph is None:
@@ -2752,6 +2806,8 @@ def format_gate_tables(res: Mapping[str, Any]) -> str:
                          f"{_num(ph['wall_hp_standing_mean'])} | {_num(ph['total_hp_median'])} | "
                          f"{_pct(ph['ram_owned_rate'])} / {_pct(ph['ram_r3_rate'])} / {_num(ph['ram_nearest_median'])} | "
                          f"{_pct(ph['bombard_owned_rate'])} / {_pct(ph['bombard_r3_rate'])} | "
+                         f"{_pct(ph.get('tower_owned_rate'))} / {_pct(ph.get('tower_r3_rate'))} | "
+                         f"{_pct(ph.get('medieval_walls_rate'))} | "
                          f"{_num(ph['melee_r2_mean'])} | {_num(ph['ai_combat_r2_mean'])} |")
         lines += ["", ("| 단계·정책 | 정복률 | burst / sustained | 승리 턴 중앙 | 승리판 결정 중앙 / 90% / 최대 | "
                        "결정당 바이트 · 32 MB 수용 | 승리판 앞부분 절단 | 64개 보존율 | 성벽 붕괴 |"),
@@ -2776,13 +2832,15 @@ def format_gate_tables(res: Mapping[str, Any]) -> str:
                              f"{_pct(c['legacy:target_cut_rate'])} → {_pct(c['bundle:target_cut_rate'])} | "
                              f"{_pct(c['legacy:capital_cut_rate'])} → {_pct(c['bundle:capital_cut_rate'])} |")
         lines.append("")
+    st = gate_stages(res["difficulty"])
     lines += ["### 통과선 대비 여유 (정복률 / min_best_fitness)", "",
-              "| 대역/레이아웃/정책 | " + " | ".join(lab for lab, _, _ in GATE_LADDERS[res["difficulty"]]["stages"])
-              + " | 병목 | 최대 절벽 |", "|---|" + "---|" * (len(GATE_LADDERS[res["difficulty"]]["stages"]) + 2)]
+              "| 대역/레이아웃/정책 | " + " | ".join(lab + ("*" if is_probe_stage(res["difficulty"], lab) else "")
+                                              for lab, _, _ in st)
+              + " | 병목 | 최대 절벽 |", "|---|" + "---|" * (len(st) + 2)]
     for key, c in res["cliff"].items():
         by = {r["stage"]: r for r in c["rows"]}
         cells = [f"{_pct(by[lab]['win_rate'])} ({by[lab]['headroom']:.2f}×)" if lab in by else "—"
-                 for lab, _, _ in GATE_LADDERS[res["difficulty"]]["stages"]]
+                 for lab, _, _ in st]
         lines.append(f"| {key} | " + " | ".join(cells) + f" | `{c['bottleneck']}` | `{c['cliff']}` "
                      f"(−{_num(c['cliff_drop'])}) |")
     return "\n".join(lines) + "\n"
@@ -2826,6 +2884,9 @@ TACTICS_POLICIES = ("conquest", "eps25", "eps50", "random")
 FAIL_CAUSES = ("1a_no_siege_support", "2a_ram_destroyed", "2b_ram_never_adjacent", "1b_breach_insufficient",
                "3_attackers_lost", "4_city_regen")
 WHAT_IF_ARMS = ("none", "no_walls", "walls_down", "ram_everywhere", "no_strike")
+# S36: CONTRACT v0.5 candidate rule counterfactuals (L2 wiki gaps of S35 / H40), probe only -- see L2RuleHooks.
+L2_WHAT_IFS = ("enemy_heal_5", "no_siege_wall_repair", "l2_v05_bundle")
+L2_ARMS = ("none", *L2_WHAT_IFS)
 RAM_BLOCKS = ("enemy", "friendly_full", "city", "impassable", "move_points")
 
 
@@ -3165,8 +3226,8 @@ class AssemblyLedger:
 
     def __init__(self, env: Civ6EraEnv, policy_fn: Callable[[Mapping[str, np.ndarray]], int], city_id: int,
                  what_if: str = "none") -> None:
-        if what_if not in WHAT_IF_ARMS:
-            raise ValueError(f"unknown what_if {what_if!r} (expected one of {WHAT_IF_ARMS})")
+        if what_if not in WHAT_IF_ARMS + L2_WHAT_IFS:
+            raise ValueError(f"unknown what_if {what_if!r} (expected one of {WHAT_IF_ARMS + L2_WHAT_IFS})")
         self.env, self.policy_fn, self.cid, self.what_if = env, policy_fn, int(city_id), what_if
         self.c: Counter[str] = Counter()
         self.turns: list[dict[str, Any]] = []
@@ -3177,6 +3238,8 @@ class AssemblyLedger:
         self.strike_city = -1
         self._saved: dict[str, Any] = {}
         self._attrs: dict[str, Any] = {}  # plain world attributes a what-if overrides (restored by uninstall)
+        # S36: the R18 / R16 rule hooks (``"none"`` only counts how often those rules fire; read only)
+        self.l2 = L2RuleHooks(what_if if what_if in L2_WHAT_IFS else "none")
 
     # ----------------------------------------------------------------- hooks
     def install(self) -> None:
@@ -3303,6 +3366,7 @@ class AssemblyLedger:
                 city["bld"] = [b for b in city["bld"] if b not in ("ANCIENT_WALLS", "MEDIEVAL_WALLS")]
             self._attrs["_ai_cls_walls"] = w._ai_cls_walls
             w._ai_cls_walls = False  # the prince rule: AI capitals do not (re)build Ancient Walls in this probe
+        self.l2.install(w)
         for uid, u in w.units_of(PLAYER).items():
             if _support_kind(w, u["type"]):
                 self.support_ids.add(uid)
@@ -3311,6 +3375,7 @@ class AssemblyLedger:
         w = self.w
         if w is None:
             return
+        self.l2.uninstall()
         for k in self._saved:
             if k in w.__dict__:
                 delattr(w, k)
@@ -3472,6 +3537,7 @@ def assembly_failure_rollout(env: Civ6EraEnv, snap: Mapping[str, Any],
         "lost_to_target_strike": sum(1 for x in led.losses if x["by_target_city"]),
         "ledger": {k: int(v) for k, v in sorted(c.items())},
         "end_melee_r2": None if last is None else last["melee_r2"],
+        "l2": led.l2.counts(),
     })
     return r
 
@@ -3590,7 +3656,7 @@ def _tactics_main(args: argparse.Namespace) -> int:
     if diff not in GATE_LADDERS:
         raise SystemExit(f"--tactical-geometry supports {tuple(GATE_LADDERS)}, got {diff!r}")
     label = args.tactics_stage
-    stages = [lab for lab, _, _ in GATE_LADDERS[diff]["stages"]]
+    stages = [lab for lab, _, _ in gate_stages(diff)]
     if label not in stages:
         raise SystemExit(f"unknown --tactics-stage {label!r} for {diff}; expected one of {stages}")
     pool = "cd" if label.startswith("k") else label
@@ -3610,6 +3676,336 @@ def _tactics_main(args: argparse.Namespace) -> int:
     sys.stdout.write(format_tactics_table(res))
     if args.assembly_failures:
         sys.stdout.write("\n" + format_failure_table({b: v["failures"] for b, v in res.items()}))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+# ============================================================================================ S36
+# Read-only L2 counterfactuals for the two CONTRACT v0.5 candidates the S35 / H40 wiki check confirmed:
+#   R18  units heal +5 (not +10) per turn in foreign territory       -> arm ``enemy_heal_5``
+#   R16  walls are not repaired while the city is Under Siege          -> arm ``no_siege_wall_repair``
+#   both                                                              -> arm ``l2_v05_bundle``
+# PROBE ONLY: the hooks are per-instance overrides installed on the world of one probe episode after it was loaded
+# and removed afterwards (``w.C`` is swapped for a copy, never mutated: the rules' shared constants stay v0.4). They
+# are never used by a real rollout, ``rl/``, an observation, reward or action mask. The ``none`` arm installs the
+# same hooks in counting mode only -- they call the original methods with the same arguments and draw no random
+# numbers, so its trajectory (``state_hash`` per step) equals the plain one
+# (tests/sim/test_s36_l2_whatif_and_emperor_gate_i.py).
+
+L2_SCHEMA = "vic666reg.l2_whatif/1"
+L2_ENEMY_HEAL = 5  # Civ 6 (GS): +5 HP per turn in enemy territory (CONTRACT v0.4 ``heal.enemy`` = 10)
+# scenario -> (difficulty, Gate pool, Gate stage label)
+L2_SCENARIOS: dict[str, tuple[str, str, str]] = {
+    "prince_k8": ("prince", "cd", "k8"),
+    "king_assembly": ("king", "assembly", "assembly"),
+    "deity_t80": ("deity", "", ""),
+}
+L2_COUNT_KEYS = tuple(f"{k}:{who}" for k in ("enemy_heal_events", "enemy_heal_hp_at_stake", "wall_repair_due",
+                                              "wall_repair_sieged", "wall_repair_blocked", "wall_repair_hp")
+                      for who in ("player", "other"))
+
+
+class L2RuleHooks:
+    """S36: install / uninstall the R18 / R16 counterfactual on one world (``arm`` in :data:`L2_ARMS`).
+
+    Every arm counts, per side (``player`` = the agent, ``other`` = AI majors, city-states, barbarians):
+    ``enemy_heal_events`` -- a unit that heals at a turn end on a foreign tile (the CONTRACT ``heal.enemy`` case),
+    ``enemy_heal_hp_at_stake`` -- the HP the +10 -> +5 change withholds from it (counted in every arm),
+    ``wall_repair_due`` -- a medieval walled city below full walls whose 3-turn repair rule is met,
+    ``wall_repair_sieged`` -- the same while it is Under Siege (a repair R16 forbids),
+    ``wall_repair_blocked`` -- such a repair that did not happen, ``wall_repair_hp`` -- wall HP repaired."""
+
+    def __init__(self, arm: str = "none") -> None:
+        if arm not in L2_ARMS:
+            raise ValueError(f"unknown L2 arm {arm!r} (expected one of {L2_ARMS})")
+        self.arm = arm
+        self.heal5 = arm in ("enemy_heal_5", "l2_v05_bundle")
+        self.siege_block = arm in ("no_siege_wall_repair", "l2_v05_bundle")
+        self.c: Counter[str] = Counter()
+        self.w: World | None = None
+        self._fns: dict[str, Any] = {}
+        self._C: Any = None
+
+    def install(self, w: World) -> None:
+        if self.w is not None:
+            raise RuntimeError("L2RuleHooks already installed")
+        self.w = w
+        c = self.c
+        heal_reset, heal_city, ready = w._units_heal_reset, w._heal_city, w.wall_repair_ready
+        base = int(w.C["heal"]["enemy"])
+        if self.heal5:
+            self._C = w.C
+            w.C = {**w.C, "heal": {**w.C["heal"], "enemy": L2_ENEMY_HEAL}}  # a copy: rules.const stays v0.4
+
+        def _units_heal_reset(owner: int) -> None:
+            who = "player" if owner == PLAYER else "other"
+            for u in w.units_of(owner).values():
+                if u["acted"] or u["hp"] >= 100:
+                    continue
+                r, cc = u["r"], u["c"]
+                ca = int(w.city_at[r, cc])
+                if ca >= 0 and w.cities[ca]["owner"] == owner:
+                    continue
+                to = int(w.tile_owner[r, cc])
+                if to == owner or to < 0:
+                    continue
+                c[f"enemy_heal_events:{who}"] += 1
+                c[f"enemy_heal_hp_at_stake:{who}"] += min(100, u["hp"] + base) - min(100, u["hp"] + L2_ENEMY_HEAL)
+            heal_reset(owner)
+
+        def _heal_city(city: dict[str, Any]) -> None:
+            if not (w.medieval and city["walls"]) or int(city.get("wall_hp", 0)) >= int(city["walls_hp"]):
+                return heal_city(city)
+            who = "player" if city["owner"] == PLAYER else "other"
+            due = bool(ready(city))  # the v0.4 rule (3 undamaged turns), whatever the arm
+            sieged = bool(due and w.under_siege(city))
+            wall0 = int(city.get("wall_hp", 0))
+            heal_city(city)
+            dw = int(city.get("wall_hp", 0)) - wall0
+            c[f"wall_repair_due:{who}"] += int(due)
+            c[f"wall_repair_sieged:{who}"] += int(sieged)
+            c[f"wall_repair_blocked:{who}"] += int(sieged and dw <= 0)
+            c[f"wall_repair_hp:{who}"] += max(0, dw)
+
+        self._fns = {"_units_heal_reset": _units_heal_reset, "_heal_city": _heal_city}
+        if self.siege_block:
+            def wall_repair_ready(city: dict[str, Any]) -> bool:
+                return bool(ready(city)) and not w.under_siege(city)
+
+            self._fns["wall_repair_ready"] = wall_repair_ready
+        for k, fn in self._fns.items():
+            setattr(w, k, fn)
+
+    def uninstall(self) -> None:
+        w = self.w
+        if w is None:
+            return
+        for k, fn in self._fns.items():
+            if w.__dict__.get(k) is fn:  # another probe (cliff_rollout) may already have dropped its own wrapper
+                delattr(w, k)
+        if self._C is not None:
+            w.C = self._C
+        self._fns, self._C, self.w = {}, None, None
+
+    def counts(self) -> dict[str, int]:
+        return {k: int(self.c.get(k, 0)) for k in L2_COUNT_KEYS}
+
+
+class L2Probe:
+    """S36 policy wrapper: installs :class:`L2RuleHooks` on ``env.world`` at the first decision (after the reset or
+    snapshot load), then calls ``policy_fn`` with the same observation. Call :meth:`uninstall` when done."""
+
+    def __init__(self, env: Civ6EraEnv, policy_fn: Callable[[Mapping[str, np.ndarray]], int], arm: str = "none"
+                 ) -> None:
+        self.env, self.policy_fn = env, policy_fn
+        self.hooks = L2RuleHooks(arm)
+        self._started = False
+
+    def __call__(self, obs: Mapping[str, np.ndarray]) -> int:
+        if not self._started:
+            self._started = True
+            self.hooks.install(self.env.world)
+        return int(self.policy_fn(obs))
+
+    def uninstall(self) -> None:
+        self.hooks.uninstall()
+
+
+def l2_episode(env: Civ6EraEnv, seed: int, policy: str, arm: str = "none") -> dict[str, Any]:
+    """S36: one full episode (``env.reset(seed)`` to the end, VIC built-in ``policy``) under ``arm``."""
+    probe = L2Probe(env, builtin_policy(policy, seed), arm)
+    obs, info = env.reset(seed=seed)
+    done = False
+    try:
+        while not done:
+            obs, _r, term, trunc, info = env.step(int(probe(obs)))
+            done = bool(term or trunc)
+    finally:
+        probe.uninstall()
+    m = info["episode_metrics"]
+    return {"seed": int(seed), "policy": policy, "arm": arm,
+            "won": bool(int(m["captured_ai_capitals"]) >= 1),  # capital conquest (S13 summarize_anatomy)
+            "victory": bool(m["won"]), "survived": bool(m["survived"]), "losses": int(m["units_lost"]),
+            "captured_ai_capitals": int(m["captured_ai_capitals"]),
+            "captured_enemy_cities": int(m["captured_enemy_cities"]), "ended_turn": int(env.ended_turn),
+            "l2": probe.hooks.counts()}
+
+
+def l2_relay_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
+                     city_id: int, limit: int, arm: str = "none") -> dict[str, Any] | None:
+    """S36: :func:`assembly_failure_rollout` under ``arm`` plus ``survived`` (the attack force: a won game or a
+    player melee unit still within 2 tiles of the target at the last turn start)."""
+    r = assembly_failure_rollout(env, snap, policy_fn, city_id, limit, what_if=arm)
+    if r is None:
+        return None
+    r["survived"] = bool(r["won"] or (r["end_melee_r2"] or 0) > 0)
+    return r
+
+
+def summarize_l2_arm(runs: Sequence[Mapping[str, Any] | None], base: Sequence[Mapping[str, Any] | None] | None = None
+                     ) -> dict[str, Any]:
+    """Win / survival rates, mean unit losses and the R18 / R16 exposure of one arm. ``base`` (the ``none`` arm,
+    same starts in the same order) adds ``delta``, the two-sided Fisher p and the paired flips (``gained`` = won
+    here only, ``lost`` = won in ``none`` only)."""
+    rs = [r for r in runs if r is not None]
+    n = len(rs)
+    won = sum(1 for r in rs if r["won"])
+    tot: Counter[str] = Counter()
+    for r in rs:
+        tot.update(r["l2"])
+    out: dict[str, Any] = {
+        "runs": n, "won": won, "win_rate": _rate(won, n),
+        "survival_rate": _rate(sum(1 for r in rs if r["survived"]), n),
+        "losses_mean": _mean([r["losses"] for r in rs]),
+        "exposure": {k: int(tot.get(k, 0)) for k in L2_COUNT_KEYS},
+        "exposure_per_run": {k: (round(tot.get(k, 0) / n, 3) if n else None) for k in L2_COUNT_KEYS},
+    }
+    if rs and "cause" in rs[0]:
+        out["causes"] = {k: sum(1 for r in rs if r["cause"] == k) for k in FAIL_CAUSES}
+    if base is not None:
+        bs = [r for r in base if r is not None]
+        bw = sum(1 for r in bs if r["won"])
+        pairs = [(a, b) for a, b in zip(base, runs) if a is not None and b is not None]
+        out.update({
+            "delta": None if not n or not bs else round(won / n - bw / len(bs), 4),
+            "fisher_p": fisher_exact_two_sided(bw, len(bs), won, n) if n and bs else None,
+            "gained": sum(1 for a, b in pairs if b["won"] and not a["won"]),
+            "lost": sum(1 for a, b in pairs if a["won"] and not b["won"]),
+            "survival_delta": None if not n or not bs else
+            round(out["survival_rate"] - _rate(sum(1 for r in bs if r["survived"]), len(bs)), 4),
+            "losses_delta": None if not n or not bs else round(out["losses_mean"] - _mean([r["losses"] for r in bs]), 3),
+        })
+    return out
+
+
+def summarize_l2(runs: Mapping[str, Sequence[Mapping[str, Any] | None]]) -> dict[str, Any]:
+    """``{"policy/arm": runs}`` -> ``{"policy/arm": summarize_l2_arm(...)}`` (each arm against its ``none``)."""
+    out: dict[str, Any] = {}
+    for key, rs in runs.items():
+        pol, arm = key.split("/", 1)
+        base = runs.get(f"{pol}/none")
+        out[key] = summarize_l2_arm(rs, None if arm == "none" or base is None else base)
+    return out
+
+
+def _l2_relay_unit(pool: Mapping[str, Any], label: str, difficulty: str, policy: str, arm: str,
+                   random_repeats: int, limit: int | None = None) -> list[dict[str, Any] | None]:
+    lim = int(limit if limit is not None else gate_stage_limit(difficulty, label))
+    env = relay_env("legacy", difficulty=difficulty)
+    out: list[dict[str, Any] | None] = []
+    for snap, cid in zip(pool["snaps"], pool["cids"]):
+        if cid is None:
+            continue
+        for rep in range(random_repeats if policy in STOCHASTIC_POLICIES else 1):
+            r = l2_relay_rollout(env, snap, countdown_policy(policy, env, rep), int(cid), lim, arm)
+            out.append(None if r is None else {k: v for k, v in r.items() if k not in ("cut", "ledger")})
+    return out
+
+
+def _l2_deity_unit(policy: str, arm: str, seeds: Sequence[int], stage: str = "medieval") -> list[dict[str, Any]]:
+    env = Civ6EraEnv({"stage": stage, "difficulty": "deity", **LEGACY_OBS_LAYOUTS})
+    return [l2_episode(env, int(sd), policy, arm) for sd in seeds]
+
+
+def run_l2_whatif(*, scenarios: Sequence[str] = tuple(L2_SCENARIOS), n_tr: int = 64, n_va: int = 32,
+                  arms: Sequence[str] = L2_ARMS, relay_policies: Sequence[str] = ("conquest", "eps25"),
+                  deity_policies: Sequence[str] = ("conquest", "classic"), deity_seeds: Sequence[int] = range(30),
+                  random_repeats: int = 4, max_seeds: int | None = None, jobs: int = 1,
+                  keep_runs: bool = False) -> dict[str, Any]:
+    """S36: R18 / R16 sensitivity. Relay scenarios replay every start of the Gate pool (both seed bands, legacy env,
+    Gate deadline) per policy and arm; ``deity_t80`` plays full deity medieval episodes (T1..T80) per policy, arm
+    and seed. Every arm sees the same starts / seeds in the same order. Deterministic; independent of ``jobs``."""
+    bad = [x for x in arms if x not in L2_ARMS]
+    if bad or "none" not in arms:
+        raise ValueError(f"arms must include 'none' and come from {L2_ARMS}, got {list(arms)}")
+    ex = None
+    if jobs > 1:
+        from concurrent.futures import ProcessPoolExecutor
+
+        ex = ProcessPoolExecutor(max_workers=jobs)
+    res: dict[str, Any] = {"schema": L2_SCHEMA, "arms": list(arms), "sizes": {"tr": n_tr, "va": n_va},
+                           "relay_policies": list(relay_policies), "deity_policies": list(deity_policies),
+                           "deity_seeds": [int(s) for s in deity_seeds], "random_repeats": random_repeats,
+                           "enemy_heal": L2_ENEMY_HEAL}
+    try:
+        cunits = [(sc, band, n) for sc in scenarios if sc != "deity_t80"
+                  for band, n in (("tr", n_tr), ("va", n_va)) if n > 0]
+        cargs = [(L2_SCENARIOS[sc][0], band, L2_SCENARIOS[sc][1], n, max_seeds) for sc, band, n in cunits]
+        collected = list(ex.map(_collect_unit, *zip(*cargs)) if ex and cargs else (_collect_unit(*a) for a in cargs))
+        pools = {(sc, band): part[L2_SCENARIOS[sc][2]] for (sc, band, _n), part in zip(cunits, collected)}
+        rargs = [(pools[(sc, band)], L2_SCENARIOS[sc][2], L2_SCENARIOS[sc][0], pol, arm, random_repeats)
+                 for sc, band, _n in cunits for pol in relay_policies for arm in arms]
+        dargs = [(pol, arm, list(deity_seeds)) for pol in deity_policies for arm in arms] \
+            if "deity_t80" in scenarios else []
+        rplayed = list(ex.map(_l2_relay_unit, *zip(*rargs)) if ex and rargs else (_l2_relay_unit(*a) for a in rargs))
+        dplayed = list(ex.map(_l2_deity_unit, *zip(*dargs)) if ex and dargs else (_l2_deity_unit(*a) for a in dargs))
+    finally:
+        if ex is not None:
+            ex.shutdown()
+    k = 0
+    for sc, band, _n in cunits:
+        runs: dict[str, list[dict[str, Any] | None]] = {}
+        for pol in relay_policies:
+            for arm in arms:
+                runs[f"{pol}/{arm}"] = rplayed[k]
+                k += 1
+        pool = pools[(sc, band)]
+        out = {"difficulty": L2_SCENARIOS[sc][0], "stage": L2_SCENARIOS[sc][2],
+               "limit": gate_stage_limit(L2_SCENARIOS[sc][0], L2_SCENARIOS[sc][2]),
+               "starts": sum(1 for c in pool["cids"] if c is not None), "yield": pool["stats"],
+               "arms": summarize_l2(runs)}
+        if keep_runs:
+            out["runs"] = runs
+        res.setdefault(sc, {})[band] = out
+    if dargs:
+        druns = {f"{pol}/{arm}": rs for (pol, arm, _s), rs in zip(dargs, dplayed)}
+        res["deity_t80"] = {"all": {"difficulty": "deity", "stage": "medieval", "episodes": len(deity_seeds),
+                                    "arms": summarize_l2(druns), **({"runs": druns} if keep_runs else {})}}
+    return res
+
+
+def format_l2_tables(res: Mapping[str, Any]) -> str:
+    """Markdown: per scenario / band / policy, every arm's win rate (delta, Fisher p, paired flips), survival,
+    mean losses and the R18 / R16 exposure of the ``none`` arm."""
+    lines = [("| 시나리오·대역 | 정책/가정 | 정복률 | Δ (Fisher p) | 뒤집힘 +/− | 생존률 (Δ) | 평균 손실 (Δ) | "
+              "적 영토 회복: 아군 / 적군 (깎인 HP/판) | 포위 중 성벽 수리 허용: 아군 / 적군 (차단) |"),
+             "|---|---|---:|---|---|---|---|---|---|"]
+    for sc in L2_SCENARIOS:
+        for band, d in (res.get(sc) or {}).items():
+            for key, s in d["arms"].items():
+                e = s["exposure"]
+                n = max(1, s["runs"])
+                dl = "—" if "delta" not in s else f"{100 * s['delta']:+.1f}%p ({_num(s['fisher_p'])})"
+                fl = "—" if "gained" not in s else f"+{s['gained']} / −{s['lost']}"
+                sv = _pct(s["survival_rate"]) + ("" if "survival_delta" not in s else
+                                                 f" ({100 * s['survival_delta']:+.1f}%p)")
+                ls = _num(s["losses_mean"]) + ("" if "losses_delta" not in s else f" ({s['losses_delta']:+g})")
+                lines.append(
+                    f"| {sc} {band} | {key} | {_pct(s['win_rate'])} ({s['won']}/{s['runs']}) | {dl} | {fl} | {sv} | "
+                    f"{ls} | {e['enemy_heal_events:player'] / n:.2f} / {e['enemy_heal_events:other'] / n:.2f} "
+                    f"({e['enemy_heal_hp_at_stake:player'] / n:.1f} / {e['enemy_heal_hp_at_stake:other'] / n:.1f}) | "
+                    f"{e['wall_repair_sieged:player']} / {e['wall_repair_sieged:other']} "
+                    f"({e['wall_repair_blocked:player'] + e['wall_repair_blocked:other']}) |")
+    return "\n".join(lines) + "\n"
+
+
+def _l2_main(args: argparse.Namespace) -> int:
+    scen = [x.strip() for x in args.l2_scenarios.split(",") if x.strip()]
+    bad = [x for x in scen if x not in L2_SCENARIOS]
+    if bad:
+        raise SystemExit(f"unknown --l2-scenarios {bad[0]!r}; expected some of {tuple(L2_SCENARIOS)}")
+    arms = [x.strip() for x in args.l2_arms.split(",") if x.strip()]
+    try:
+        res = run_l2_whatif(scenarios=scen, n_tr=args.gate_n_tr, n_va=args.gate_n_va, arms=arms,
+                            relay_policies=[x.strip() for x in args.l2_relay_policies.split(",") if x.strip()],
+                            deity_policies=[x.strip() for x in args.l2_deity_policies.split(",") if x.strip()],
+                            deity_seeds=parse_seeds(args.l2_deity_seeds), random_repeats=args.gate_repeats,
+                            max_seeds=args.gate_max_seeds, jobs=args.jobs, keep_runs=args.gate_keep_runs)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    sys.stdout.write(format_l2_tables(res))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
