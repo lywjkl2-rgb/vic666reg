@@ -73,10 +73,13 @@ def test_byte_limit():
     obs = SyncVecEnv(MockEnv, n=4).reset()
     buf = SILBuffer(obs)
     rng = np.random.default_rng(3)
-    for t in range(320):
+    for t in range(600):
         obs["local_map"][:] = rng.random(obs["local_map"].shape)
-        buf.observe(obs, [0] * 4, [1] * 4, [t % 80 == 0] * 4, 0.999)
-        assert buf.nbytes <= 17_000_000
+        buf.observe(obs, [0] * 4, [1] * 4, [t % 300 == 0] * 4, 0.999)
+        assert max(buf.pending_bytes) <= 16_000_000 // 4
+        assert buf.used <= 13_000_000
+        assert buf.nbytes <= 29_000_000
+    assert buf.pending_dropped_steps > 0
     assert 0 < len(buf) < 8192
     with pytest.raises(ValueError):
         SILBuffer(obs, 8193)

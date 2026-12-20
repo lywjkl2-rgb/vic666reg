@@ -16,7 +16,7 @@ MAX_CAPACITY = 8192
 # Charge for Python records, scalars, bytes headers, and container slots too.
 OVERHEAD = 320
 REPLAY_BYTES = 13_000_000
-PENDING_BYTES = 4_000_000
+PENDING_BYTES = 16_000_000
 RECORD = struct.Struct("<dQqI")
 
 
@@ -45,6 +45,7 @@ class SILBuffer:
         workers = len(next(iter(obs.values())))
         self.pending = [deque() for _ in range(workers)]
         self.pending_bytes = [0] * workers
+        self.pending_dropped_steps = 0
         self.balance_pools = balance_pools
         self.heaps = {}
         self.pool_sizes = Counter()
@@ -52,6 +53,9 @@ class SILBuffer:
 
     def __len__(self):
         return sum(self.pool_sizes.values())
+
+    def reset_step_stats(self):
+        self.pending_dropped_steps = 0
 
     @property
     def nbytes(self):
@@ -160,6 +164,7 @@ class SILBuffer:
             used += len(data) + OVERHEAD
             while used > PENDING_BYTES or len(queue) > self.capacity:
                 used -= len(queue.popleft()[2]) + OVERHEAD
+                self.pending_dropped_steps += 1
         self._finish(queue, gamma, pool_key, seed)
 
     def observe(self, obs, actions, rewards, done, gamma, pool_keys=None, seeds=None):
@@ -180,6 +185,7 @@ class SILBuffer:
                 or len(queue) > self.capacity
             ):
                 self.pending_bytes[i] -= len(queue.popleft()[2]) + OVERHEAD
+                self.pending_dropped_steps += 1
             if done[i]:
                 self._finish(
                     queue,
