@@ -12,9 +12,15 @@ Usage::
 
     python -m sim.l2_runner --stage classical --policy classic --seed 0 --out runs/sim_l2.json
     python -m sim.l2_runner --stage ancient --policy classic --seed 0 --out runs/sim_l2.json --real idle_log.txt
+    python -m sim.l2_runner --stage medieval --difficulty king --policy conquest --seed 0 \
+        --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1      # S34: CONTRACT v0.4 bundle (opt-in)
 
 ``--real`` (a vic666idle JSON summary list / ``{"l2_turn_summaries": [...]}`` file, or a sanitized ``VIC666*|``
 stream log) also prints the L2 calibration report (✅ / ❌ / ⚠️ / ⬜ / 🔄) for the two trajectories.
+
+S34: ``--obs-units-layout`` / ``--obs-cities-layout`` (default ``"legacy"`` both: S33 L2 continuity)
+open the v0.4 bundle as an opt-in. With both at ``"legacy"`` the output is byte-identical to the pre-S34 CLI; any
+other choice adds the two top-level keys ``obs_units_layout`` / ``obs_cities_layout`` (layout names, public).
 """
 
 from __future__ import annotations
@@ -28,8 +34,15 @@ from typing import Any
 
 import numpy as np
 
-from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
-from sim.replay_inspector import POLICIES, builtin_policy, forbidden_keys_in
+from sim.env import Civ6EraEnv
+from sim.replay_inspector import (
+    POLICIES,
+    add_layout_args,
+    builtin_policy,
+    forbidden_keys_in,
+    layout_config,
+    layout_tag,
+)
 from sim.rules import DIFFICULTY_CHOICES
 
 L2_SCHEMA = "vic666reg.sim_l2_trajectory/1"
@@ -128,11 +141,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--real", default=None, help="vic666idle summaries (JSON or VIC666 stream log) to calibrate")
     ap.add_argument("--difficulty", default="deity", type=str.lower, choices=DIFFICULTY_CHOICES,
                     help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity")
+    add_layout_args(ap)
     args = ap.parse_args(argv)
     # S33: L2 (vic666idle) continuity -- the CLI keeps the pre-v0.4 "legacy" observation layouts explicitly.
-    env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty, **LEGACY_OBS_LAYOUTS})
+    # S34: the v0.4 bundle is an opt-in (--obs-units-layout / --obs-cities-layout); the default stays legacy.
+    env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty, **layout_config(args)})
     payload = run_l2_trajectory(env, builtin_policy(args.policy, args.seed), args.seed, policy_name=args.policy,
                                 max_turns=args.max_turns)
+    tag = layout_tag(args)
+    if tag:
+        payload.update(tag)
+        check_public(payload)
     text = json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True)
     if args.out:
         out = Path(args.out)
