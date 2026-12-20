@@ -756,12 +756,13 @@ def stage_fingerprint(stage: str, n: int, *, obs_units_layout: str = "legacy", c
 
 
 def baseline_scores(*, stage: str = "medieval", difficulty: str = "prince", seeds: Sequence[int] = range(30),
-                    obs_units_layout: str = "legacy") -> dict[str, Any]:
-    """S28 (read only): VIC-Classic / VIC-Classic-Conquest full games on ``obs_units_layout`` -> per policy the
+                    obs_units_layout: str = "legacy", obs_cities_layout: str = "legacy") -> dict[str, Any]:
+    """S31 (read only): VIC-Classic / VIC-Classic-Conquest full games on both configured projections -> per policy the
     win count, captured AI capitals, mean end turn and a few episode metrics."""
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
 
-    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty, "obs_units_layout": obs_units_layout})
+    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty, "obs_units_layout": obs_units_layout,
+                      "obs_cities_layout": obs_cities_layout})
     res: dict[str, Any] = {}
     for name, cls in (("classic", VICClassicPolicy), ("conquest", VICClassicConquestPolicy)):
         rows = []
@@ -776,9 +777,11 @@ def baseline_scores(*, stage: str = "medieval", difficulty: str = "prince", seed
                 done = t or tr
             m = info["episode_metrics"]
             rows.append({"seed": int(s), "won": bool(m["won"]), "captured": int(m["captured_ai_capitals"]),
+                         "survived": bool(m["survived"]),
                          "ended_turn": int(m["ended_turn"]), "steps": steps, "cities": int(m["cities_count"]),
                          "killed": int(m["enemies_killed"]), "lost": int(m["units_lost"])})
         res[name] = {"n": len(rows), "won": sum(r["won"] for r in rows),
+                     "survived": sum(r["survived"] for r in rows),
                      "captured": sum(r["captured"] for r in rows),
                      "ended_turn_mean": round(sum(r["ended_turn"] for r in rows) / len(rows), 2),
                      "steps_mean": round(sum(r["steps"] for r in rows) / len(rows), 1),

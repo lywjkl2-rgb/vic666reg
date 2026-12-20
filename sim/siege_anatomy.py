@@ -1061,6 +1061,138 @@ def cliff_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[
     }
 
 
+# S31: retrospective diagnostics only. Target IDs never enter the policy callback.
+def countdown_front(w: World, cid: int) -> dict[str, Any]:
+    """Read deployment around the eventual target, including unobserved capitals."""
+    from sim.world import UNIT_CLASS_CAVALRY, UNIT_CLASS_MELEE, UNIT_CLASS_RANGED
+
+    city = w.cities[cid]
+    own = w.units_of(PLAYER)
+    distances = []
+    counts: Counter[str] = Counter()
+    for u in own.values():
+        if not w.is_combat(u["type"]):
+            continue
+        d = dist(u["r"], u["c"], city["r"], city["c"])
+        distances.append(d)
+        cls = w.it_class[u["type"]]
+        if _unit_key(w, u) in BOMBARD_UNITS:
+            kind = "siege"
+        elif cls in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY):
+            kind = "melee"
+        elif cls == UNIT_CLASS_RANGED:
+            kind = "ranged"
+        else:
+            continue
+        for radius in (2, 3):
+            if d <= radius:
+                counts[f"{kind}_r{radius}"] += 1
+    return {
+        "own": len(own), "distance": min(distances, default=None),
+        "at_war": bool(w.players[city["owner"]]["at_war"]),
+        **{f"{kind}_r{r}": counts[f"{kind}_r{r}"] for kind in ("melee", "ranged", "siege") for r in (2, 3)},
+    }
+
+
+def countdown_trial(env: Civ6EraEnv, snap: Mapping[str, Any], cid: int,
+                    policy: Callable[[Mapping[str, np.ndarray]], int], horizon: int) -> dict[str, Any]:
+    """Reuse the damage ledger and count decisions without changing actions or RNG."""
+    decisions = 0
+    front: dict[str, Any] = {}
+
+    def counted(obs: Mapping[str, np.ndarray]) -> int:
+        nonlocal decisions
+        if not decisions:
+            front.update(countdown_front(env.world, cid))
+        decisions += 1
+        return policy(obs)
+
+    row = cliff_rollout(env, snap, counted, None, horizon=horizon, city_id=cid)
+    if row is None or not decisions:
+        raise ValueError("Expected a playable countdown with a target capital")
+    # The target ledger stops on a third-party capture or razing. The episode
+    # can still continue, so count its remaining decisions and censor target HP.
+    end = row["end_total_hp"]
+    if not env.done and row["turns_played"] < horizon:
+        end = None
+        obs = env.get_observation()
+        while not env.done and env.world.turn - row["turn"] < horizon:
+            obs, *_ = env.step(int(counted(obs)))
+    return {**row, **front, "decisions": decisions, "won": bool(env.won),
+            "episode_turns": int(env.world.turn) - row["turn"],
+            "hp_drop": None if end is None else row["total_hp"] - end}
+
+
+def countdown_panel(n: int = 32, seed_start: int = 4_100_000, max_seeds: int = 800) -> list[dict[str, Any]]:
+    """First n complete triples. Fresh policies, matched random seeds and a longer k8 control."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.random_agent import VICRandomPolicy
+    from sim.snapshot_pool import play_to_capture_countdown
+
+    cfg = {"stage": "medieval", "difficulty": "prince"}
+    source, replay = Civ6EraEnv(cfg), Civ6EraEnv(cfg)
+    rows = []
+    horizons = {4: 10, 6: 13, 8: 16}
+    if n < 1:
+        raise ValueError("Expected a positive panel size")
+
+    def wait(obs: Mapping[str, np.ndarray]) -> int:
+        # PASS (0) when possible, otherwise the first legal mandatory choice.
+        return int(np.flatnonzero(obs["action_mask"])[0])
+
+    for seed in range(seed_start, seed_start + max_seeds):
+        info: dict[str, Any] = {}
+        snaps = play_to_capture_countdown(source, VICClassicConquestPolicy().select_action, seed,
+                                          turns_before_capture=tuple(horizons), max_turn=79, info=info)
+        # A newly founded capital may not yet exist at the earliest start.
+        cid = info.get("city_id")
+        if cid is None or any(s is None or not any(c["id"] == cid for c in s["cities"])
+                              for s in snaps.values()):
+            continue
+        for k, limit in horizons.items():
+            snap = snaps[k]
+            assert snap is not None
+            for horizon in ((limit, 24) if k == 8 else (limit,)):
+                policies = {"random": VICRandomPolicy(seed).select_action,
+                            "conquest": VICClassicConquestPolicy().select_action, "wait": wait}
+                for name, policy in policies.items():
+                    result = countdown_trial(replay, snap, cid, policy, horizon)
+                    rows.append({"seed": seed, "k": k, "horizon": horizon, "policy": name, **result})
+        if len(rows) == n * 12:
+            return rows
+    raise ValueError(f"Insufficient matched starts: {len(rows) // 12}/{n}")
+
+
+def summarize_countdown(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Group matched trials. Signed losses preserve regeneration; no progress includes net gains."""
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        label = f"k{row['k']}/{row['horizon']}/{row['policy']}"
+        groups.setdefault(label, []).append(row)
+    result = {}
+    for label, group in groups.items():
+        steps = [r["decisions"] for r in group]
+        failed = [r for r in group if not r["won"]]
+        measurable = [r for r in failed if r["hp_drop"] is not None]
+        drops = [r["hp_drop"] for r in measurable]
+        stalled = [r for r in measurable if r["hp_drop"] <= 0]
+        result[label] = {
+            "n": len(group), "wins": len(group) - len(failed), "captures": sum(r["fell"] for r in group),
+            "start_mean": {key: _mean([r[key] for r in group if r[key] is not None])
+                           for key in ("total_hp", "own", "distance", "melee_r2", "ranged_r2", "siege_r2",
+                                       "melee_r3", "ranged_r3", "siege_r3", "own_combat_r3")},
+            "start_hp_median": _median([r["total_hp"] for r in group]),
+            "walled": sum(r["wall_level"] > 0 for r in group),
+            "war": sum(r["at_war"] for r in group),
+            "steps_median": _median(steps), "steps_p90": round(float(np.percentile(steps, 90)), 1),
+            "over155": sum(s > 155 for s in steps), "over512": sum(s > 512 for s in steps),
+            "measurable_failures": len(drops), "drop_mean": _mean(drops), "drop_median": _median(drops),
+            "zero": drops.count(0), "no_progress": len(stalled),
+            "no_progress_without_hit": sum(r["player_hits"] == 0 for r in stalled),
+        }
+    return result
+
+
 def _mean(xs: Sequence[float]) -> float | None:
     return round(float(np.mean(xs)), 3) if xs else None
 
