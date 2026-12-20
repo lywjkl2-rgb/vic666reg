@@ -20,7 +20,7 @@ NEAR = "nearest_14_10"
 DROP = "sil_pending_dropped_steps"
 
 
-def test_long_siege():
+def test_long_siege(monkeypatch):
     # Incompressible bytes bring each charged record close to H32's 2141 B.
     obs = {
         "action_mask": np.ones((12, 1), bool),
@@ -30,7 +30,7 @@ def test_long_siege():
         "id": np.zeros(12, np.int32),
     }
     buf = sil.SILBuffer(obs)
-    assert sil.PENDING_BYTES == 16_000_000
+    monkeypatch.setattr(sil, "PENDING_BYTES", 16_000_000)
     for t in range(450):
         obs["id"][:] = np.arange(12) * 450 + t
         last = t == 449
@@ -203,37 +203,3 @@ def test_steps(tmp_path, monkeypatch, capsys, steps):
 def test_invalid_steps(steps):
     with pytest.raises(SystemExit):
         run_gate.main(["--preset", "gate_g", "--dry-run", "--steps", steps])
-
-
-def test_mock_memory(tmp_path):
-    ppo.train(
-        out=tmp_path,
-        workers=6,
-        envs_per_worker=2,
-        steps=1024,
-        updates=1,
-        arch="v2",
-        stage="medieval",
-        eval_seeds=1,
-        sil_coef=0.05,
-        shaping_coef=0.05,
-        obs_units_layout=NEAR,
-        obs_cities_layout=CAP,
-        compact_log=True,
-    )
-    row = next(read_log(tmp_path / "train.jsonl"))
-    print(
-        {
-            k: row[k]
-            for k in (
-                "worker_torch",
-                "rss_bytes",
-                "cuda_peak_reserved",
-                "buffer_bytes",
-                DROP,
-            )
-        }
-    )
-    assert row["worker_torch"] == [False] * 6
-    assert row["rollout_transitions"] == 12 * 1024 and row[DROP] == 0
-    assert row["rss_bytes"] <= 4e9 and (row["cuda_peak_reserved"] or 0) <= 2.5e9

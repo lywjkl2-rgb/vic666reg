@@ -144,7 +144,7 @@ def test_cli_metadata_resume_and_warm_start(tmp_path, monkeypatch):
             layout or NEAREST
         )
     assert configs[0]["obs_units_layout"] == NEAREST
-    assert "obs_units_layout" not in configs[1]
+    assert configs[1]["obs_units_layout"] == "legacy"
 
 
 def test_mixed_panel_and_contact_configs(tmp_path, monkeypatch):
@@ -153,7 +153,7 @@ def test_mixed_panel_and_contact_configs(tmp_path, monkeypatch):
     torch.save({"model": PPO().model.state_dict()}, legacy)
     PPO(obs_units_layout=NEAREST).save(modern)
     base = {"stage": "medieval"}
-    assert with_layout(base, "legacy") == base
+    assert with_layout(base, "legacy") == dict(base, obs_units_layout="legacy")
     with pytest.raises(ValueError, match="obs_units_layout"):
         with_layout(base, "invalid")
     seen = []
@@ -173,8 +173,8 @@ def test_mixed_panel_and_contact_configs(tmp_path, monkeypatch):
         )
         assert info["obs_units_layout"] == seen[-1].get("obs_units_layout", "legacy")
     assert seen == [
-        {"stage": "medieval", "obs_units_layout": NEAREST},
-        {"stage": "medieval"},
+        dict(base, obs_units_layout=NEAREST, obs_cities_layout="legacy"),
+        dict(base, obs_units_layout="legacy", obs_cities_layout="legacy"),
     ]
     assert base == {"stage": "medieval"}
     monkeypatch.setattr(contact_eval, "load_pool", lambda *a, **kw: [{"seed": 1200000}])
@@ -185,7 +185,7 @@ def test_mixed_panel_and_contact_configs(tmp_path, monkeypatch):
         "legacy",
     ]
     assert all(c["obs_units_layout"] == NEAREST for c in seen[-3:-1])
-    assert "obs_units_layout" not in seen[-1]
+    assert seen[-1]["obs_units_layout"] == "legacy"
 
 
 def test_export_uses_checkpoint_for_play_and_replay(tmp_path, monkeypatch):
