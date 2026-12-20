@@ -1703,5 +1703,325 @@ def _tower_main(args: argparse.Namespace) -> int:
     return 0
 
 
+
+# ---------------------------------------------------------------- S31: k4 -> k8 capture-countdown cliff anatomy
+COUNTDOWN_SCHEMA = "vic666reg.countdown_anatomy/1"
+K_RELAY_LIMITS = {1: 4, 2: 6, 4: 10, 6: 13, 8: 16}  # Gate-G relay_max_turns (k6 = the proposed 13-turn bridge)
+GATE_G_SEEDS = {"tr": 4_100_000, "va": 4_200_000}  # Gate-G capture-countdown seed bands (rl/run_gate.py)
+SIL_TAIL_STEPS = 155  # H32: decisions per episode that fit the A29 SIL pending buffer (rl/sil.py PENDING_BYTES)
+ROLLOUT_CAP_STEPS = 512  # PPO --steps per worker env (an episode longer than this spans rollouts)
+COUNTDOWN_POLICIES = ("conquest", "eps10", "eps25", "eps50", "random", "no_attack", "hold")
+STOCHASTIC_POLICIES = ("random", "eps10", "eps25", "eps50")
+
+
+def _unit_group(w: World, u: Mapping[str, Any]) -> str | None:
+    """``"siege"`` (ram / tower / catapult / trebuchet), ``"ranged"``, ``"melee"`` (melee + cavalry) or ``None``
+    (not a combat or siege-support unit)."""
+    from sim.world import UNIT_CLASS_CAVALRY, UNIT_CLASS_MELEE, UNIT_CLASS_RANGED
+
+    key = _unit_key(w, u)
+    if key in ("BATTERING_RAM", "SIEGE_TOWER") or key in BOMBARD_UNITS:
+        return "siege"
+    if not w.is_combat(u["type"]):
+        return None
+    cls = w.it_class[u["type"]]
+    if cls == UNIT_CLASS_RANGED:
+        return "ranged"
+    if cls in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY):
+        return "melee"
+    return None
+
+
+def public_capital_hp(obs: Mapping[str, np.ndarray]) -> float | None:
+    """The public HP figure the RL shaping reads (same formula as ``rl/rewards.known_capital_hp``): minimum
+    remembered HP of a foreign major capital row in ``obs["cities"]`` (``None`` when no such row is listed)."""
+    rows = obs["cities"][obs["cities_mask"]]
+    vals = [float(r[7]) * 200.0 for r in rows if not r[1] and not r[2] and r[3]]
+    return min(vals) if vals else None
+
+
+def countdown_start_state(w: World, city_id: int) -> dict[str, Any] | None:
+    """S31 (DIAGNOSTIC ONLY: reads the target's true HP and the AI's units): ``cliff_state`` of a countdown start
+    plus the own army split by group within 2 / 3 tiles, the nearest own combat unit, total own units and war."""
+    st = cliff_state(w, None, city_id=city_id)
+    if st is None:
+        return None
+    city = w.cities[city_id]
+    r0, c0 = city["r"], city["c"]
+    groups: Counter[str] = Counter()
+    nearest: int | None = None
+    for u in w.units_of(PLAYER).values():
+        g = _unit_group(w, u)
+        if g is None:
+            continue
+        d = dist(u["r"], u["c"], r0, c0)
+        if g != "siege" or w.is_combat(u["type"]):
+            nearest = d if nearest is None else min(nearest, d)
+        for rad in (2, 3):
+            if d <= rad:
+                groups[f"{g}_r{rad}"] += 1
+    owner = int(city["owner"])
+    return {
+        **st,
+        "walls": bool(st["wall_level"] >= 1 and st["wall_hp"] > 0),
+        "at_war": bool(w.players[owner]["at_war"]),
+        "own_units_total": len(w.units_of(PLAYER)),
+        "nearest_own_combat": nearest,
+        **{f"{g}_r{rad}": int(groups[f"{g}_r{rad}"]) for g in ("melee", "ranged", "siege") for rad in (2, 3)},
+    }
+
+
+class _NoAttack:
+    """Conquest baseline with every attack removed: ranged attacks, melee moves onto an enemy unit / city and city
+    captures become ``A_FORTIFY`` (or ``A_PASS``). Units still march and stand around the target. Baseline only:
+    it reads the world to classify the conquest policy's move (never an RL input)."""
+
+    def __init__(self, env: Civ6EraEnv) -> None:
+        from bridge.classic_policy import VICClassicConquestPolicy
+
+        self.env = env
+        self.inner = VICClassicConquestPolicy()
+        self.replaced = 0
+
+    def __call__(self, obs: Mapping[str, np.ndarray]) -> int:
+        from sim.env import A_FORTIFY, A_MOVE, A_PASS, A_RANGED, PH_UNIT
+        from sim.world import MK_ATTACK_CITY, MK_ATTACK_UNIT, MK_CAPTURE_CITY
+
+        a = int(self.inner.select_action(obs))
+        env, w = self.env, self.env.world
+        if env.phase != PH_UNIT or env.active_unit not in w.units:
+            return a
+        attack = A_RANGED <= a < A_RANGED + 18
+        if A_MOVE <= a < A_MOVE + 6:
+            u = w.units[env.active_unit]
+            dr, dc = DIRS[a - A_MOVE]
+            attack = w.move_kind(u, u["r"] + dr, u["c"] + dc) in (MK_ATTACK_CITY, MK_ATTACK_UNIT, MK_CAPTURE_CITY)
+        if not attack:
+            return a
+        self.replaced += 1
+        mask = obs["action_mask"]
+        return A_FORTIFY if mask[A_FORTIFY] else A_PASS
+
+
+def _hold(env: Civ6EraEnv) -> Callable[[Mapping[str, np.ndarray]], int]:
+    """Conquest baseline for cities / research, every unit decision ``A_FORTIFY`` (or ``A_PASS``): nothing moves."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.env import A_FORTIFY, A_PASS, PH_UNIT
+
+    inner = VICClassicConquestPolicy()
+
+    def act(obs: Mapping[str, np.ndarray]) -> int:
+        if env.phase == PH_UNIT:
+            m = obs["action_mask"]
+            if m[A_FORTIFY]:
+                return A_FORTIFY
+            if m[A_PASS]:
+                return A_PASS
+        return int(inner.select_action(obs))
+
+    return act
+
+
+def _eps_conquest(eps: float, k: int) -> Callable[[Mapping[str, np.ndarray]], int]:
+    """VIC-Classic-Conquest that plays a uniformly random legal action (VIC-Random) with probability ``eps``: a
+    stand-in for an imperfect learner between the two baselines (seeded by ``k``)."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.random_agent import VICRandomPolicy
+
+    inner, rnd = VICClassicConquestPolicy(), VICRandomPolicy(k)
+    rng = np.random.default_rng(31_000 + k)
+
+    def act(obs: Mapping[str, np.ndarray]) -> int:
+        if rng.random() < eps:
+            return int(rnd.select_action(obs))
+        return int(inner.select_action(obs))
+
+    return act
+
+
+def countdown_policy(name: str, env: Civ6EraEnv, k: int = 0) -> Callable[[Mapping[str, np.ndarray]], int]:
+    """A fresh policy function for :func:`countdown_rollout` (``k`` seeds the stochastic ones)."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.random_agent import VICRandomPolicy
+
+    if name.startswith("eps") and name[3:].isdigit():
+        return _eps_conquest(int(name[3:]) / 100.0, k)
+    if name == "conquest":
+        return VICClassicConquestPolicy().select_action
+    if name == "random":
+        return VICRandomPolicy(k).select_action
+    if name == "no_attack":
+        return _NoAttack(env)
+    if name == "hold":
+        return _hold(env)
+    raise ValueError(f"unknown countdown policy {name!r} (expected one of {COUNTDOWN_POLICIES})")
+
+
+def countdown_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
+                      city_id: int, limit: int) -> dict[str, Any] | None:
+    """S31: one Gate-G relay episode from a countdown start: play until a capital falls, the game ends or the
+    turn reaches ``start + limit`` (``rl.vec_env.RelayEnv``'s deadline), with the :func:`cliff_rollout` HP ledger.
+
+    Adds the decision count (SIL / rollout budget), the win as the relay counts it (any AI capital captured), the
+    public HP drop the RL shaping sees (:func:`public_capital_hp` at start and end) next to the true one, and the
+    first turn the player's army touched the target (own combat unit adjacent / two within 2 tiles)."""
+    calls = {"n": 0, "adj": None, "near2": None}
+    t_start = int(snap["turn"])
+
+    def counted(obs: Mapping[str, np.ndarray]) -> int:
+        w = env.world
+        if calls["n"] == 0:
+            calls["pub0"] = public_capital_hp(obs)
+        calls["n"] += 1
+        city = w.cities.get(city_id)
+        if city is not None and (calls["adj"] is None or calls["near2"] is None):
+            ds = [dist(u["r"], u["c"], city["r"], city["c"]) for u in w.units_of(PLAYER).values()
+                  if w.is_combat(u["type"])]
+            el = int(w.turn) - t_start
+            if calls["adj"] is None and any(d <= 1 for d in ds):
+                calls["adj"] = el
+            if calls["near2"] is None and sum(d <= 2 for d in ds) >= 2:
+                calls["near2"] = el
+        return int(policy_fn(obs))
+
+    before = int(snap["p"]["captured_ai_capitals"])
+    r = cliff_rollout(env, snap, counted, None, horizon=limit, city_id=city_id)
+    if r is None:
+        return None
+    w = env.world
+    won = int(w.p["captured_ai_capitals"]) > before
+    pub1 = None if won else public_capital_hp(env.get_observation())
+    pub0 = calls.get("pub0")
+    true_drop = None if r["fell"] or r["end_total_hp"] is None else r["total_hp"] - r["end_total_hp"]
+    return {
+        **{k: v for k, v in r.items() if k != "hp_by_turn"},
+        "limit": int(limit),
+        "won": bool(won),
+        "decisions": int(calls["n"]),
+        "true_hp_drop": true_drop,
+        "min_total_hp": int(min(r["hp_by_turn"])),
+        "max_true_drop": int(r["total_hp"] - min(r["hp_by_turn"])),
+        "public_hp_start": pub0,
+        "public_hp_end": pub1,
+        "public_hp_drop": None if won or pub0 is None or pub1 is None else round(pub0 - pub1, 3),
+        "first_adjacent_turn": calls["adj"],
+        "first_two_within2_turn": calls["near2"],
+        "no_attack_replaced": int(getattr(policy_fn, "replaced", 0)),
+    }
+
+
+def _q(xs: Sequence[float], q: float) -> float | None:
+    return round(float(np.quantile(xs, q)), 3) if xs else None
+
+
+def _frac(xs: Sequence[bool]) -> float | None:
+    return round(sum(1 for x in xs if x) / len(xs), 4) if xs else None
+
+
+def summarize_countdown(starts: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, Any] | None]) -> dict[str, Any]:
+    """Start physics (``countdown_start_state`` dicts) and one policy's outcome row (``countdown_rollout``)."""
+    rs = [r for r in runs if r is not None]
+    fails = [r for r in rs if not r["won"]]
+    dec = [r["decisions"] for r in rs]
+    win_dec = [r["decisions"] for r in rs if r["won"]]
+    phys = {
+        "n": len(starts),
+        "turn_mean": _mean([s["turn"] for s in starts]),
+        "total_hp_median": _median([s["total_hp"] for s in starts]),
+        "total_hp_mean": _mean([s["total_hp"] for s in starts]),
+        "full_hp_rate": _frac([s["total_hp"] >= s["max_total_hp"] for s in starts]),
+        "walls_rate": _frac([s["walls"] for s in starts]),
+        "wall_hp_mean": _mean([s["wall_hp"] for s in starts]),
+        "at_war_rate": _frac([s["at_war"] for s in starts]),
+        "known_rate": _frac([s["known_hp"] is not None for s in starts]),
+        "nearest_own_median": _median([s["nearest_own_combat"] for s in starts if s["nearest_own_combat"] is not None]),
+        "nearest_own_mean": _mean([s["nearest_own_combat"] for s in starts if s["nearest_own_combat"] is not None]),
+        "own_units_total_mean": _mean([s["own_units_total"] for s in starts]),
+        "own_combat_total_mean": _mean([s["own_combat_total"] for s in starts]),
+        "ai_combat_r3_mean": _mean([s["ai_combat_r3"] for s in starts]),
+        "under_siege_rate": _frac([s["under_siege"] for s in starts]),
+        **{f"{g}_r{rad}_mean": _mean([s[f"{g}_r{rad}"] for s in starts])
+           for g in ("melee", "ranged", "siege") for rad in (2, 3)},
+    }
+    out = {
+        "runs": len(rs),
+        "won": sum(r["won"] for r in rs),
+        "win_rate": _frac([r["won"] for r in rs]),
+        "win_turn_median": _median([r["fell_turn"] for r in rs if r["won"] and r["fell_turn"] is not None]),
+        "decisions_median": _median(dec),
+        "decisions_p90": _q(dec, 0.9),
+        "over_sil_rate": _frac([d > SIL_TAIL_STEPS for d in dec]),
+        "over_rollout_rate": _frac([d > ROLLOUT_CAP_STEPS for d in dec]),
+        "win_decisions_median": _median(win_dec),
+        "win_over_sil_rate": _frac([d > SIL_TAIL_STEPS for d in win_dec]),
+        "fail_true_drop_median": _median([r["true_hp_drop"] for r in fails if r["true_hp_drop"] is not None]),
+        "fail_true_drop_zero_rate": _frac([(r["true_hp_drop"] or 0) <= 0 for r in fails]),
+        "fail_public_drop_median": _median([r["public_hp_drop"] for r in fails if r["public_hp_drop"] is not None]),
+        "fail_public_drop_zero_rate": _frac([(r["public_hp_drop"] or 0) <= 0 for r in fails]),
+        "fail_public_none_rate": _frac([r["public_hp_drop"] is None for r in fails]),
+        "fail_full_hp_end_rate": _frac([r["end_total_hp"] is not None and r["end_total_hp"] >= r["max_total_hp"]
+                                        for r in fails]),
+        "fail_max_drop_median": _median([r["max_true_drop"] for r in fails]),
+        "fail_max_drop_zero_rate": _frac([r["max_true_drop"] <= 0 for r in fails]),
+        "fail_no_hit_rate": _frac([r["player_hits"] == 0 for r in fails]),
+        "fail_never_adjacent_rate": _frac([r["first_adjacent_turn"] is None for r in fails]),
+        "fail_dmg_per_turn_mean": _mean([r["dmg_per_turn"] for r in fails]),
+        "fail_heal_per_turn_mean": _mean([r["heal_per_turn"] for r in fails]),
+        "first_adjacent_turn_median": _median([r["first_adjacent_turn"] for r in rs
+                                               if r["first_adjacent_turn"] is not None]),
+        "never_adjacent_rate": _frac([r["first_adjacent_turn"] is None for r in rs]),
+        "fails": len(fails),
+    }
+    return {"physics": phys, "policy": out}
+
+
+def collect_countdown_bands(*, n_tr: int = 64, n_va: int = 32, ks: Sequence[int] = (4, 6, 8),
+                            difficulty: str = "prince") -> dict[str, Any]:
+    """Countdown starts of both Gate-G seed bands (``collect_countdown_snapshots``, same ``play_to_capture_
+    countdown`` call as ``rl.relay``): ``{"tr": (snaps, cids), "va": (snaps, cids)}`` plus collection stats.
+    Every ``k`` of one seed comes from the same trajectory, so ``k4`` / ``k6`` / ``k8`` starts are paired."""
+    out: dict[str, Any] = {}
+    for band, n in (("tr", n_tr), ("va", n_va)):
+        st: dict[str, Any] = {}
+        snaps, cids = collect_countdown_snapshots(difficulty=difficulty, n=n, seed_start=GATE_G_SEEDS[band],
+                                                  max_seeds=max(200, 10 * n), ks=ks, stats=st)
+        out[band] = {"snaps": snaps, "cids": cids, "stats": st}
+    return out
+
+
+def run_countdown_anatomy(bands: Mapping[str, Any], *, difficulty: str = "prince", random_repeats: int = 4,
+                          policies: Sequence[str] = COUNTDOWN_POLICIES,
+                          limits: Mapping[int, Sequence[int]] | None = None) -> dict[str, Any]:
+    """S31: ``{band: {"k8": {"physics": ..., "policies": {"conquest@16": ..., ...}}}}`` for the countdown starts of
+    :func:`collect_countdown_bands`. ``limits[k]`` lists the relay deadlines to play from ``k`` starts (default:
+    the Gate-G one, ``K_RELAY_LIMITS[k]``); stochastic policies (``random``, ``epsNN``) run ``random_repeats`` seeds per start, the other policies
+    one deterministic run each. DIAGNOSTIC ONLY (true HP / AI units are read for the report)."""
+    env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    res: dict[str, Any] = {"schema": COUNTDOWN_SCHEMA}
+    for band, data in bands.items():
+        res[band] = {}
+        for label, pool in data["snaps"].items():
+            k = int(label[1:])
+            starts: list[dict[str, Any]] = []
+            runs: dict[str, list[dict[str, Any] | None]] = {}
+            for snap, cid in zip(pool, data["cids"][label]):
+                env.load_snapshot(dict(snap))
+                st = countdown_start_state(env.world, int(cid))
+                if st is None:
+                    continue
+                starts.append(st)
+                for lim in (limits or {}).get(k, (K_RELAY_LIMITS[k],)):
+                    for name in policies:
+                        for rep in range(random_repeats if name in STOCHASTIC_POLICIES else 1):
+                            pol = countdown_policy(name, env, rep)
+                            runs.setdefault(f"{name}@{lim}", []).append(
+                                countdown_rollout(env, snap, pol, int(cid), int(lim)))
+            per = {key: summarize_countdown(starts, rs) for key, rs in runs.items()}
+            res[band][label] = {"physics": next(iter(per.values()))["physics"] if per else None,
+                                "policies": {key: v["policy"] for key, v in per.items()},
+                                "runs": runs, "starts": starts}
+    return res
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())

@@ -756,12 +756,20 @@ def stage_fingerprint(stage: str, n: int, *, obs_units_layout: str = "legacy", c
 
 
 def baseline_scores(*, stage: str = "medieval", difficulty: str = "prince", seeds: Sequence[int] = range(30),
-                    obs_units_layout: str = "legacy") -> dict[str, Any]:
+                    obs_units_layout: str = "legacy", obs_cities_layout: str = "legacy",
+                    city_rows: Counter[str] | None = None) -> dict[str, Any]:
     """S28 (read only): VIC-Classic / VIC-Classic-Conquest full games on ``obs_units_layout`` -> per policy the
-    win count, captured AI capitals, mean end turn and a few episode metrics."""
+    win count, captured AI capitals, mean end turn and a few episode metrics.
+
+    S31: ``obs_cities_layout`` is passed to the real env too (default ``"legacy"``: the S28 result, byte for
+    byte), every row also has ``survived`` and every policy ``survived``. If ``city_rows`` is a Counter it
+    receives :func:`own_city_rows_step` of every decision (keys ``"<policy>|..."``)."""
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
 
-    env = Civ6EraEnv({"stage": stage, "difficulty": difficulty, "obs_units_layout": obs_units_layout})
+    cfg = {"stage": stage, "difficulty": difficulty, "obs_units_layout": obs_units_layout}
+    if obs_cities_layout != "legacy":
+        cfg["obs_cities_layout"] = obs_cities_layout
+    env = Civ6EraEnv(cfg)
     res: dict[str, Any] = {}
     for name, cls in (("classic", VICClassicPolicy), ("conquest", VICClassicConquestPolicy)):
         rows = []
@@ -771,20 +779,58 @@ def baseline_scores(*, stage: str = "medieval", difficulty: str = "prince", seed
             steps = 0
             done = False
             while not done:
+                if city_rows is not None:
+                    own_city_rows_step(env, obs, city_rows, prefix=name + "|")
                 obs, _r, t, tr, info = env.step(pol.select_action(obs))
                 steps += 1
                 done = t or tr
             m = info["episode_metrics"]
             rows.append({"seed": int(s), "won": bool(m["won"]), "captured": int(m["captured_ai_capitals"]),
                          "ended_turn": int(m["ended_turn"]), "steps": steps, "cities": int(m["cities_count"]),
-                         "killed": int(m["enemies_killed"]), "lost": int(m["units_lost"])})
+                         "killed": int(m["enemies_killed"]), "lost": int(m["units_lost"]),
+                         "survived": bool(m["survived"])})
         res[name] = {"n": len(rows), "won": sum(r["won"] for r in rows),
                      "captured": sum(r["captured"] for r in rows),
+                     "survived": sum(r["survived"] for r in rows),
                      "ended_turn_mean": round(sum(r["ended_turn"] for r in rows) / len(rows), 2),
                      "steps_mean": round(sum(r["steps"] for r in rows) / len(rows), 1),
                      "killed_mean": round(sum(r["killed"] for r in rows) / len(rows), 2),
                      "lost_mean": round(sum(r["lost"] for r in rows) / len(rows), 2), "rows": rows}
     return res
+
+
+OWN_BUCKETS = ("1-4", "5", "6", "7", "8+")
+
+
+def _own_bucket(n: int) -> str:
+    return "1-4" if n <= 4 else ("8+" if n >= 8 else str(n))
+
+
+def own_city_rows_step(env: Civ6EraEnv, obs: Mapping[str, np.ndarray], out: Counter[str], *,
+                       prefix: str = "") -> None:
+    """S31 (read only): own-city rows of one decision, by the player's live city count bucket ``b``.
+
+    ``<b>|steps``, ``<b>|with_capital`` (a remembered major-AI capital is a candidate), ``<b>|own_dropped`` (own
+    cities missing from ``obs["cities"]``), ``<b>|own_dropped_steps``, ``<b>|reserve_dropped`` (own cities the
+    ``cap_reserve_1`` layout drops beyond what legacy drops at the same state), ``<b>|reserve_dropped_steps``,
+    ``<b>|active_row0`` / ``<b>|city_phase``. Public rows only (:func:`city_candidates`)."""
+    cands = city_candidates(env)
+    rows = cands["rows"]
+    own = [i for i, x in enumerate(rows) if x["own"]]
+    b = prefix + _own_bucket(len(own))
+    listed = int((obs["cities"][obs["cities_mask"]][:, 1] == 1.0).sum())
+    a_own = len(set(own) & set(layout_cities(cands, "A")[0]))
+    b_own = len(set(own) & set(layout_cities(cands, "B")[0]))
+    out[b + "|steps"] += 1
+    out[b + "|with_capital"] += int(any(x["major_capital"] for x in rows))
+    out[b + "|own_total"] += len(own)
+    out[b + "|own_dropped"] += len(own) - listed
+    out[b + "|own_dropped_steps"] += int(listed < len(own))
+    out[b + "|reserve_dropped"] += a_own - b_own
+    out[b + "|reserve_dropped_steps"] += int(b_own < a_own)
+    if env.phase == PH_CITY:
+        out[b + "|city_phase"] += 1
+        out[b + "|active_row0"] += int(obs["cities"][0, 0] == 1.0)
 
 
 # ---------------------------------------------------------------- S29: obs["cities"] capital-row reservation (counterfactual)
@@ -1113,3 +1159,48 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())
+
+
+def synthetic_own_city_probe(snap: Mapping[str, Any], n_own: int, *, difficulty: str = "deity",
+                             units_layout: str = "nearest_14_10") -> dict[str, Any] | None:
+    """S31 (DIAGNOSTIC ONLY, synthetic): load ``snap`` into throwaway envs, hand the player foreign cities that are
+    not a major AI's capital (nearest to the player's capital first, ``World._capture_city``) until it owns
+    ``n_own`` cities, then compare the real ``legacy`` and ``cap_reserve_1`` ``obs["cities"]`` of that state.
+
+    Returns own-city / capital row counts of both layouts (``None`` when not enough cities can be handed over).
+    The changed state is never written back: ``snap`` is copied and the envs are discarded."""
+    import copy
+
+    from sim.hexgrid import dist
+
+    base = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty})
+    base.load_snapshot(copy.deepcopy(dict(snap)))
+    w = base.world
+    have = list(w.owner_alive_cities(PLAYER))
+    cap = w.cities[w.players[PLAYER]["capital"]] if w.players[PLAYER]["capital"] in w.cities else w.cities[have[0]]
+    pool = sorted((c for c in w.cities.values() if int(c["owner"]) != PLAYER and int(c["owner"]) != w.BARB
+                   and not (c["capital"] and 1 <= int(c["owner"]) < w.n_major)),
+                  key=lambda c: (dist(c["r"], c["c"], cap["r"], cap["c"]), c["id"]))
+    need = n_own - len(have)
+    if need < 0 or need > len(pool):
+        return None
+    for city in pool[:need]:
+        w._capture_city(PLAYER, city)
+    state = base.export_snapshot()
+    out: dict[str, Any] = {"n_own": n_own, "turn": int(w.turn)}
+    for lay in ("legacy", "cap_reserve_1"):
+        env = Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, "obs_units_layout": units_layout,
+                          "obs_cities_layout": lay})
+        obs, _ = env.load_snapshot(copy.deepcopy(state))
+        cands = city_candidates(env)
+        _, arr, msk = layout_cities(cands, "B" if lay == "cap_reserve_1" else "A")
+        rows = obs["cities"][obs["cities_mask"]]
+        out[lay] = {
+            "matches_layout": bool(arr.tobytes() == obs["cities"].tobytes() and msk.tobytes() == obs["cities_mask"].tobytes()),
+            "own_listed": int((rows[:, 1] == 1.0).sum()),
+            "own_total": int(sum(x["own"] for x in cands["rows"])),
+            "major_capitals_known": int(sum(x["major_capital"] for x in cands["rows"])),
+            "capitals_listed": int(sum(1 for r in rows if r[1] == 0.0 and r[2] == 0.0 and r[3] == 1.0)),
+            "rows": len(cands["rows"]),
+        }
+    return out
