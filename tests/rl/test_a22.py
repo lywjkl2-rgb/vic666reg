@@ -129,7 +129,7 @@ def test_emperor_plan(tmp_path, monkeypatch, capsys):
     plan = capsys.readouterr().out
     assert plan.count("--difficulty emperor") == 11
     assert "--seed-start 6100000" in plan and "--seed-start 6200000" in plan
-    assert "--max-seeds 2100" in plan and "--max-seeds 2240" in plan
+    assert plan.count("--max-seeds 4200") == 2 and plan.count("--max-seeds 1000") == 4
     assert plan.count("--max-known-hp 150") == 2
     assert "i22_va_contact.jsonl" in plan and "i22_va_assembly.jsonl" in plan
     assert "i22_tr_contact" not in plan and "i22_tr_assembly" not in plan
@@ -141,10 +141,10 @@ def test_emperor_plan(tmp_path, monkeypatch, capsys):
     assert plan.count("--relay-pool-weights 0.80,0.20") == 4
     steps = gate.gate_i(train_size=64, val_size=32)
     assert [gate.option(step["args"], "--max-seeds") for step in steps[:4]] == [
-        "4480",
-        "1600",
-        "2240",
-        "800",
+        "8320",
+        "1920",
+        "4200",
+        "1000",
     ]
     assert all("assembly" not in str(s) and "contact" not in str(s) for s in steps[6:])
 

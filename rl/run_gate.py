@@ -241,7 +241,7 @@ def countdown_gate(
         king = difficulty == "king"
         emperor = difficulty == "emperor"
         if emperor:
-            cd_budget, contact_budget = max(n * 70, 2100), max(n * 25, 800)
+            cd_budget, contact_budget = max(n * 130, 4200), max(n * 30, 1000)
         elif king:
             cd_budget = contact_budget = max(n * 20, 600)
         elif scaled:
@@ -269,7 +269,7 @@ def countdown_gate(
             )
         for i, (name, flags) in enumerate(pools):
             budget = cd_budget if i == 0 else contact_budget
-            offset = i * 10000
+            offset = i * max(10000, cd_budget or 0, contact_budget or 0)
             if split == "tr" and budget and offset + budget > 100000:
                 raise ValueError("Training seed budget overlaps validation seeds")
             steps.append(
@@ -430,9 +430,13 @@ def backup(target, stamp):
     target.rename(target.with_name(target.name + ".bak-" + stamp))
 
 
-def finished(rows, total):
+def finished(rows, total, min_stage_updates=0):
     return bool(rows) and (
-        rows[-1]["iteration"] >= total or rows[-1].get("stopped_on_gate_pass") is True
+        rows[-1]["iteration"] >= total
+        or (
+            rows[-1]["iteration"] >= min_stage_updates
+            and rows[-1].get("stopped_on_gate_pass") is True
+        )
     )
 
 
@@ -580,7 +584,7 @@ def execute(steps, opts, emit, stamp):
                     raise ValueError(
                         f"{targets[0]} contains another eval_policy. Use a new --run-tag"
                     )
-                skip = finished(rows, total)
+                skip = finished(rows, total, opts.min_stage_updates)
                 layouts = {}
                 for key in ("obs_units_layout", "obs_cities_layout"):
                     flag = "--" + key.replace("_", "-")
@@ -614,6 +618,7 @@ def execute(steps, opts, emit, stamp):
                 for flag, value in (
                     ("--updates", child_updates),
                     ("--steps", opts.steps),
+                    ("--min-stage-updates", opts.min_stage_updates or None),
                     ("--arch", opts.arch),
                     ("--eval-policy", opts.eval_policy),
                     *layouts.items(),
@@ -667,7 +672,7 @@ def execute(steps, opts, emit, stamp):
                 continue
             if not skip:
                 rows = list(read_log(log))
-            if not finished(rows, total):
+            if not finished(rows, total, opts.min_stage_updates):
                 raise ValueError(f"Incomplete training log {log}")
             data = metrics(rows)
             wins = data["conquests"].get("0", 0)
@@ -760,7 +765,7 @@ def main(argv=None):
         choices=("stochastic", "greedy"),
         help="Override PPO validation only",
     )
-    parser.add_argument("--arch", choices=("v1", "v2", "v3"))
+    parser.add_argument("--arch", choices=("v1", "v2", "v3", "v4"))
     parser.add_argument("--steps", type=int, help="Override PPO rollout length")
     parser.add_argument(
         "--obs-cities-layout",
@@ -785,6 +790,12 @@ def main(argv=None):
         "--init-weights",
         type=Path,
         help="Initial weights for Gate-G/H/I k1 or the selected PPO start step",
+    )
+    parser.add_argument(
+        "--min-stage-updates",
+        type=int,
+        default=0,
+        help="Defer gate early stopping until this many cumulative stage updates (does not extend --updates)",
     )
     parser.add_argument("--stop-on-gate-pass", action="store_true")
     parser.add_argument("--sil-eviction", choices=("score", "episode_uniform"))
@@ -816,6 +827,8 @@ def main(argv=None):
     parser.add_argument("--critic-warmup-updates", type=int)
     parser.add_argument("--sil-max-adv", type=float)
     opts = parser.parse_args(argv)
+    if opts.min_stage_updates < 0:
+        parser.error("--min-stage-updates must be nonnegative")
     if opts.critic_warmup_updates is not None and opts.critic_warmup_updates < 0:
         parser.error("--critic-warmup-updates must be nonnegative")
     if opts.sil_max_adv is not None and (
