@@ -219,3 +219,45 @@ def test_cloud_model_rejected_via_cli(capsys: pytest.CaptureFixture) -> None:
     )
     assert code == 1
     assert "disallowed" in capsys.readouterr().err
+
+
+def test_run_subprocess_forces_utf8_child_env() -> None:
+    fake = mod.subprocess.CompletedProcess(
+        args=["dummy"], returncode=0, stdout="ok", stderr=""
+    )
+    with patch.object(mod.subprocess, "run", return_value=fake) as mocked:
+        assert mod._run_subprocess(["dummy"], "dummy") == "ok"
+    env = mocked.call_args.kwargs["env"]
+    assert env["PYTHONUTF8"] == "1"
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_log_summary_jsonl_preserves_korean_without_parent_utf8_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    jsonl = tmp_path / "train.jsonl"
+    jsonl.write_text(
+        json.dumps(
+            {
+                "iteration": 1,
+                "evaluated": True,
+                "fitness": 0.25,
+                "best_fitness": 0.25,
+                "worker_torch": [False],
+                "rss_bytes": 1024,
+                "cuda_peak_reserved": 0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    code = mod.main(["log-summary", "--log-file", str(jsonl), "--dry-run"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    content = payload["messages"][1]["content"]
+    assert "지표" in content and "값" in content
+    assert "\ufffd" not in content

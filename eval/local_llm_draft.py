@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
 import subprocess
 import sys
 import urllib.error
@@ -169,12 +170,14 @@ def call_ollama_chat(
 
 
 def _run_subprocess(cmd: list[str], label: str) -> str:
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     proc = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=env,
         check=False,
     )
     if proc.returncode != 0:
