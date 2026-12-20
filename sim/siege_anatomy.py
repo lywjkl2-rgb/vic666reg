@@ -747,7 +747,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gate-extra-limits", default=None,
                     help="S34: extra relay deadlines per stage, e.g. 'assembly:30,38;contact:38' (Gate one always)")
     ap.add_argument("--jobs", type=int, default=1, help="S34: processes for --gate-anatomy (same result)")
+    ap.add_argument("--tactical-geometry", action="store_true",
+                    help="S35: H39 tactical geometry (CAPTURE_CAP, MELEE_ADJ, ranged, march by distance, ping-pong, "
+                         "a1..a6) of --gate-policies on one Gate stage (--difficulty prince [default] or king)")
+    ap.add_argument("--tactics-stage", default="k8", help="S35: Gate stage label (k1..k8, hp150, assembly, contact)")
+    ap.add_argument("--tactics-layout", default="legacy", choices=("legacy", "bundle"))
+    ap.add_argument("--assembly-failures", action="store_true",
+                    help="S35: also decompose the failures of each policy by primary cause (with --what-ifs arms)")
+    ap.add_argument("--what-ifs", default="none", help=f"S35: comma list of {WHAT_IF_ARMS} (counterfactual probes)")
     args = ap.parse_args(argv)
+    if args.tactical_geometry:
+        return _tactics_main(args)
     if args.gate_anatomy:
         return _gate_main(args)
     if args.cliff:
@@ -2793,6 +2803,813 @@ def _gate_main(args: argparse.Namespace) -> int:
                            jobs=args.jobs, keep_runs=args.gate_keep_runs,
                            extra_limits=parse_extra_limits(args.gate_extra_limits))
     sys.stdout.write(format_gate_tables(res))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+# ============================================================================================ S35
+# Read-only tactical geometry audit (H39 melee / march metrics for any policy_fn) and the Gate-H (king) ``assembly``
+# failure decomposition. DIAGNOSTIC ONLY: the hooks read hidden state (true wall / city HP, AI units, the player's
+# whole army) for the developer report and are never part of an observation, reward, action mask or policy input.
+# Every hook calls the original method with the same arguments and draws no random numbers, so the episode
+# (``state_hash`` per step) is identical with and without them (tests/sim/test_s35_king_walls_l2_and_tactical_geometry.py).
+
+TACTICS_SCHEMA = "vic666reg.tactical_geometry/1"
+ASSEMBLY_FAIL_SCHEMA = "vic666reg.assembly_failure/1"
+MARCH_BANDS: tuple[tuple[str, int, int | None], ...] = (("2..3", 2, 3), ("4..8", 4, 8), (">=9", 9, None))
+MARCH_KINDS = ("CLOSER", "SAME", "FARTHER", "ATTACK", "PASS", "FORT", "OTHER")
+MELEE_ADJ_KINDS = ("ATK_CAP", "ATK_OTHER", "MOVE_AWAY", "MOVE_SAME", "MOVE_CLOSER", "PASS", "FORT", "OTHER")
+TACTICS_POLICIES = ("conquest", "eps25", "eps50", "random")
+# Exclusive primary cause of a failed relay episode (S35 §1.3, checked in this order).
+FAIL_CAUSES = ("1a_no_siege_support", "2a_ram_destroyed", "2b_ram_never_adjacent", "1b_breach_insufficient",
+               "3_attackers_lost", "4_city_regen")
+WHAT_IF_ARMS = ("none", "no_walls", "walls_down", "ram_everywhere", "no_strike")
+RAM_BLOCKS = ("enemy", "friendly_full", "city", "impassable", "move_points")
+
+
+def _march_band(d: int) -> str | None:
+    for name, lo, hi in MARCH_BANDS:
+        if d >= lo and (hi is None or d <= hi):
+            return name
+    return None
+
+
+def known_capital_target(w: World, r: int, c: int) -> tuple[int, int, int] | None:
+    """The march target of a unit at (r, c): the nearest remembered (public ``known_cities``) major-AI capital, at
+    war first, as ``(city_id, row, col)``. Uses only the player's memory (position, owner, capital flag) plus the
+    player's own war state, so a policy could know it too."""
+    best = None
+    for cid, kc in w.known_cities.items():
+        owner = int(kc["owner"])
+        if not kc.get("capital") or not (1 <= owner < w.n_major):
+            continue
+        key = (0 if w.players[owner]["at_war"] else 1, dist(r, c, int(kc["r"]), int(kc["c"])), int(cid))
+        if best is None or key < best[0]:
+            best = (key, (int(cid), int(kc["r"]), int(kc["c"])))
+    return None if best is None else best[1]
+
+
+class TacticalGeometry:
+    """S35 policy wrapper: before every player combat-unit decision it grades the state, calls the policy with the
+    same observation and files the chosen action under the H39 tactical geometry counters (``self.c``):
+
+    - ``capture``: a legal ``a1..a6`` is ``MK_CAPTURE_CITY`` (any hostile city) -> was a capture chosen;
+    - ``mac`` (melee adjacent capital): a legal ``a1..a6`` is ``MK_ATTACK_CITY`` on a major-AI capital -> chosen
+      ``ATK_CAP`` / ``ATK_OTHER`` / ``MOVE_AWAY`` / ``MOVE_SAME`` / ``MOVE_CLOSER`` / ``PASS`` / ``FORT`` / ``OTHER``;
+    - ``ranged``: any ``A_RANGED`` slot legal -> was a ranged attack chosen;
+    - ``march:<band>``: the unit is 2+ hexes from :func:`known_capital_target` and some ``a1..a6`` is legal ->
+      ``CLOSER`` / ``SAME`` / ``FARTHER`` (an ``MK_MOVE``), ``ATTACK`` (a melee move onto a unit / city),
+      ``PASS``, ``FORT`` or ``OTHER``; bands ``2..3``, ``4..8``, ``>=9``;
+    - ``pingpong``: an ``MK_MOVE`` of a combat unit that returns to the tile it left on its previous move
+      (``pos[t] == pos[t-2]`` of that unit's move trail), over moves with a known previous move;
+    - ``dir``: the ``a1..a6`` histogram of combat-unit decisions.
+
+    Reads the world only to classify (``move_kind`` has no side effects); draws no random numbers."""
+
+    def __init__(self, env: Civ6EraEnv, policy_fn: Callable[[Mapping[str, np.ndarray]], int]) -> None:
+        self.env, self.policy_fn = env, policy_fn
+        self.c: Counter[str] = Counter()
+        self.trail: dict[int, list[tuple[int, int]]] = {}
+
+    def __call__(self, obs: Mapping[str, np.ndarray]) -> int:
+        st = self.grade(obs)
+        a = int(self.policy_fn(obs))
+        if st is not None:
+            self.record(st, a)
+        return a
+
+    def grade(self, obs: Mapping[str, np.ndarray]) -> dict[str, Any] | None:
+        from sim.env import A_MOVE, A_RANGED, PH_UNIT
+
+        env, w = self.env, self.env.world
+        if env.phase != PH_UNIT or env.active_unit not in w.units:
+            return None
+        u = w.units[env.active_unit]
+        if u["owner"] != PLAYER or not w.is_combat(u["type"]):
+            return None
+        mask = obs["action_mask"]
+        r, c = u["r"], u["c"]
+        kinds: dict[int, int] = {}
+        caps: dict[int, int] = {}
+        for d, (dr, dc) in enumerate(DIRS):
+            if mask[A_MOVE + d]:
+                kinds[d] = w.move_kind(u, r + dr, c + dc)
+                ca = w.city_at.item(r + dr, c + dc)
+                if ca >= 0:
+                    caps[d] = int(ca)
+        tgt = known_capital_target(w, r, c)
+        return {"uid": int(u["id"]), "pos": (r, c), "kinds": kinds, "cities": caps, "target": tgt,
+                "ranged": bool(np.asarray(mask[A_RANGED:A_RANGED + 18]).any())}
+
+    def _major_capital(self, cid: int) -> bool:
+        w = self.env.world
+        ct = w.cities[cid]
+        return bool(ct["capital"]) and 1 <= int(ct["owner"]) < w.n_major
+
+    def record(self, st: Mapping[str, Any], a: int) -> None:
+        from sim.env import A_FORTIFY, A_MOVE, A_PASS, A_RANGED
+        from sim.world import (
+            MK_ATTACK_CITY,
+            MK_ATTACK_UNIT,
+            MK_CAPTURE_CITY,
+            MK_CAPTURE_CIV,
+            MK_MOVE,
+        )
+
+        c, kinds = self.c, st["kinds"]
+        r, col = st["pos"]
+        c["decisions"] += 1
+        move = a - A_MOVE if A_MOVE <= a < A_MOVE + 6 else None
+        kind = kinds.get(move) if move is not None else None
+        new = None if move is None else (r + DIRS[move][0], col + DIRS[move][1])
+        if move is not None:
+            c[f"dir:a{move + 1}"] += 1
+            c["dir_n"] += 1
+        c["pass"] += int(a == A_PASS)
+        c["fort"] += int(a == A_FORTIFY)
+        # capture chance
+        cap_dirs = [d for d, k in kinds.items() if k == MK_CAPTURE_CITY]
+        if cap_dirs:
+            c["capture_opp"] += 1
+            c["capture_taken"] += int(move in cap_dirs)
+        # melee adjacent to a major-AI capital
+        mac = [d for d, k in kinds.items() if k == MK_ATTACK_CITY and self._major_capital(st["cities"][d])]
+        if mac:
+            cap = self.env.world.cities[st["cities"][mac[0]]]
+            d0 = dist(r, col, cap["r"], cap["c"])
+            if move in mac:
+                cat = "ATK_CAP"
+            elif kind in (MK_ATTACK_UNIT, MK_ATTACK_CITY, MK_CAPTURE_CITY, MK_CAPTURE_CIV):
+                cat = "ATK_OTHER"
+            elif kind == MK_MOVE and new is not None:
+                d1 = dist(new[0], new[1], cap["r"], cap["c"])
+                cat = "MOVE_AWAY" if d1 > d0 else "MOVE_CLOSER" if d1 < d0 else "MOVE_SAME"
+            elif a == A_PASS:
+                cat = "PASS"
+            elif a == A_FORTIFY:
+                cat = "FORT"
+            else:
+                cat = "OTHER"
+            c["mac_opp"] += 1
+            c[f"mac:{cat}"] += 1
+        # ranged chance
+        if st["ranged"]:
+            c["ranged_opp"] += 1
+            c["ranged_taken"] += int(A_RANGED <= a < A_RANGED + 18)
+        # march toward the remembered capital
+        tgt = st["target"]
+        if tgt is not None and kinds:
+            d0 = dist(r, col, tgt[1], tgt[2])
+            band = _march_band(d0)
+            if band is not None:
+                if kind == MK_MOVE and new is not None:
+                    d1 = dist(new[0], new[1], tgt[1], tgt[2])
+                    cat = "CLOSER" if d1 < d0 else "FARTHER" if d1 > d0 else "SAME"
+                elif kind in (MK_ATTACK_UNIT, MK_ATTACK_CITY, MK_CAPTURE_CITY, MK_CAPTURE_CIV):
+                    cat = "ATTACK"
+                elif a == A_PASS:
+                    cat = "PASS"
+                elif a == A_FORTIFY:
+                    cat = "FORT"
+                else:
+                    cat = "OTHER"
+                c[f"march:{band}:n"] += 1
+                c[f"march:{band}:{cat}"] += 1
+        # ping-pong (move trail of this unit)
+        if kind == MK_MOVE and new is not None:
+            uid = st["uid"]
+            tr = self.trail.get(uid)
+            if not tr or tr[-1] != (r, col):
+                tr = [(r, col)]  # moved by other means (attack advance, first sight): restart the trail
+            if len(tr) >= 2:
+                c["pp_moves"] += 1
+                c["pingpong"] += int(new == tr[-2])
+            tr.append(new)
+            self.trail[uid] = tr[-3:]
+            c["unit_moves"] += 1
+
+
+def _rate(a: int, b: int) -> float | None:
+    return None if not b else round(a / b, 4)
+
+
+def summarize_tactics(counts: Sequence[Mapping[str, int]] | Mapping[str, int]) -> dict[str, Any]:
+    """Pool :class:`TacticalGeometry` counters (one or many runs) into the H39 rates."""
+    tot: Counter[str] = Counter()
+    for cc in ([counts] if isinstance(counts, Mapping) else counts):
+        tot.update(cc)
+    march = {}
+    for band, _lo, _hi in MARCH_BANDS:
+        n = tot[f"march:{band}:n"]
+        mv = sum(tot[f"march:{band}:{k}"] for k in ("CLOSER", "SAME", "FARTHER"))
+        march[band] = {"n": int(n), **{k: _rate(tot[f"march:{band}:{k}"], n) for k in MARCH_KINDS},
+                       "closer_of_moves": _rate(tot[f"march:{band}:CLOSER"], mv)}  # H39 "random = 33%" basis
+    n_all = sum(tot[f"march:{b}:n"] for b, _l, _h in MARCH_BANDS)
+    mv_all = sum(tot[f"march:{b}:{k}"] for b, _l, _h in MARCH_BANDS for k in ("CLOSER", "SAME", "FARTHER"))
+    march["all"] = {"n": int(n_all), **{k: _rate(sum(tot[f"march:{b}:{k}"] for b, _l, _h in MARCH_BANDS), n_all)
+                                        for k in MARCH_KINDS},
+                    "closer_of_moves": _rate(sum(tot[f"march:{b}:CLOSER"] for b, _l, _h in MARCH_BANDS), mv_all)}
+    return {
+        "decisions": int(tot["decisions"]),
+        "capture_opp": int(tot["capture_opp"]),
+        "capture_cap_rate": _rate(tot["capture_taken"], tot["capture_opp"]),
+        "melee_adj_opp": int(tot["mac_opp"]),
+        "melee_adj_cap_rate": _rate(tot["mac:ATK_CAP"], tot["mac_opp"]),
+        "melee_adj": {k: _rate(tot[f"mac:{k}"], tot["mac_opp"]) for k in MELEE_ADJ_KINDS},
+        "ranged_opp": int(tot["ranged_opp"]),
+        "ranged_atk_rate": _rate(tot["ranged_taken"], tot["ranged_opp"]),
+        "march_by_dist": march,
+        "pingpong_moves": int(tot["pp_moves"]),
+        "pingpong_rate": _rate(tot["pingpong"], tot["pp_moves"]),
+        "dir_hist": {f"a{i}": _rate(tot[f"dir:a{i}"], tot["dir_n"]) for i in range(1, 7)},
+        "pass_rate": _rate(tot["pass"], tot["decisions"]),
+        "fort_rate": _rate(tot["fort"], tot["decisions"]),
+    }
+
+
+def tactical_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
+                     city_id: int, limit: int) -> dict[str, Any] | None:
+    """One relay episode (:func:`relay_rollout`, ``RelayEnv`` deadline) with the :class:`TacticalGeometry` counters
+    under key ``"tactics"``."""
+    tg = TacticalGeometry(env, policy_fn)
+    r = relay_rollout(env, snap, tg, city_id, limit)
+    if r is None:
+        return None
+    r["tactics"] = dict(tg.c)
+    return r
+
+
+def tactical_episode(env: Civ6EraEnv, seed: int, policy_fn: Callable[[Mapping[str, np.ndarray]], int]
+                     ) -> dict[str, Any]:
+    """Seed-list mode: a whole episode from ``env.reset(seed=seed)`` with the :class:`TacticalGeometry` counters."""
+    obs, info = env.reset(seed=seed)
+    tg = TacticalGeometry(env, policy_fn)
+    done = False
+    while not done:
+        obs, _r, term, trunc, info = env.step(tg(obs))
+        done = bool(term or trunc)
+    m = info["episode_metrics"]
+    return {"seed": int(seed), "won": bool(m["won"]), "captured_ai_capitals": int(m["captured_ai_capitals"]),
+            "tactics": dict(tg.c)}
+
+
+PolicyFactory = Callable[[Civ6EraEnv, int], Callable[[Mapping[str, np.ndarray]], int]]
+
+
+def run_tactical_geometry(pool: Mapping[str, Any], label: str, *, difficulty: str = "prince",
+                          policies: Sequence[str] = ("conquest", "eps50", "random"), random_repeats: int = 4,
+                          layout: str = "legacy", limit: int | None = None,
+                          extra: Mapping[str, PolicyFactory] | None = None) -> dict[str, Any]:
+    """S35: every start of one Gate stage (``pool`` = one :func:`collect_gate_pool` entry) under ``layout`` with the
+    Gate deadline (or ``limit``). ``policies`` are :func:`countdown_policy` names (stochastic ones run
+    ``random_repeats`` seeds per start); ``extra`` adds any ``{name: factory(env, repeat) -> policy_fn(obs)}``
+    (e.g. a learned checkpoint; run once per start). Returns ``{"limit", "starts", "policies": {name: {"runs",
+    "won", "win_rate", **summarize_tactics}}}``."""
+    lim = int(limit if limit is not None else gate_stage_limit(difficulty, label))
+    env = relay_env(layout, difficulty=difficulty)
+    facs: dict[str, tuple[PolicyFactory, int]] = {
+        name: ((lambda e, k, _n=name: countdown_policy(_n, e, k)),
+               random_repeats if name in STOCHASTIC_POLICIES else 1) for name in policies}
+    facs.update({name: (f, 1) for name, f in (extra or {}).items()})
+    runs: dict[str, list[dict[str, Any]]] = {name: [] for name in facs}
+    starts = 0
+    for snap, cid in zip(pool["snaps"], pool["cids"]):
+        if cid is None:
+            continue
+        starts += 1
+        for name, (fac, reps) in facs.items():
+            for rep in range(reps):
+                r = tactical_rollout(env, snap, fac(env, rep), int(cid), lim)
+                if r is not None:
+                    runs[name].append(r)
+    out: dict[str, Any] = {"schema": TACTICS_SCHEMA, "difficulty": difficulty, "stage": label, "limit": lim,
+                           "layout": layout, "starts": starts, "policies": {}}
+    for name, rs in runs.items():
+        won = sum(int(r["won"]) for r in rs)
+        out["policies"][name] = {"runs": len(rs), "won": won, "win_rate": _rate(won, len(rs)),
+                                 **summarize_tactics([r["tactics"] for r in rs])}
+    return out
+
+
+def format_tactics_table(results: Mapping[str, Mapping[str, Any]]) -> str:
+    """Markdown rows of :func:`run_tactical_geometry` results keyed by a band label (e.g. ``{"tr": res, ...}``)."""
+    lines = [("| 대역·정책 | 정복률 | `CAPTURE_CAP` | `MELEE_ADJ` ATK_CAP / MOVE_AWAY / PASS·FORT (n) | 원거리 ATK (n) | "
+              "행군 2..3 C/S/F/P·F | 행군 4..8 C/S/F/P·F | 행군 ≥9 C/S/F/P·F | pingpong | a1..a6 |"),
+             "|---|---:|---:|---|---:|---|---|---|---:|---|"]
+
+    def pf(m: Mapping[str, Any], k: str) -> str:
+        return _pct(m.get(k))
+
+    for band, res in results.items():
+        for name, p in res["policies"].items():
+            mb = p["march_by_dist"]
+            cells = []
+            for b, _l, _h in MARCH_BANDS:
+                m = mb[b]
+                pfort = None if m["PASS"] is None else (m["PASS"] or 0) + (m["FORT"] or 0)
+                cells.append(f"{pf(m, 'CLOSER')} / {pf(m, 'SAME')} / {pf(m, 'FARTHER')} / {_pct(pfort)} "
+                             f"[이동 중 C {pf(m, 'closer_of_moves')}] (n={m['n']})")
+            ma = p["melee_adj"]
+            pfort = None if ma["PASS"] is None else (ma["PASS"] or 0) + (ma["FORT"] or 0)
+            dh = " ".join(f"{_pct(p['dir_hist'][f'a{i}'])}" for i in range(1, 7))
+            lines.append(f"| {band} {name} | {_pct(p['win_rate'])} ({p['won']}/{p['runs']}) | "
+                         f"{_pct(p['capture_cap_rate'])} (n={p['capture_opp']}) | "
+                         f"{_pct(ma['ATK_CAP'])} / {_pct(ma['MOVE_AWAY'])} / {_pct(pfort)} (n={p['melee_adj_opp']}) | "
+                         f"{_pct(p['ranged_atk_rate'])} (n={p['ranged_opp']}) | " + " | ".join(cells)
+                         + f" | {_pct(p['pingpong_rate'])} | {dh} |")
+    return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ S35 Gate-H assembly failure decomposition
+def _support_kind(w: World, ut: int) -> str | None:
+    if ut == w.RAM:
+        return "ram"
+    if ut == w.TOWER:
+        return "tower"
+    return None
+
+
+def ram_ring_slots(w: World, city: Mapping[str, Any], owner: int = PLAYER) -> int:
+    """Ring-1 tiles of ``city`` a battering ram of ``owner`` could stand on right now (passable land, no foreign
+    unit, and empty or holding exactly one friendly combat unit without a support unit). Read only."""
+    n = 0
+    for dr, dc in DIRS:
+        r, c = city["r"] + dr, city["c"] + dc
+        if not w.grid.onmap[r, c] or not w.passable[w.terrain[r, c]] or w.city_at[r, c] >= 0:
+            continue
+        mid, civ = int(w.mil[r, c]), int(w.civ[r, c])
+        if civ >= 0 and w.units[civ]["owner"] != owner:
+            continue
+        if mid < 0 or (w.units[mid]["owner"] == owner and w.sup[r, c] < 0 and w.is_combat(w.units[mid]["type"])):
+            n += 1
+    return n
+
+
+class AssemblyLedger:
+    """S35 policy wrapper + world hooks for one relay episode against ``city_id`` (DIAGNOSTIC ONLY).
+
+    Installed lazily on the first decision (after :func:`cliff_rollout` has loaded the start) and removed by
+    :meth:`uninstall`. Records, per turn start, the target's wall / city HP, Under Siege, ram / tower adjacency,
+    the ring-1 tiles a ram could use, the nearest ram and the player's melee near the target; every player hit on
+    the target by kind with its wall / city HP effect; every player unit lost (group, distance to the target,
+    cause); each ram decision (could it step closer, did it); and the target's end-of-turn regeneration with the
+    Under-Siege / wall-repair state at that moment. ``what_if`` (``"no_walls"`` / ``"ram_everywhere"``) turns the
+    world into a counterfactual for the bound probe only -- never used on a real rollout: ``no_walls`` removes the
+    target's Ancient Walls (no wall pool, no city strike, no wall strength) and turns off the king AI capital-walls
+    rule for the probe (the prince start), ``walls_down`` sets the
+    wall pool to 0 and keeps every other wall rule (strike, strength, 3-turn repair), ``ram_everywhere`` gives every
+    player melee attack on the ancient-walled target the battering-ram breach, ``no_strike`` keeps the walls but the
+    target city never fires its end-of-turn strike."""
+
+    def __init__(self, env: Civ6EraEnv, policy_fn: Callable[[Mapping[str, np.ndarray]], int], city_id: int,
+                 what_if: str = "none") -> None:
+        if what_if not in WHAT_IF_ARMS:
+            raise ValueError(f"unknown what_if {what_if!r} (expected one of {WHAT_IF_ARMS})")
+        self.env, self.policy_fn, self.cid, self.what_if = env, policy_fn, int(city_id), what_if
+        self.c: Counter[str] = Counter()
+        self.turns: list[dict[str, Any]] = []
+        self.losses: list[dict[str, Any]] = []
+        self.support_ids: set[int] = set()
+        self.ctx: list[tuple[str, int]] = []
+        self.w: World | None = None
+        self.strike_city = -1
+        self._saved: dict[str, Any] = {}
+        self._attrs: dict[str, Any] = {}  # plain world attributes a what-if overrides (restored by uninstall)
+
+    # ----------------------------------------------------------------- hooks
+    def install(self) -> None:
+        w = self.w = self.env.world
+        led = self
+        names = ("_melee_city", "_melee_unit", "ranged_attack", "_strike", "_kill", "_city_turn")
+        self._saved = {k: getattr(w, k) for k in names}
+        melee_city, melee_unit, ranged = self._saved["_melee_city"], self._saved["_melee_unit"], \
+            self._saved["ranged_attack"]
+        strike, kill, city_turn = self._saved["_strike"], self._saved["_kill"], self._saved["_city_turn"]
+
+        def _hit(kind: str, city: dict[str, Any], fn: Callable[..., Any], *a: Any) -> None:
+            wall0, hp0 = int(city.get("wall_hp", 0)), int(city["hp"])
+            fn(*a)
+            led.c[f"hit:{kind}"] += 1
+            led.c[f"hit_wall:{kind}"] += max(0, wall0 - int(city.get("wall_hp", 0)))
+            led.c[f"hit_city:{kind}"] += max(0, hp0 - int(city["hp"]))
+
+        def _melee_city(att: dict[str, Any], city: dict[str, Any]) -> None:
+            led.ctx.append(("melee_city", int(att["owner"])))
+            try:
+                if att["owner"] == PLAYER and city["id"] == led.cid:
+                    if city.get("wall_hp", 0) <= 0:
+                        kind = "melee_open"
+                    elif w.medieval and w.tower_adjacent(PLAYER, city):
+                        kind = "melee_tower"
+                    elif w.siege_breach(PLAYER, city):
+                        kind = "melee_ram"
+                    else:
+                        kind = "melee_walls"
+                    _hit(kind, city, melee_city, att, city)
+                else:
+                    melee_city(att, city)
+            finally:
+                led.ctx.pop()
+
+        def ranged_attack(att: dict[str, Any], tr: int, tc: int) -> None:
+            led.ctx.append(("ranged", int(att["owner"])))
+            try:
+                ca = int(w.city_at[tr, tc])
+                mid = int(w.mil[tr, tc])
+                city = w.cities.get(ca) if ca >= 0 else None
+                on_city = city is not None and (mid < 0 or w.units[mid]["owner"] == city["owner"])
+                if att["owner"] == PLAYER and on_city and ca == led.cid:
+                    kind = "bombard" if w.it_bombard[att["type"]] else "ranged"
+                    _hit(kind, city, ranged, att, tr, tc)  # type: ignore[arg-type]
+                else:
+                    ranged(att, tr, tc)
+            finally:
+                led.ctx.pop()
+
+        def _melee_unit(att: dict[str, Any], dfn: dict[str, Any]) -> None:
+            led.ctx.append(("melee_unit", int(att["owner"])))
+            try:
+                melee_unit(att, dfn)
+            finally:
+                led.ctx.pop()
+
+        def _strike(city: dict[str, Any], target: dict[str, Any]) -> None:
+            if led.what_if == "no_strike" and city["id"] == led.cid:
+                led.c["what_if_strikes_skipped"] += 1
+                return
+            led.strike_city = int(city["id"])
+            led.ctx.append(("strike", int(city["owner"])))
+            try:
+                strike(city, target)
+            finally:
+                led.ctx.pop()
+
+        def _kill(victim: dict[str, Any], killer_owner: int, killer: dict[str, Any] | None) -> None:
+            if victim["owner"] == PLAYER:
+                tgt = w.cities.get(led.cid)
+                kind, att_owner = led.ctx[-1] if led.ctx else ("", -1)
+                g = _support_kind(w, victim["type"]) or _unit_group(w, victim) or "other"
+                led.losses.append({
+                    "turn": int(w.turn), "group": g, "cause": _cause(kind, att_owner),
+                    "dist": None if tgt is None else int(dist(victim["r"], victim["c"], tgt["r"], tgt["c"])),
+                    "by_target_city": bool(kind == "strike" and led.strike_city == led.cid)})
+            kill(victim, killer_owner, killer)
+
+        def _city_turn(city: dict[str, Any], y: dict[str, float]) -> None:
+            if city["id"] != led.cid:
+                return city_turn(city, y)
+            hp0, wall0 = int(city["hp"]), int(city.get("wall_hp", 0))
+            sieged = bool(w.medieval and w.under_siege(city))
+            ready = bool(w.medieval and city["walls"] and w.wall_repair_ready(city))
+            city_turn(city, y)
+            dh, dw = int(city["hp"]) - hp0, int(city.get("wall_hp", 0)) - wall0
+            led.c["regen_turns"] += 1
+            led.c["regen_sieged_turns"] += int(sieged)
+            led.c["regen_city_hp"] += max(0, dh)
+            led.c["regen_wall_hp"] += max(0, dw)
+            led.c["wall_repair_turns"] += int(dw > 0)
+            led.c["wall_repair_sieged_turns"] += int(dw > 0 and sieged)
+            led.c["wall_repair_blocked_turns"] += int(city["walls"] and not ready and wall0 < int(city["walls_hp"]))
+            led.c["city_regen_while_wall_down"] += max(0, dh) if wall0 <= 0 else 0
+
+        for k, fn in (("_melee_city", _melee_city), ("_melee_unit", _melee_unit), ("ranged_attack", ranged_attack),
+                      ("_strike", _strike), ("_kill", _kill), ("_city_turn", _city_turn)):
+            setattr(w, k, fn)
+        if self.what_if == "ram_everywhere":
+            breach = w.siege_breach
+            self._saved["siege_breach"] = breach
+
+            def siege_breach(owner: int, city: dict[str, Any]) -> bool:
+                if owner == PLAYER and city["id"] == led.cid and w.wall_level(city) <= 1:
+                    return True
+                return breach(owner, city)
+
+            w.siege_breach = siege_breach  # type: ignore[method-assign]
+        elif self.what_if == "walls_down":
+            city = w.cities[self.cid]
+            if city.get("wall_hp", 0) > 0:
+                self.c["what_if_wall_hp_removed"] = int(city["wall_hp"])
+                city["wall_hp"] = 0
+                city["last_damaged_turn"] = int(w.turn)  # as if breached this turn (normal 3-turn repair rule)
+        elif self.what_if == "no_walls":
+            city = w.cities[self.cid]
+            if city["walls"]:
+                self.c["what_if_wall_hp_removed"] = int(city.get("wall_hp", 0))
+                city["walls"] = False
+                city["walls_hp"] = 0
+                city["wall_hp"] = 0
+                city["bld"] = [b for b in city["bld"] if b not in ("ANCIENT_WALLS", "MEDIEVAL_WALLS")]
+            self._attrs["_ai_cls_walls"] = w._ai_cls_walls
+            w._ai_cls_walls = False  # the prince rule: AI capitals do not (re)build Ancient Walls in this probe
+        for uid, u in w.units_of(PLAYER).items():
+            if _support_kind(w, u["type"]):
+                self.support_ids.add(uid)
+
+    def uninstall(self) -> None:
+        w = self.w
+        if w is None:
+            return
+        for k in self._saved:
+            if k in w.__dict__:
+                delattr(w, k)
+        for k, v in self._attrs.items():
+            setattr(w, k, v)
+        self._saved, self._attrs = {}, {}
+
+    # --------------------------------------------------------------- policy
+    def __call__(self, obs: Mapping[str, np.ndarray]) -> int:
+        if self.w is None:
+            self.install()
+        w = self.w
+        assert w is not None
+        city = w.cities.get(self.cid)
+        if city is not None and (not self.turns or self.turns[-1]["turn"] != int(w.turn)):
+            self._turn_start(w, city)
+        a = int(self.policy_fn(obs))
+        if city is not None:
+            self._ram_decision(w, city, obs, a)
+        return a
+
+    def _turn_start(self, w: World, city: dict[str, Any]) -> None:
+        from sim.world import UNIT_CLASS_CAVALRY, UNIT_CLASS_MELEE
+
+        for uid, u in w.units_of(PLAYER).items():
+            if _support_kind(w, u["type"]):
+                self.support_ids.add(uid)
+        rams = [u for u in w.units_of(PLAYER).values() if u["type"] == w.RAM]
+        melee = [u for u in w.units_of(PLAYER).values() if w.is_combat(u["type"])
+                 and w.it_class[u["type"]] in (UNIT_CLASS_MELEE, UNIT_CLASS_CAVALRY)]
+        self.turns.append({
+            "turn": int(w.turn), "wall_hp": int(city.get("wall_hp", 0)), "city_hp": int(city["hp"]),
+            "under_siege": bool(w.under_siege(city)), "ram_adjacent": bool(w.ram_adjacent(PLAYER, city)),
+            "tower_adjacent": bool(w.tower_adjacent(PLAYER, city)), "ram_slots": ram_ring_slots(w, city),
+            "rams": len(rams),
+            "ram_nearest": min((dist(u["r"], u["c"], city["r"], city["c"]) for u in rams), default=None),
+            "melee_adj": sum(1 for u in melee if dist(u["r"], u["c"], city["r"], city["c"]) == 1),
+            "melee_r2": sum(1 for u in melee if dist(u["r"], u["c"], city["r"], city["c"]) <= 2),
+            "ai_r2": _combat_units(w, int(city["owner"]), city, 2)})
+
+    def _ram_decision(self, w: World, city: dict[str, Any], obs: Mapping[str, np.ndarray], a: int) -> None:
+        from sim.env import A_FORTIFY, A_MOVE, A_PASS, PH_UNIT
+        from sim.world import MK_MOVE
+
+        env = self.env
+        if env.phase != PH_UNIT or env.active_unit not in w.units:
+            return
+        u = w.units[env.active_unit]
+        if u["owner"] != PLAYER or u["type"] != w.RAM:
+            return
+        d0 = dist(u["r"], u["c"], city["r"], city["c"])
+        c = self.c
+        c["ram_decisions"] += 1
+        if d0 <= 1:
+            c["ram_dec_adjacent"] += 1
+            c["ram_dec_adjacent_stay"] += int(a in (A_PASS, A_FORTIFY))
+            return
+        mask = obs["action_mask"]
+        closer = []
+        legal = 0
+        blocks: set[str] = set()
+        for d, (dr, dc) in enumerate(DIRS):
+            nr, nc = u["r"] + dr, u["c"] + dc
+            ok = bool(mask[A_MOVE + d]) and w.move_kind(u, nr, nc) == MK_MOVE
+            legal += int(ok)
+            if dist(nr, nc, city["r"], city["c"]) < d0:
+                if ok:
+                    closer.append(d)
+                else:
+                    blocks.add(self._block_reason(w, u, nr, nc))
+        c["ram_dec_far"] += 1
+        c["ram_dec_no_move"] += int(legal == 0)
+        c["ram_dec_closer_blocked"] += int(legal > 0 and not closer)
+        c["ram_dec_closer_open"] += int(bool(closer))
+        c["ram_dec_closer_taken"] += int(bool(closer) and A_MOVE <= a < A_MOVE + 6 and a - A_MOVE in closer)
+        c["ram_dec_pass_fort"] += int(a in (A_PASS, A_FORTIFY))
+        if not closer:
+            for b in RAM_BLOCKS:  # every reason that blocks one of the closer tiles (a decision can have several)
+                c[f"ram_block:{b}"] += int(b in blocks)
+
+    @staticmethod
+    def _block_reason(w: World, u: Mapping[str, Any], r: int, c: int) -> str:
+        """Why a ram cannot step onto (r, c) (read only): a city tile, impassable / off-map, a foreign unit,
+        a friendly tile it cannot join (support already there, or no lone combat unit), else its move points."""
+        if not w.grid.onmap[r, c] or not w.passable[w.terrain[r, c]]:
+            return "impassable"
+        if w.city_at[r, c] >= 0:
+            return "city"
+        for occ in (w.mil, w.civ):
+            uid = int(occ[r, c])
+            if uid >= 0 and w.units[uid]["owner"] != u["owner"]:
+                return "enemy"
+        if int(w.mil[r, c]) >= 0:  # friendly military there and it cannot take a support unit
+            return "friendly_full"
+        to = int(w.tile_owner[r, c])
+        if to >= 0 and to != u["owner"] and w.is_major(to) and not w.hostile(u["owner"], to):
+            return "impassable"  # closed borders
+        return "move_points"
+
+
+def assembly_failure_rollout(env: Civ6EraEnv, snap: Mapping[str, Any],
+                             policy_fn: Callable[[Mapping[str, np.ndarray]], int], city_id: int, limit: int, *,
+                             what_if: str = "none") -> dict[str, Any] | None:
+    """S35: :func:`relay_rollout` with the :class:`AssemblyLedger` (key ``"ledger"``) and the primary failure cause
+    (key ``"cause"``, :data:`FAIL_CAUSES`; ``None`` for a win). ``what_if`` != ``"none"`` is a counterfactual probe."""
+    led = AssemblyLedger(env, policy_fn, city_id, what_if)
+    try:
+        r = relay_rollout(env, snap, led, city_id, limit)
+    finally:
+        led.uninstall()
+    if r is None:
+        return None
+    t = led.turns
+    c = led.c
+    support_lost = [x for x in led.losses if x["group"] in ("ram", "tower")]
+    melee_lost_r3 = [x for x in led.losses if x["group"] == "melee" and x["dist"] is not None and x["dist"] <= 3]
+    w = env.world
+    support_alive_end = sum(1 for uid in led.support_ids if uid in w.units)
+    breach_turns = sum(1 for x in t if x["ram_adjacent"] or x["tower_adjacent"])
+    breach_hits = int(c["hit:melee_ram"] + c["hit:melee_tower"])
+    walls_up_end = bool(not r["won"] and (r["end_wall_hp"] or 0) > 0)
+    last = t[-1] if t else None
+    cause = None
+    if not r["won"]:
+        if walls_up_end:
+            if not led.support_ids:
+                cause = "1a_no_siege_support"
+            elif not breach_turns and not breach_hits:
+                cause = "2a_ram_destroyed" if support_lost and support_alive_end == 0 else "2b_ram_never_adjacent"
+            else:
+                cause = "1b_breach_insufficient"
+        elif last is not None and last["melee_r2"] == 0:
+            cause = "3_attackers_lost"
+        else:
+            cause = "4_city_regen"
+    hits = {k: int(c[f"hit:{k}"]) for k in ("melee_walls", "melee_ram", "melee_tower", "melee_open", "ranged",
+                                            "bombard")}
+    r.update({
+        "what_if": what_if,
+        "cause": cause,
+        "walls_up_end": walls_up_end,
+        "support_units": len(led.support_ids),
+        "support_lost": len(support_lost),
+        "support_alive_end": int(support_alive_end),
+        "support_lost_causes": dict(Counter(x["cause"] for x in support_lost)),
+        "breach_turns": int(breach_turns),
+        "turns_seen": len(t),
+        "ram_slots_zero_turns": sum(1 for x in t if x["rams"] and x["ram_slots"] == 0),
+        "sieged_turn_starts": sum(1 for x in t if x["under_siege"]),
+        "melee_adj_mean": None if not t else round(sum(x["melee_adj"] for x in t) / len(t), 3),
+        "ram_nearest_min": min((x["ram_nearest"] for x in t if x["ram_nearest"] is not None), default=None),
+        "hits": hits,
+        "hit_wall_dmg": {k: int(c[f"hit_wall:{k}"]) for k in hits},
+        "hit_city_dmg": {k: int(c[f"hit_city:{k}"]) for k in hits},
+        "losses": len(led.losses),
+        "losses_by_group": dict(Counter(x["group"] for x in led.losses)),
+        "losses_by_cause": dict(Counter(x["cause"] for x in led.losses)),
+        "melee_lost_r3": len(melee_lost_r3),
+        "lost_to_target_strike": sum(1 for x in led.losses if x["by_target_city"]),
+        "ledger": {k: int(v) for k, v in sorted(c.items())},
+        "end_melee_r2": None if last is None else last["melee_r2"],
+    })
+    return r
+
+
+def summarize_failures(runs: Sequence[Mapping[str, Any] | None]) -> dict[str, Any]:
+    """Pool :func:`assembly_failure_rollout` runs: win rate, the exclusive primary causes of the failures (share of
+    failures and of all runs), the same split by end reason (``RelayEnv`` deadline vs the 80-turn horizon) and the
+    physics behind each cause (wall damage per hit kind, ram decisions, losses, regeneration)."""
+    rs = [r for r in runs if r is not None]
+    fails = [r for r in rs if not r["won"]]
+    n, nf = len(rs), len(fails)
+    causes = Counter(r["cause"] for r in fails)
+    by_end: dict[str, Counter[str]] = {"deadline": Counter(), "horizon": Counter(), "other": Counter()}
+    for r in fails:
+        end = "horizon" if r["horizon_cut"] else "deadline" if r["deadline_reached"] else "other"
+        by_end[end][r["cause"]] += 1
+    tot: Counter[str] = Counter()
+    for r in rs:
+        tot.update(r["ledger"])
+    hits = Counter()
+    wall = Counter()
+    cityd = Counter()
+    for r in rs:
+        hits.update(r["hits"])
+        wall.update(r["hit_wall_dmg"])
+        cityd.update(r["hit_city_dmg"])
+    loss_cause = Counter()
+    loss_group = Counter()
+    for r in fails:
+        loss_cause.update(r["losses_by_cause"])
+        loss_group.update(r["losses_by_group"])
+    return {
+        "runs": n, "won": n - nf, "win_rate": _rate(n - nf, n), "fails": nf,
+        "causes": {k: int(causes.get(k, 0)) for k in FAIL_CAUSES},
+        "cause_share_of_fails": {k: _rate(causes.get(k, 0), nf) for k in FAIL_CAUSES},
+        "cause_by_end": {e: {k: int(v.get(k, 0)) for k in FAIL_CAUSES} for e, v in by_end.items()},
+        "horizon_share_of_fails": _rate(sum(by_end["horizon"].values()), nf),
+        "walls_up_end_share_of_fails": _rate(sum(r["walls_up_end"] for r in fails), nf),
+        "hits": dict(hits), "wall_dmg_per_hit": {k: round(wall[k] / hits[k], 2) for k in hits if hits[k]},
+        "city_dmg_per_hit": {k: round(cityd[k] / hits[k], 2) for k in hits if hits[k]},
+        "fail_support_units_mean": _mean([r["support_units"] for r in fails]),
+        "fail_support_lost_rate": _frac([r["support_lost"] > 0 for r in fails if r["support_units"]]),
+        "fail_breach_turns_mean": _mean([r["breach_turns"] for r in fails]),
+        "fail_ram_nearest_min_median": _median([r["ram_nearest_min"] for r in fails if r["ram_nearest_min"] is not None]),
+        "fail_ram_slots_zero_turn_share": _rate(sum(r["ram_slots_zero_turns"] for r in fails),
+                                                sum(r["turns_seen"] for r in fails)),
+        "ram_decisions": int(tot["ram_decisions"]),
+        "ram_dec_far": int(tot["ram_dec_far"]),
+        "ram_closer_open_rate": _rate(tot["ram_dec_closer_open"], tot["ram_dec_far"]),
+        "ram_closer_taken_rate": _rate(tot["ram_dec_closer_taken"], tot["ram_dec_closer_open"]),
+        "ram_closer_blocked_rate": _rate(tot["ram_dec_closer_blocked"], tot["ram_dec_far"]),
+        "ram_no_move_rate": _rate(tot["ram_dec_no_move"], tot["ram_dec_far"]),
+        "ram_pass_fort_rate": _rate(tot["ram_dec_pass_fort"], tot["ram_dec_far"]),
+        "ram_block_share": {b: _rate(tot[f"ram_block:{b}"], tot["ram_dec_far"] - tot["ram_dec_closer_open"])
+                            for b in RAM_BLOCKS},
+        "fail_losses_mean": _mean([r["losses"] for r in fails]),
+        "fail_melee_lost_r3_mean": _mean([r["melee_lost_r3"] for r in fails]),
+        "fail_lost_to_target_strike_mean": _mean([r["lost_to_target_strike"] for r in fails]),
+        "fail_losses_by_cause": dict(loss_cause), "fail_losses_by_group": dict(loss_group),
+        "fail_sieged_turn_share": _rate(sum(r["sieged_turn_starts"] for r in fails),
+                                        sum(r["turns_seen"] for r in fails)),
+        "regen_city_hp_per_turn": _rate(tot["regen_city_hp"], tot["regen_turns"]),
+        "regen_wall_hp_per_turn": _rate(tot["regen_wall_hp"], tot["regen_turns"]),
+        "regen_sieged_share": _rate(tot["regen_sieged_turns"], tot["regen_turns"]),
+        "wall_repair_turns": int(tot["wall_repair_turns"]),
+        "wall_repair_sieged_turns": int(tot["wall_repair_sieged_turns"]),
+        "wall_repair_blocked_turns": int(tot["wall_repair_blocked_turns"]),
+        "fail_dmg_per_turn_mean": _mean([r["dmg_per_turn"] for r in fails]),
+        "fail_heal_per_turn_mean": _mean([r["heal_per_turn"] for r in fails]),
+        "fail_min_total_hp_median": _median([r["min_total_hp"] for r in fails]),
+    }
+
+
+def run_assembly_failures(pool: Mapping[str, Any], label: str = "assembly", *, difficulty: str = "king",
+                          policies: Sequence[str] = ("conquest",), what_ifs: Sequence[str] = ("none",),
+                          random_repeats: int = 4, limit: int | None = None, keep_runs: bool = False
+                          ) -> dict[str, Any]:
+    """S35: every start of one Gate stage with the :class:`AssemblyLedger` for each policy and ``what_if`` arm
+    (legacy env, Gate deadline). Returns ``{"schema", "limit", "starts", "arms": {"conquest/none": summary}}``."""
+    lim = int(limit if limit is not None else gate_stage_limit(difficulty, label))
+    env = relay_env("legacy", difficulty=difficulty)
+    runs: dict[str, list[dict[str, Any] | None]] = {}
+    starts = 0
+    for snap, cid in zip(pool["snaps"], pool["cids"]):
+        if cid is None:
+            continue
+        starts += 1
+        for name in policies:
+            for wi in what_ifs:
+                for rep in range(random_repeats if name in STOCHASTIC_POLICIES else 1):
+                    runs.setdefault(f"{name}/{wi}", []).append(
+                        assembly_failure_rollout(env, snap, countdown_policy(name, env, rep), int(cid), lim,
+                                                 what_if=wi))
+    out: dict[str, Any] = {"schema": ASSEMBLY_FAIL_SCHEMA, "difficulty": difficulty, "stage": label, "limit": lim,
+                           "starts": starts, "arms": {k: summarize_failures(v) for k, v in runs.items()}}
+    if keep_runs:
+        out["runs"] = {k: [None if r is None else {kk: vv for kk, vv in r.items() if kk != "cut"} for r in v]
+                       for k, v in runs.items()}
+    return out
+
+
+def format_failure_table(results: Mapping[str, Mapping[str, Any]]) -> str:
+    """Markdown: the primary-cause split per band / arm (share of failures) and the horizon share."""
+    lines = ["| 대역·정책/가정 | 정복률 | 실패 | " + " | ".join(f"`{k}`" for k in FAIL_CAUSES) + " | 80턴 지평 종료 |",
+             "|---|---:|---:|" + "---:|" * (len(FAIL_CAUSES) + 1)]
+    for band, res in results.items():
+        for arm, s in res["arms"].items():
+            cells = [f"{s['causes'][k]} ({_pct(s['cause_share_of_fails'][k])})" for k in FAIL_CAUSES]
+            lines.append(f"| {band} {arm} | {_pct(s['win_rate'])} ({s['won']}/{s['runs']}) | {s['fails']} | "
+                         + " | ".join(cells) + f" | {_pct(s['horizon_share_of_fails'])} |")
+    return "\n".join(lines) + "\n"
+
+
+def _tactics_main(args: argparse.Namespace) -> int:
+    diff = args.difficulty or "prince"
+    if diff not in GATE_LADDERS:
+        raise SystemExit(f"--tactical-geometry supports {tuple(GATE_LADDERS)}, got {diff!r}")
+    label = args.tactics_stage
+    stages = [lab for lab, _, _ in GATE_LADDERS[diff]["stages"]]
+    if label not in stages:
+        raise SystemExit(f"unknown --tactics-stage {label!r} for {diff}; expected one of {stages}")
+    pool = "cd" if label.startswith("k") else label
+    pols = [x.strip() for x in args.gate_policies.split(",") if x.strip()]
+    res: dict[str, Any] = {}
+    for band, n in (("tr", args.gate_n_tr), ("va", args.gate_n_va)):
+        if n <= 0:
+            continue
+        data = collect_gate_pool(diff, band, pool, n, max_seeds=args.gate_max_seeds)[label]
+        res[band] = run_tactical_geometry(data, label, difficulty=diff, policies=pols,
+                                          random_repeats=args.gate_repeats, layout=args.tactics_layout)
+        if args.assembly_failures:
+            res[band]["failures"] = run_assembly_failures(
+                data, label, difficulty=diff, policies=pols, what_ifs=[x.strip() for x in args.what_ifs.split(",")
+                                                                        if x.strip()],
+                random_repeats=args.gate_repeats)
+    sys.stdout.write(format_tactics_table(res))
+    if args.assembly_failures:
+        sys.stdout.write("\n" + format_failure_table({b: v["failures"] for b, v in res.items()}))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
