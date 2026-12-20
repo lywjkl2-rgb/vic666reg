@@ -1204,3 +1204,155 @@ def synthetic_own_city_probe(snap: Mapping[str, Any], n_own: int, *, difficulty:
             "rows": len(cands["rows"]),
         }
     return out
+
+
+# ---------------------------------------------------------------- S32: CONTRACT v0.4 default-promotion audit
+# Read-only inventory of what a future ``sim/env.py`` default flip ``legacy -> nearest_14_10 + cap_reserve_1`` touches.
+# Nothing here changes a default: the probes build envs with explicit configs and compare them.
+V04_BUNDLE = {"obs_units_layout": "nearest_14_10", "obs_cities_layout": "cap_reserve_1"}
+V04_SCAN_ROOTS = ("sim", "rl", "bridge", "eval", "tests")
+V04_PATTERNS: tuple[tuple[str, str], ...] = (
+    # (category, regex) -- one line at a time; categories are reported per file / owner
+    ("layout_key_pop", r"\.pop\(\s*\"obs_(units|cities)_layout\""),
+    ("legacy_fallback", r"\.get\([^()]*,\s*\"legacy\"\s*\)"),
+    ("legacy_default_arg", r"obs_(units|cities)_layout\s*(:\s*str\s*)?=\s*\"legacy\""),
+    ("layout_key_absent_check", r"\"obs_(units|cities)_layout\"\s+not\s+in"),
+    ("fingerprint_pin", r"DEITY_FINGERPRINTS\s*=|BUNDLE_FINGERPRINTS\s*=|NEAREST_FINGERPRINTS\s*="),
+    ("fingerprint_use", r"DEITY_FINGERPRINTS\[|_stage_digest\(|stage_fingerprint\("),
+    ("env_default_ctor", r"Civ6EraEnv\((?![^)]*layout)"),
+)
+
+
+def _v04_owner(path: str) -> str:
+    if path.startswith(("sim/", "data/", "tests/sim/")):
+        return "S"
+    if path.startswith(("rl/", "tests/rl/")):
+        return "A"
+    return "H"
+
+
+def v04_migration_inventory(root: str = ".", roots: Sequence[str] = V04_SCAN_ROOTS) -> dict[str, Any]:
+    """S32 (static, read only): every ``*.py`` line under ``roots`` that encodes the ``"legacy"`` layout default --
+    key ``pop`` on legacy, ``.get(..., "legacy")`` fallbacks, ``="legacy"`` default arguments, "key not in config"
+    checks, pinned deity fingerprints and their uses, and ``Civ6EraEnv(`` constructors that pass no layout on that
+    line (heuristic: a config built elsewhere may still name one).
+
+    Returns ``{"hits": [{"path", "line", "category", "owner", "text"}], "by_file": {path: {category: n}},
+    "by_owner": {"S" | "A" | "H": {category: n}}}``; ``owner`` follows AGENTS.md §2 (S = sim/data/tests/sim,
+    A = rl/tests/rl, H = the rest)."""
+    import re
+    from pathlib import Path
+
+    base = Path(root)
+    pats = [(cat, re.compile(rx)) for cat, rx in V04_PATTERNS]
+    hits: list[dict[str, Any]] = []
+    for top in roots:
+        for p in sorted((base / top).rglob("*.py")):
+            rel = p.relative_to(base).as_posix()
+            if rel == "sim/obs_audit.py":  # this inventory's own patterns
+                continue
+            for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                for cat, rx in pats:
+                    if rx.search(line):
+                        hits.append({"path": rel, "line": i, "category": cat, "owner": _v04_owner(rel),
+                                     "text": line.strip()[:160]})
+    by_file: dict[str, Counter[str]] = {}
+    by_owner: dict[str, Counter[str]] = {}
+    for h in hits:
+        by_file.setdefault(h["path"], Counter())[h["category"]] += 1
+        by_owner.setdefault(h["owner"], Counter())[h["category"]] += 1
+    return {"hits": hits, "by_file": {k: dict(v) for k, v in by_file.items()},
+            "by_owner": {k: dict(v) for k, v in sorted(by_owner.items())}}
+
+
+def v04_config_probe(*, seed: int = 0, steps: int = 200, stage: str = "medieval",
+                     difficulty: str = "prince") -> dict[str, Any]:
+    """S32 (read only): how the three ways of asking for a layout behave today -- no key (``default``), explicit
+    ``"legacy"`` and the v0.4 bundle -- on one state reached by ``steps`` VIC-Random actions from ``seed``.
+
+    Reports each env's layout attributes and ``env.config`` layout keys, whether ``export_snapshot()["config"]`` and
+    ``state_hash()`` agree across the three (layouts are never game state), whether the default and explicit legacy
+    observations are byte-identical, how the bundle observation differs, and what ``rl.obs_layout.with_layouts``
+    emits for a legacy agent (no key -> such an agent would follow whatever the env default is)."""
+    import copy
+
+    from rl.obs_layout import with_layouts
+    from sim.random_agent import VICRandomPolicy
+
+    base = {"stage": stage, "difficulty": difficulty}
+    src = Civ6EraEnv(dict(base))
+    obs, _ = src.reset(seed=seed)
+    pol = VICRandomPolicy(seed)
+    for _ in range(steps):
+        if src.done:
+            break
+        obs, *_ = src.step(int(pol.select_action(obs)))
+    snap = src.export_snapshot()
+    cfgs = {"default": dict(base), "legacy": {**base, "obs_units_layout": "legacy", "obs_cities_layout": "legacy"},
+            "bundle": {**base, **V04_BUNDLE}}
+    out: dict[str, Any] = {"seed": seed, "turn": int(snap["turn"])}
+    obs_by: dict[str, dict[str, np.ndarray]] = {}
+    hashes, snap_cfgs = {}, {}
+    for name, cfg in cfgs.items():
+        env = Civ6EraEnv(cfg)
+        o, _ = env.load_snapshot(copy.deepcopy(snap))
+        obs_by[name] = o
+        hashes[name] = env.state_hash()
+        snap_cfgs[name] = env.export_snapshot()["config"]
+        out[name] = {"units_layout": env.obs_units_layout, "cities_layout": env.obs_cities_layout,
+                     "config_layout_keys": sorted(k for k in env.config if k.startswith("obs_"))}
+    out["state_hash_equal"] = len(set(hashes.values())) == 1
+    out["snapshot_config_equal"] = all(c == snap_cfgs["default"] for c in snap_cfgs.values())
+    out["snapshot_config_layout_keys"] = sorted(k for k in snap_cfgs["default"] if k.startswith("obs_"))
+    out["default_equals_legacy_obs"] = all(np.array_equal(obs_by["default"][k], obs_by["legacy"][k])
+                                           for k in obs_by["default"])
+    out["bundle_obs_keys_differ"] = sorted(k for k in obs_by["default"]
+                                           if not np.array_equal(obs_by["default"][k], obs_by["bundle"][k]))
+    wl = with_layouts(dict(base), "legacy", "legacy")
+    wb = with_layouts(dict(base), *V04_BUNDLE.values())
+    out["with_layouts_legacy_keys"] = sorted(k for k in wl if k.startswith("obs_"))
+    out["with_layouts_bundle_keys"] = sorted(k for k in wb if k.startswith("obs_"))
+    # A legacy agent keeps legacy observations after a default flip only if its config names "legacy" explicitly.
+    out["legacy_agent_pinned"] = bool(out["with_layouts_legacy_keys"])
+    return out
+
+
+def contact_start_regen_diff(seeds: Sequence[int], *, min_units: int = 2, max_dist: int = 3,
+                             difficulty: str = "prince", max_turn: int = 79) -> dict[str, Any]:
+    """S32 (read only): regenerate ``rl.relay --target siege_contact --policies conquest`` starts for ``seeds`` on a
+    legacy env and on a bundle env (the conquest baseline reads ``obs["units"]`` / ``obs["cities"]``, so the
+    trajectory may differ) and compare them: same start (``state_hash``), only one side found a start, or both
+    found different starts. Existing pool files are untouched (layouts are not in a snapshot), but a pool
+    *rebuilt* after a default flip would hold the bundle column."""
+    from bridge.classic_policy import VICClassicConquestPolicy
+    from sim.snapshot_pool import play_to_siege_contact
+
+    envs = {"legacy": Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, "reward_mode": "sparse",
+                                  "max_turns": 80, "obs_units_layout": "legacy", "obs_cities_layout": "legacy"}),
+            "bundle": Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, "reward_mode": "sparse",
+                                  "max_turns": 80, **V04_BUNDLE})}
+    c: Counter[str] = Counter({k: 0 for k in ("seeds", "identical", "different", "legacy_only", "bundle_only",
+                                              "neither")})
+    turn_shift: list[int] = []
+    for seed in seeds:
+        got: dict[str, tuple[str, int] | None] = {}
+        for name, env in envs.items():
+            snap = play_to_siege_contact(env, VICClassicConquestPolicy().select_action, int(seed),
+                                         min_units=min_units, max_dist=max_dist, max_turn=max_turn)
+            ok = snap is not None and not snap["decision"]["done"] and snap["turn"] < int(env.max_turns)
+            got[name] = (env.state_hash(), int(snap["turn"])) if ok and snap is not None else None
+        a, b = got["legacy"], got["bundle"]
+        c["seeds"] += 1
+        if a is None and b is None:
+            c["neither"] += 1
+        elif a is None or b is None:
+            c["legacy_only" if b is None else "bundle_only"] += 1
+        elif a[0] == b[0]:
+            c["identical"] += 1
+        else:
+            c["different"] += 1
+            turn_shift.append(b[1] - a[1])
+    both = c["identical"] + c["different"]
+    return {**dict(c), "identical_rate": round(c["identical"] / both, 4) if both else None,
+            "turn_shift_mean": float(np.mean(turn_shift)) if turn_shift else None,
+            "turn_shift_abs_median": float(np.median(np.abs(turn_shift))) if turn_shift else None}

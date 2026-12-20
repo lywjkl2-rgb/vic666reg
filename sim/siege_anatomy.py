@@ -2023,5 +2023,295 @@ def run_countdown_anatomy(bands: Mapping[str, Any], *, difficulty: str = "prince
     return res
 
 
+
+# ---------------------------------------------------------------- S32: Gate-G assembly / contact relay anatomy
+RELAY_SCHEMA = "vic666reg.relay_anatomy/1"
+# rl/run_gate.py gate_g (prince, read only): pool search flags, seed offset from the Gate-G band, relay deadline and
+# min_best_fitness. ``contact`` uses rl.relay's defaults (--min-units 2 --max-dist 3).
+RELAY_STAGES: dict[str, dict[str, Any]] = {
+    "assembly": {"min_units": 4, "max_dist": 2, "seed_offset": 10_000, "limit": 22, "threshold": 0.25},
+    "contact": {"min_units": 2, "max_dist": 3, "seed_offset": 20_000, "limit": 30, "threshold": 0.1875},
+}
+GATE_G_THRESHOLDS = {"k1": 0.50, "k2": 0.50, "k4": 0.45, "k8": 0.40, "assembly": 0.25, "contact": 0.1875}
+# Decisions per episode that fit: the A29 SIL pending buffer (4 MB -> 155), PPO --steps 512, the A30 16 MB pending
+# buffer (~620, H33 / A30 estimate), --steps 1024 and a 32 MB pending buffer (~1240, same bytes per decision).
+DECISION_CAPS = (SIL_TAIL_STEPS, ROLLOUT_CAP_STEPS, 620, 1024, 1240)
+NEAR_TARGET = 3  # a visible hostile unit within this hex distance of the target capital counts as a defender
+BUNDLE_LAYOUTS = ("nearest_14_10", "cap_reserve_1")  # CONTRACT v0.4 candidate bundle (obs_units / obs_cities)
+RELAY_POLICIES = ("conquest", "eps25", "eps50", "random")
+_LAYOUT_PAIRS = {"legacy": ("legacy", "legacy"), "bundle": BUNDLE_LAYOUTS}
+
+
+def relay_env(layouts: str = "legacy", *, difficulty: str = "prince") -> Civ6EraEnv:
+    """A medieval env with the ``"legacy"`` or ``"bundle"`` observation layouts (the config ``rl.relay`` uses).
+    Both layout keys are always named, ``"legacy"`` included, so the env keeps its layouts if the ``sim/env.py``
+    default is ever promoted (today the env drops a ``"legacy"`` key: ``env.config`` is byte-identical)."""
+    units, cities = _LAYOUT_PAIRS[layouts]
+    return Civ6EraEnv({"stage": "medieval", "difficulty": difficulty, "reward_mode": "sparse", "max_turns": 80,
+                       "obs_units_layout": units, "obs_cities_layout": cities})
+
+
+def collect_relay_bands(*, n_tr: int = 64, n_va: int = 32, stages: Sequence[str] = ("assembly", "contact"),
+                        difficulty: str = "prince", max_seeds: int | None = None) -> dict[str, Any]:
+    """S32: Gate-G ``assembly`` / ``contact`` starts of both seed bands, built exactly as ``rl.relay --target
+    siege_contact --policies conquest`` does for ``gate_g`` (seed ``GATE_G_SEEDS[band] + seed_offset``, the stage's
+    ``--min-units`` / ``--max-dist``, ``max_turn = 79``, live and in-horizon only, budget ``10 * n`` seeds). Because
+    the search is sequential, the first 32 / 16 starts are the unscaled Gate-G pools and larger ``n`` extend them.
+
+    Returns ``{band: {stage: {"snaps": [...], "cids": [...], "stats": yield, "spec": RELAY_STAGES[stage]}}}``;
+    ``cids`` is the capital that made the start a contact start (public ``known_cities`` memory)."""
+    from sim.snapshot_pool import siege_contact
+
+    env = relay_env(difficulty=difficulty)
+    out: dict[str, Any] = {}
+    for band, n in (("tr", n_tr), ("va", n_va)):
+        out[band] = {}
+        for label in stages:
+            spec = RELAY_STAGES[label]
+            st: dict[str, Any] = {}
+            snaps = collect_cliff_snapshots(difficulty=difficulty, n=n,
+                                            seed_start=GATE_G_SEEDS[band] + spec["seed_offset"],
+                                            max_seeds=max_seeds or 10 * n, points=(None,),
+                                            min_units=spec["min_units"], max_dist=spec["max_dist"],
+                                            stats=st)["contact"]
+            cids = []
+            for snap in snaps:
+                env.load_snapshot(dict(snap))
+                hit = siege_contact(env.world, spec["min_units"], spec["max_dist"])
+                cids.append(None if hit is None else int(hit["city_id"]))
+            out[band][label] = {"snaps": snaps, "cids": cids, "stats": st["contact"], "spec": dict(spec)}
+    return out
+
+
+def relay_start_state(w: World, city_id: int) -> dict[str, Any] | None:
+    """S32 (DIAGNOSTIC ONLY): :func:`countdown_start_state` plus the size of the ``obs["cities"]`` candidate list
+    (own live cities + remembered foreign cities, cut at 8) and the remembered city count."""
+    st = countdown_start_state(w, city_id)
+    if st is None:
+        return None
+    own = len(w.owner_alive_cities(PLAYER))
+    known_foreign = sum(1 for cid in w.known_cities if cid in w.cities and w.cities[cid]["owner"] != PLAYER)
+    return {**st, "own_cities": own, "known_foreign_cities": known_foreign, "city_rows": own + known_foreign,
+            "ai_combat_r2": _combat_units(w, st["target"], w.cities[city_id], 2)}
+
+
+class ObsCutTally:
+    """S32 policy wrapper: before every decision it grades, on the *current* state, which public rows the legacy and
+    the v0.4 bundle layouts keep (``sim.obs_audit.layout_units`` ``"A"`` / ``"C"`` = ``legacy`` / ``nearest_14_10``,
+    ``layout_cities`` ``"A"`` / ``"B"`` = ``legacy`` / ``cap_reserve_1``), then calls the policy with the same
+    observation. Both layouts are graded on the same state, so the comparison is paired.
+
+    Counts (``self.c``): visible foreign / hostile units and how many each layout cuts; whether the start target
+    capital (``city_id``, while remembered and foreign) and any remembered major-AI capital survive the cities cut;
+    ``units_match`` / ``cities_match`` check the env's own layout against its counterfactual rows byte for byte.
+    DIAGNOSTIC ONLY: reads ``w.hostile`` for the report; it draws no random numbers and changes nothing."""
+
+    def __init__(self, env: Civ6EraEnv, policy_fn: Callable[[Mapping[str, np.ndarray]], int], city_id: int) -> None:
+        self.env, self.policy_fn, self.city_id = env, policy_fn, int(city_id)
+        self.c: Counter[str] = Counter()
+        self.own_units = {"legacy": "A", "nearest_14_10": "C"}[env.obs_units_layout]
+        self.own_cities = {"legacy": "A", "cap_reserve_1": "B"}[env.obs_cities_layout]
+
+    def __call__(self, obs: Mapping[str, np.ndarray]) -> int:
+        self.record(obs)
+        return int(self.policy_fn(obs))
+
+    def record(self, obs: Mapping[str, np.ndarray]) -> None:
+        from sim.obs_audit import (
+            city_candidates,
+            layout_cities,
+            layout_units,
+            unit_candidates,
+        )
+
+        env, w, c = self.env, self.env.world, self.c
+        c["decisions"] += 1
+        cands = unit_candidates(env)
+        foreign = {x[0] for x in cands["foreign"]}
+        hostile = {uid for uid in foreign if w.hostile(PLAYER, int(w.units[uid]["owner"]))}
+        city = w.cities.get(self.city_id)
+        near = set() if city is None else {uid for uid in hostile if dist(w.units[uid]["r"], w.units[uid]["c"],
+                                                                         city["r"], city["c"]) <= NEAR_TARGET}
+        c["near_visible"] += len(near)
+        c["near_steps"] += int(bool(near))
+        c["foreign_visible"] += len(foreign)
+        c["hostile_visible"] += len(hostile)
+        c["hostile_steps"] += int(bool(hostile))
+        for name, lay in (("legacy", "A"), ("bundle", "C")):
+            uids, arr, msk = layout_units(cands, lay)
+            kept = set(uids)
+            c[f"{name}:foreign_cut"] += len(foreign - kept)
+            c[f"{name}:hostile_cut"] += len(hostile - kept)
+            c[f"{name}:hostile_cut_steps"] += int(bool(hostile - kept))
+            c[f"{name}:near_cut"] += len(near - kept)
+            c[f"{name}:near_cut_steps"] += int(bool(near - kept))
+            if lay == self.own_units:
+                c["units_match"] += int(arr.tobytes() == np.ascontiguousarray(obs["units"]).tobytes()
+                                        and msk.tobytes() == np.ascontiguousarray(obs["units_mask"]).tobytes())
+        cc = city_candidates(env)
+        rows = cc["rows"]
+        tgt = [i for i, x in enumerate(rows) if x["cid"] == self.city_id and not x["own"]]
+        caps = [i for i, x in enumerate(rows) if x["major_capital"]]
+        c["city_rows"] += len(rows)
+        c["city_over8_steps"] += int(len(rows) > 8)
+        c["target_known_steps"] += int(bool(tgt))
+        c["capital_known_steps"] += int(bool(caps))
+        for name, lay in (("legacy", "A"), ("bundle", "B")):
+            chosen, arr, msk = layout_cities(cc, lay)
+            keep = set(chosen)
+            c[f"{name}:target_cut_steps"] += int(bool(tgt) and tgt[0] not in keep)
+            c[f"{name}:capital_cut_steps"] += int(bool(caps) and not keep.intersection(caps))
+            c[f"{name}:own_city_cut_steps"] += int(any(x["own"] and i not in keep for i, x in enumerate(rows)))
+            if lay == self.own_cities:
+                c["cities_match"] += int(arr.tobytes() == np.ascontiguousarray(obs["cities"]).tobytes()
+                                         and msk.tobytes() == np.ascontiguousarray(obs["cities_mask"]).tobytes())
+
+
+def relay_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
+                  city_id: int, limit: int, *, cut: bool = False) -> dict[str, Any] | None:
+    """S32: :func:`countdown_rollout` (the ``RelayEnv`` deadline ``start + limit``, any AI capital = win) from an
+    ``assembly`` / ``contact`` start, plus the end reason and, with ``cut=True``, the :class:`ObsCutTally` counts
+    (key ``"cut"``)."""
+    tally = ObsCutTally(env, policy_fn, city_id) if cut else None
+    r = countdown_rollout(env, snap, tally if tally is not None else policy_fn, city_id, limit)
+    if r is None:
+        return None
+    w = env.world
+    r["horizon_cut"] = bool(not r["won"] and env.done and int(w.turn) - int(snap["turn"]) < limit)
+    r["deadline_reached"] = bool(not r["won"] and int(w.turn) - int(snap["turn"]) >= limit)
+    if tally is not None:
+        r["cut"] = dict(tally.c)
+    return r
+
+
+def summarize_cut(runs: Sequence[Mapping[str, Any] | None]) -> dict[str, Any] | None:
+    """Pool the :class:`ObsCutTally` counts of ``runs`` into rates (per visible unit / per decision)."""
+    c: Counter[str] = Counter()
+    for r in runs:
+        if r is not None and "cut" in r:
+            c.update(r["cut"])
+    if not c["decisions"]:
+        return None
+
+    def per(a: str, b: str) -> float | None:
+        return round(c[a] / c[b], 4) if c[b] else None
+
+    out: dict[str, Any] = {"decisions": int(c["decisions"]),
+                           "units_match_rate": per("units_match", "decisions"),
+                           "cities_match_rate": per("cities_match", "decisions"),
+                           "hostile_visible_per_step": per("hostile_visible", "decisions"),
+                           "hostile_step_rate": per("hostile_steps", "decisions"),
+                           "near_visible_per_step": per("near_visible", "decisions"),
+                           "near_step_rate": per("near_steps", "decisions"),
+                           "city_over8_rate": per("city_over8_steps", "decisions"),
+                           "city_rows_mean": per("city_rows", "decisions"),
+                           "target_known_rate": per("target_known_steps", "decisions"),
+                           "capital_known_rate": per("capital_known_steps", "decisions")}
+    for name in ("legacy", "bundle"):
+        out[f"{name}:foreign_cut_rate"] = per(f"{name}:foreign_cut", "foreign_visible")
+        out[f"{name}:hostile_cut_rate"] = per(f"{name}:hostile_cut", "hostile_visible")
+        out[f"{name}:hostile_cut_step_rate"] = per(f"{name}:hostile_cut_steps", "hostile_steps")
+        out[f"{name}:near_cut_rate"] = per(f"{name}:near_cut", "near_visible")
+        out[f"{name}:near_cut_step_rate"] = per(f"{name}:near_cut_steps", "near_steps")
+        out[f"{name}:target_cut_rate"] = per(f"{name}:target_cut_steps", "target_known_steps")
+        out[f"{name}:capital_cut_rate"] = per(f"{name}:capital_cut_steps", "capital_known_steps")
+        out[f"{name}:own_city_cut_rate"] = per(f"{name}:own_city_cut_steps", "decisions")
+    return out
+
+
+def summarize_relay(starts: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, Any] | None]) -> dict[str, Any]:
+    """:func:`summarize_countdown` plus S32 rows: start city-list size, every :data:`DECISION_CAPS` rate (all games
+    and won games), the decomposition of failures with no net HP drop (recovered vs never damaged vs never
+    adjacent), end reasons and the pooled observation-cut rates."""
+    base = summarize_countdown(starts, runs)
+    rs = [r for r in runs if r is not None]
+    fails = [r for r in rs if not r["won"]]
+    dec = [r["decisions"] for r in rs]
+    win_dec = [r["decisions"] for r in rs if r["won"]]
+    zero = [r for r in fails if (r["true_hp_drop"] or 0) <= 0]
+    phys = {**base["physics"],
+            "city_rows_mean": _mean([s["city_rows"] for s in starts]),
+            "city_rows_over8_rate": _frac([s["city_rows"] > 8 for s in starts]),
+            "known_foreign_cities_mean": _mean([s["known_foreign_cities"] for s in starts]),
+            "own_cities_mean": _mean([s["own_cities"] for s in starts]),
+            "ai_combat_r2_mean": _mean([s["ai_combat_r2"] for s in starts]),
+            "ai_combat_total_mean": _mean([s["ai_combat_total"] for s in starts])}
+    pol = {**base["policy"],
+           "decisions_max": max(dec) if dec else None,
+           "win_decisions_p90": _q(win_dec, 0.9),
+           "win_decisions_max": max(win_dec) if win_dec else None,
+           **{f"over_{cap}_rate": _frac([d > cap for d in dec]) for cap in DECISION_CAPS},
+           **{f"win_over_{cap}_rate": _frac([d > cap for d in win_dec]) for cap in DECISION_CAPS},
+           "fail_zero_drop": len(zero),
+           "fail_zero_recovered_rate": _frac([r["max_true_drop"] > 0 for r in zero]),
+           "fail_zero_never_hit_rate": _frac([r["max_true_drop"] <= 0 for r in zero]),
+           "fail_zero_never_adjacent_rate": _frac([r["first_adjacent_turn"] is None for r in zero]),
+           "fail_horizon_cut_rate": _frac([r["horizon_cut"] for r in fails]),
+           "cut": summarize_cut(rs)}
+    return {"physics": phys, "policy": pol}
+
+
+def run_relay_anatomy(bands: Mapping[str, Any], *, difficulty: str = "prince", random_repeats: int = 4,
+                      policies: Sequence[str] = RELAY_POLICIES, layouts: Sequence[str] = ("legacy", "bundle"),
+                      limits: Mapping[str, Sequence[int]] | None = None,
+                      cut_policies: Sequence[str] = RELAY_POLICIES) -> dict[str, Any]:
+    """S32: ``{band: {stage: {"physics": ..., "policies": {"conquest@22/legacy": ..., ...}}}}`` for the starts of
+    :func:`collect_relay_bands`. Each start is played under each ``layouts`` env (the policy reads that layout's
+    observation, so trajectories may differ), for every deadline in ``limits[stage]`` (default: the Gate-G one);
+    stochastic policies run ``random_repeats`` seeds per start. Policies in ``cut_policies`` also record
+    :class:`ObsCutTally`. DIAGNOSTIC ONLY (true HP / AI units are read for the report)."""
+    envs = {lay: relay_env(lay, difficulty=difficulty) for lay in layouts}
+    res: dict[str, Any] = {"schema": RELAY_SCHEMA}
+    for band, data in bands.items():
+        res[band] = {}
+        for label, pool in data.items():
+            starts: list[dict[str, Any]] = []
+            runs: dict[str, list[dict[str, Any] | None]] = {}
+            lims = (limits or {}).get(label, (relay_limit(label),))
+            for snap, cid in zip(pool["snaps"], pool["cids"]):
+                if cid is None:
+                    continue
+                env0 = envs[layouts[0]]
+                env0.load_snapshot(dict(snap))
+                st = relay_start_state(env0.world, int(cid))
+                if st is None:
+                    continue
+                starts.append(st)
+                for lay in layouts:
+                    env = envs[lay]
+                    for lim in lims:
+                        for name in policies:
+                            for rep in range(random_repeats if name in STOCHASTIC_POLICIES else 1):
+                                pol = countdown_policy(name, env, rep)
+                                runs.setdefault(f"{name}@{lim}/{lay}", []).append(
+                                    relay_rollout(env, snap, pol, int(cid), int(lim), cut=name in cut_policies))
+            per = {key: summarize_relay(starts, rs) for key, rs in runs.items()}
+            res[band][label] = {"physics": next(iter(per.values()))["physics"] if per else None,
+                                "policies": {key: v["policy"] for key, v in per.items()},
+                                "runs": runs, "starts": starts}
+    return res
+
+
+def relay_limit(label: str) -> int:
+    """Gate-G ``relay_max_turns`` of a stage label (``k1`` .. ``k8`` or ``assembly`` / ``contact``)."""
+    if label in RELAY_STAGES:
+        return int(RELAY_STAGES[label]["limit"])
+    return int(K_RELAY_LIMITS[int(label[1:])])
+
+
+def countdown_as_relay_band(bands: Mapping[str, Any], ks: Sequence[int] = (8,)) -> dict[str, Any]:
+    """Re-key :func:`collect_countdown_bands` output as :func:`run_relay_anatomy` input
+    (``{band: {"k8": {"snaps", "cids"}}}``) so countdown and contact starts share one table."""
+    return {band: {f"k{k}": {"snaps": d["snaps"][f"k{k}"], "cids": d["cids"][f"k{k}"]} for k in ks}
+            for band, d in bands.items()}
+
+
+def gate_headroom(win_rates: Mapping[str, float | None]) -> dict[str, float | None]:
+    """``{stage: win_rate / GATE_G_THRESHOLDS[stage]}``: how far a policy's relay win rate sits above (> 1) or below
+    (< 1) the Gate-G ``min_best_fitness`` of that stage. A drop of this ratio between consecutive stages is the
+    cliff the curriculum has to climb (S31: ``k4 -> k8``)."""
+    return {k: None if v is None else round(v / GATE_G_THRESHOLDS[k], 3) for k, v in win_rates.items()}
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())
