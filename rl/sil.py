@@ -16,7 +16,7 @@ MAX_CAPACITY = 8192
 # Charge for Python records, scalars, bytes headers, and container slots too.
 OVERHEAD = 320
 REPLAY_BYTES = 13_000_000
-PENDING_BYTES = 16_000_000
+PENDING_BYTES = 32_000_000
 RECORD = struct.Struct("<dQqI")
 
 

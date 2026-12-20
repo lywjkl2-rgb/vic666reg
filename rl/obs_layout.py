@@ -11,12 +11,9 @@ def validate_layout(layout):
 
 
 def with_layout(config, layout):
-    """Copy per policy so a mixed panel never changes another policy's input."""
+    """Pin even legacy policies independently of the simulator default."""
     config = dict(config)
-    if validate_layout(layout) == "legacy":
-        config.pop("obs_units_layout", None)
-    else:
-        config["obs_units_layout"] = layout
+    config["obs_units_layout"] = validate_layout(layout)
     return config
 
 
@@ -28,8 +25,5 @@ def validate_cities_layout(layout):
 
 def with_layouts(config, units_layout="legacy", cities_layout="legacy"):
     config = with_layout(config, units_layout)
-    if validate_cities_layout(cities_layout) == "legacy":
-        config.pop("obs_cities_layout", None)
-    else:
-        config["obs_cities_layout"] = cities_layout
+    config["obs_cities_layout"] = validate_cities_layout(cities_layout)
     return config
