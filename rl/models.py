@@ -138,9 +138,148 @@ class EntityAttentionPolicy(nn.Module):
         return self.actor(h).float().masked_fill(~mask, -1e9), self.critic(h).float()
 
 
+def _distance(offset):
+    r, c = offset.unbind(-1)
+    return torch.maximum(torch.maximum(r.abs(), c.abs()), (r + c).abs())
+
+
+class SpatialEntityPolicy(nn.Module):
+    """Pointwise spatial encoder with invariant trunk and shared readouts."""
+
+    arch = "v3"
+
+    def __init__(self):
+        super().__init__()
+        from sim.hexgrid import DIRS, RANGED_OFFSETS
+
+        self.register_buffer(
+            "directions", torch.tensor(DIRS, dtype=torch.float32), persistent=False
+        )
+        offsets = torch.tensor(RANGED_OFFSETS) + 8
+        self.register_buffer(
+            "targets", offsets[:, 0] * 17 + offsets[:, 1], persistent=False
+        )
+        axis = torch.arange(-8, 9)
+        disk = _distance(torch.cartesian_prod(axis, axis)) <= 8
+        self.register_buffer("disk", disk.nonzero().flatten(), persistent=False)
+        self.cities = nn.Sequential(nn.Linear(16, 24), nn.SiLU())
+        self.units = nn.Sequential(nn.Linear(16, 24), nn.SiLU())
+        self.map = nn.Sequential(nn.Conv2d(14 + 48, 32, 1), nn.SiLU())
+        self.context = nn.Sequential(nn.Linear(24 + 3, 32), nn.SiLU())
+        self.trunk = nn.Sequential(
+            nn.Linear(64 + 32 * 3 + 24 * 4, 256),
+            nn.LayerNorm(256),
+            nn.SiLU(),
+            nn.Linear(256, 128),
+            nn.SiLU(),
+        )
+        # Joint local feature = terrain, both entity planes, and pointwise convolution.
+        local_width = 14 + 2 * 24 + 32
+        self.actor = nn.Linear(128, 96 - 6 - 18)
+        self.critic = nn.Linear(128, 1)
+        self.move = nn.Sequential(
+            nn.Linear(128 + local_width + 64, 64), nn.SiLU(), nn.Linear(64, 1)
+        )
+        self.ranged = nn.Sequential(
+            nn.Linear(128 + local_width, 64), nn.SiLU(), nn.Linear(64, 1)
+        )
+
+    @staticmethod
+    def _entities(features, valid, start, encoder):
+        clean = features.masked_fill(~valid[..., None], 0)
+        offset = (clean[..., start : start + 2] * 16).round()
+        dist = _distance(offset)
+        # Replace oriented components with invariant radial features.
+        radial = torch.stack((dist / 16, 1 / (1 + dist)), -1)
+        emb = encoder(
+            torch.cat((clean[..., :start], radial, clean[..., start + 2 :]), -1)
+        )
+        emb = emb.masked_fill(~valid[..., None], 0)
+        inside = valid & (offset.abs() <= 8).all(-1)
+        r, c = (offset.long() + 8).unbind(-1)
+        index = (17 * r + c).masked_fill(~inside, 0)
+        grid = emb.new_zeros((len(emb), 289, 24)).scatter_add(
+            1, index[..., None].expand_as(emb), emb.masked_fill(~inside[..., None], 0)
+        )
+        return grid, emb, offset, dist
+
+    def forward(self, x):
+        mask = x["action_mask"]
+        if not mask.any(-1).all():
+            raise ValueError("no legal action")
+        city, unit = [
+            self._entities(x[key], x[key + "_mask"], start, encoder)
+            for key, start, encoder in (
+                ("cities", 4, self.cities),
+                ("units", 9, self.units),
+            )
+        ]
+        raw = torch.cat((x["local_map"].flatten(1, 2), city[0], unit[0]), -1)
+        spatial = (
+            self.map(raw.transpose(1, 2).unflatten(2, (17, 17)))
+            .flatten(2)
+            .transpose(1, 2)
+        )
+        # Only the inscribed disk survives all rotations of a square patch.
+        disk = spatial.index_select(1, self.disk)
+        h = self.trunk(
+            torch.cat(
+                (
+                    x["global"],
+                    x["tech_civic"],
+                    spatial[:, 8 * 17 + 8],
+                    disk.mean(1),
+                    disk.amax(1),
+                    city[1][:, 0],
+                    unit[1][:, 0],
+                    city[1].sum(1),
+                    unit[1].sum(1),
+                ),
+                -1,
+            )
+        )
+        local = torch.cat(
+            (
+                raw.index_select(1, self.targets),
+                spatial.index_select(1, self.targets),
+                h[:, None].expand(-1, 18, -1),
+            ),
+            -1,
+        )
+
+        # All public entities contribute, including those beyond the patch.
+        emb, offset, dist = (torch.cat((a, b), 1) for a, b in zip(city[1:], unit[1:]))
+        after = _distance(offset[:, None] - self.directions[:, None])
+        geometry = torch.stack(
+            (
+                after - dist[:, None],
+                (after == 0).float(),
+                (1 / (1 + dist[:, None])).expand_as(after),
+            ),
+            -1,
+        )
+        context = self.context(
+            torch.cat((emb[:, None].expand(-1, 6, -1, -1), geometry), -1)
+        )
+        valid = torch.cat((x["cities_mask"], x["units_mask"]), 1)[:, None, :, None]
+        mean = context.masked_fill(~valid, 0).sum(2) / valid.sum(2).clamp_min(1)
+        peak = (
+            context.masked_fill(~valid, torch.finfo(context.dtype).min)
+            .amax(2)
+            .masked_fill(~valid.any(2), 0)
+        )
+        move = self.move(torch.cat((local[:, :6], mean, peak), -1)).squeeze(-1)
+        ranged = self.ranged(local).squeeze(-1)
+        other = self.actor(h)
+        logits = torch.cat((other[:, :1], move, ranged, other[:, 1:]), 1)
+        return logits.float().masked_fill(~mask, -1e9), self.critic(h).float()
+
+
 def build_policy(arch: str = "v1") -> nn.Module:
     if arch == "v1":
         return Policy()
     if arch == "v2":
         return EntityAttentionPolicy()
+    if arch == "v3":
+        return SpatialEntityPolicy()
     raise ValueError(f"Unknown policy architecture: {arch!r}")

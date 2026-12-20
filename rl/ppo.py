@@ -472,11 +472,13 @@ class PPO:
             ]
         return obs, batch, targets, scores
 
-    def optimize(self, loss):
+    def optimize(self, loss, *, critic_only=False):
         import torch
 
         self.opt.zero_grad(set_to_none=True)
-        self.scaler.scale(loss).backward()
+        # Leave shared parameters without gradients, even with AdamW momentum.
+        inputs = tuple(self.model.critic.parameters()) if critic_only else None
+        self.scaler.scale(loss).backward(inputs=inputs)
         self.scaler.unscale_(self.opt)
         torch.nn.utils.clip_grad_norm_(
             self.model.parameters(),
@@ -486,7 +488,7 @@ class PPO:
         self.scaler.step(self.opt)
         self.scaler.update()
 
-    def imitate(self, buffer, coef, updates):
+    def imitate(self, buffer, coef, updates, sil_max_adv=None):
         import torch
 
         if not buffer or not coef:
@@ -500,6 +502,7 @@ class PPO:
                 values[:, 0],
                 torch.tensor(actions, device=self.device),
                 torch.tensor(returns, dtype=torch.float32, device=self.device),
+                sil_max_adv=sil_max_adv,
             )
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite SIL loss")
@@ -508,10 +511,20 @@ class PPO:
                 total += loss.item()
         return total / updates
 
-    def update(self, batch, targets, entropy=0.01, epochs=3, target_kl=None):
+    def update(
+        self,
+        batch,
+        targets,
+        entropy=0.01,
+        epochs=3,
+        target_kl=None,
+        *,
+        critic_warmup=False,
+    ):
         import torch
         from torch.distributions import Categorical
 
+        self.approx_kl = 0.0
         self.kl_stopped = False
         self.kl_batches_completed = 0
         self.kl_batches_total = epochs * (
@@ -522,16 +535,21 @@ class PPO:
                 x = {k: v[idx].to(self.device) for k, v in batch.items()}
                 action, old, base, adv, ret = [v[idx].to(self.device) for v in targets]
                 logits, v = self.forward(x)
-                dist = Categorical(logits=logits)
-                log_ratio = dist.log_prob(action) - old
-                ratio = log_ratio.exp()
-                self.approx_kl = float((ratio - 1 - log_ratio).detach().mean())
-                policy = -torch.minimum(adv * ratio, adv * ratio.clamp(0.8, 1.2)).mean()
                 v = v[:, 0]
                 clipped = base + (v - base).clamp(-0.2, 0.2)
                 critic = torch.maximum(
                     (v - ret).square(), (clipped - ret).square()
                 ).mean()
+                if critic_warmup:
+                    loss = 0.5 * critic
+                    self.optimize(loss, critic_only=True)
+                    self.kl_batches_completed += 1
+                    continue
+                dist = Categorical(logits=logits)
+                log_ratio = dist.log_prob(action) - old
+                ratio = log_ratio.exp()
+                self.approx_kl = float((ratio - 1 - log_ratio).detach().mean())
+                policy = -torch.minimum(adv * ratio, adv * ratio.clamp(0.8, 1.2)).mean()
                 loss = policy + 0.5 * critic - entropy * dist.entropy().mean()
                 if target_kl is not None and self.approx_kl > target_kl:
                     self.kl_stopped = True
@@ -695,6 +713,7 @@ class PPO:
                 + 32 * (64 + 128)
                 + 4096
                 + (32 * 4 * 128 + 2 * 384 + 64 if self.arch == "v2" else 0)
+                + (289 * 94 + 6 * 32 * 59 if self.arch == "v3" else 0)
             ),
         }
 
@@ -796,11 +815,17 @@ def train(
     sil_eviction="score",
     sil_max_per_episode=64,
     entropy_coef: float | None = None,
+    critic_warmup_updates=0,
+    sil_max_adv=None,
 ):
     import torch
 
     if entropy_coef is not None and (not np.isfinite(entropy_coef) or entropy_coef < 0):
         raise ValueError("entropy_coef must be finite and nonnegative")
+    if type(critic_warmup_updates) is not int or critic_warmup_updates < 0:
+        raise ValueError("critic_warmup_updates must be a nonnegative integer")
+    if sil_max_adv is not None and (not np.isfinite(sil_max_adv) or sil_max_adv <= 0):
+        raise ValueError("sil_max_adv must be finite and positive")
     validate_eviction(sil_eviction, sil_max_per_episode)
     validate_draw_penalty(draw_penalty)
     if type(sil_max_per_seed) is not int or sil_max_per_seed < 0:
@@ -1098,8 +1123,19 @@ def train(
                 entropy_schedule(progress) if entropy_coef is None else entropy_coef
             )
             agent.opt.param_groups[0]["lr"] = lr
-            loss = agent.update(batch, targets, entropy, target_kl=target_kl)
-            imitation = agent.imitate(sil, sil_coef, sil_updates)
+            critic_warmup = local_iteration <= critic_warmup_updates
+            loss = agent.update(
+                batch,
+                targets,
+                entropy,
+                target_kl=target_kl,
+                critic_warmup=critic_warmup,
+            )
+            imitation = (
+                0.0
+                if critic_warmup
+                else agent.imitate(sil, sil_coef, sil_updates, sil_max_adv)
+            )
             evaluated = (
                 agent.iteration % eval_interval == 0 or local_iteration == updates
             )
@@ -1140,7 +1176,8 @@ def train(
                     max_score_drop is not None and best_score - score > max_score_drop
                 )
                 drop_streak = drop_streak + 1 if below_threshold else 0
-                rollback = drop_streak >= rollback_patience
+                # A resumed best checkpoint can contain a different actor.
+                rollback = not critic_warmup and drop_streak >= rollback_patience
                 if rollback:
                     iteration = agent.iteration
                     agent.restore(out / "best_ppo.pt")
@@ -1149,7 +1186,7 @@ def train(
             kl_stops += int(agent.kl_stopped)
             fraction = agent.kl_batches_completed / agent.kl_batches_total
             next_lr = lr
-            if lr_schedule == "adaptive":
+            if lr_schedule == "adaptive" and not critic_warmup:
                 next_lr = adaptive_lr(
                     lr, agent.approx_kl, target_kl, fraction, max_lr=adaptive_max
                 )
@@ -1166,6 +1203,9 @@ def train(
                 obs_units_layout=agent.obs_units_layout,
                 obs_cities_layout=agent.obs_cities_layout,
                 sil_coef=sil_coef,
+                critic_warmup=critic_warmup,
+                critic_warmup_updates=critic_warmup_updates,
+                sil_max_adv=sil_max_adv,
                 sil_eviction=sil_eviction,
                 sil_max_per_episode=sil_max_per_episode,
                 **(sil.stats() if sil is not None else {}),
@@ -1327,6 +1367,8 @@ if __name__ == "__main__":
         help="Positive values enable AdamW instead of Adam",
     )
     parser.add_argument("--shaping-coef", type=float, default=0.0)
+    parser.add_argument("--critic-warmup-updates", type=int, default=0)
+    parser.add_argument("--sil-max-adv", type=float)
     parser.add_argument("--sil-coef", type=float, default=0.0)
     parser.add_argument("--sil-capacity", type=int, default=MAX_CAPACITY)
     parser.add_argument("--sil-updates", type=int, default=2)
@@ -1407,7 +1449,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--arch",
-        choices=("v1", "v2"),
+        choices=("v1", "v2", "v3"),
         help="Default v1 for new runs, otherwise inferred from checkpoint",
     )
     parser.add_argument(
