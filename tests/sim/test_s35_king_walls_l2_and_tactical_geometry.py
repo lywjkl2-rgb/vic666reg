@@ -317,7 +317,8 @@ def test_tactical_cli_smoke(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     data = json.loads(out.read_text(encoding="utf-8"))
     ref = run_tactical_geometry(_king_assembly(), "assembly", difficulty="king", policies=("conquest",))
     assert data["tr"]["policies"] == json.loads(json.dumps(ref["policies"]))
-    assert _sha(out.read_bytes()) == _sha(out.read_bytes().replace(b"\n", b"\r\n"))  # CRLF-safe digest
+    lf = out.read_bytes().replace(b"\r\n", b"\n")  # Windows write_text already wrote CRLF
+    assert _sha(lf) == _sha(lf.replace(b"\n", b"\r\n"))  # CRLF-safe digest
     with pytest.raises(SystemExit):
         siege_anatomy.main(["--tactical-geometry", "--tactics-stage", "hp75"])
     with pytest.raises(SystemExit):
