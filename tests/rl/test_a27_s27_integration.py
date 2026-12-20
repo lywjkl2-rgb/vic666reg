@@ -17,7 +17,12 @@ from sim.env import Civ6EraEnv
 from sim.replay_inspector import forbidden_keys_in
 from sim.snapshot_pool import SnapshotPool, play_to_capture_countdown
 
-CFG = {"stage": "medieval", "difficulty": "prince"}
+CFG = {
+    "stage": "medieval",
+    "difficulty": "prince",
+    "obs_units_layout": "legacy",
+    "obs_cities_layout": "legacy",
+}
 NEAREST = "nearest_14_10"
 
 

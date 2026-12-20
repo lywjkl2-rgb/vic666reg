@@ -28,6 +28,7 @@ def env_config(factory, stage, difficulty):
     if factory is Civ6EraEnv:
         from sim.rules import normalize_difficulty
 
+        config.update(obs_units_layout="legacy", obs_cities_layout="legacy")
         try:
             normalize_difficulty(difficulty)
         except ValueError as exc:

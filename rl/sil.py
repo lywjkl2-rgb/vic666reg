@@ -6,6 +6,7 @@ import random
 import struct
 import zlib
 from collections import Counter, deque
+from statistics import median
 
 import numpy as np
 
@@ -20,8 +21,19 @@ PENDING_BYTES = 32_000_000
 RECORD = struct.Struct("<dQqI")
 
 
+EVICTIONS = ("score", "episode_uniform")
+NO_SNAPSHOT = -1  # Snapshot seeds are nonnegative. Keep episode IDs for fresh starts.
+
+
+def validate_eviction(eviction, max_per_episode):
+    if eviction not in EVICTIONS:
+        raise ValueError("Unknown sil_eviction")
+    if type(max_per_episode) is not int or max_per_episode < 2:
+        raise ValueError("sil_max_per_episode must be an integer >= 2")
+
+
 class SILBuffer:
-    """Keep high discounted returns. Pending suffixes span PPO updates."""
+    """Keep high returns or uniformly spaced positive steps. Pending suffixes span PPO updates."""
 
     def __init__(
         self,
@@ -30,11 +42,17 @@ class SILBuffer:
         seed=0,
         balance_pools=False,
         max_per_seed: int = 0,
+        eviction: str = "score",
+        max_per_episode: int = 64,
     ):
         if not 1 <= capacity <= MAX_CAPACITY:
             raise ValueError("sil_capacity must be in [1,8192]")
         if type(max_per_seed) is not int or max_per_seed < 0:
             raise ValueError("max_per_seed must be a nonnegative integer")
+        validate_eviction(eviction, max_per_episode)
+        self.eviction = eviction
+        self.max_per_episode = max_per_episode
+        self.pending_limit = capacity if eviction == "score" else MAX_CAPACITY
         self.max_per_seed = max_per_seed
         # Sequence -> (pool, snapshot seed, first sequence of the episode).
         # Only live transitions are indexed, never pending or discarded episodes.
@@ -67,7 +85,17 @@ class SILBuffer:
 
     @property
     def unique_seeds(self):
-        return len({seed for _, seed, _ in self.sources.values()})
+        return len({seed for _, seed, _ in self.sources.values() if seed is not None})
+
+    def stats(self):
+        lengths = Counter(self.sources.values())
+        rows = [r for heap in self.heaps.values() for r in heap]
+        return {
+            "sil_ep_len_median": median(lengths.values()) if lengths else None,
+            "sil_ep_len_max": max(lengths.values(), default=None),
+            "sil_min_score": min((r[0] for r in rows), default=None),
+            "sil_pass_frac": sum(r[2] == 0 for r in rows) / len(rows) if rows else None,
+        }
 
     def _discard(self, row):
         _, seq, _, data, key = row
@@ -83,13 +111,16 @@ class SILBuffer:
             return
         groups = {}
         for key, seed, episode in self.sources.values():
-            if incoming is None or (key, seed) == incoming[:2]:
+            if seed is not None and (incoming is None or (key, seed) == incoming[:2]):
                 groups.setdefault((key, seed), set()).add(episode)
         if incoming is not None:
             groups.setdefault(incoming[:2], set()).add(incoming[2])
         expired = {
             e for ids in groups.values() for e in sorted(ids)[: -self.max_per_seed]
         }
+        self._remove_episodes(expired)
+
+    def _remove_episodes(self, expired):
         if not expired:
             return
         for bucket, heap in list(self.heaps.items()):
@@ -110,6 +141,9 @@ class SILBuffer:
         size = len(payload) + OVERHEAD
         if score <= 0 or not math.isfinite(score) or size > REPLAY_BYTES:
             return
+        if source is None and self.eviction == "episode_uniform":
+            # Older untagged files have no recoverable episode boundaries.
+            source = (pool_key, None, sequence)
         if source is not None:
             self.sources[sequence] = source
         self.sequence = max(self.sequence, sequence)
@@ -120,6 +154,8 @@ class SILBuffer:
         )
         self.pool_sizes[pool_key] += 1
         self.used += size
+        if self.eviction == "episode_uniform":
+            return  # Enforce both limits once the episode is complete.
         while self.used > REPLAY_BYTES or len(self) > self.capacity:
             # Among equally large pools evict the weakest, then oldest record.
             victim = min(
@@ -130,22 +166,49 @@ class SILBuffer:
             if not heap:
                 del self.heaps[victim]
 
+    def _evict_oldest(self):
+        while self.used > REPLAY_BYTES or len(self) > self.capacity:
+            largest = max(self.pool_sizes.values())
+            oldest = min(
+                ep
+                for key, _, ep in self.sources.values()
+                if self.pool_sizes[key] == largest
+            )
+            self._remove_episodes({oldest})
+
     def _finish(self, queue, gamma, pool_key, seed=None):
         score = 0.0
         source = None
         key = str(pool_key)
+        uniform = self.eviction == "episode_uniform"
+        if uniform:
+            # Select chronological indices. Discount every step,
+            # including those that will never enter replay.
+            length = len(queue)
+            count = min(length, self.max_per_episode, self.capacity)
+            if length > 1 and count < 2:
+                queue.clear()  # Cannot retain both endpoints.
+                return
+            selected = {
+                round(i * (length - 1) / max(1, count - 1)) for i in range(count)
+            }
+
         while queue:
             reward, a, data = queue.pop()
             score = reward + gamma * score
-            if (
-                seed is not None
-                and source is None
-                and score > 0
-                and math.isfinite(score)
-            ):
-                source = (key, int(seed), self.sequence + 1)
-                self._trim_episodes(source)
+            if uniform and len(queue) not in selected:
+                continue
+            if source is None and score > 0 and math.isfinite(score):
+                source = (
+                    key,
+                    int(seed) if seed is not None else None,
+                    self.sequence + 1,
+                )
+                if seed is not None:
+                    self._trim_episodes(source)
             self._insert(score, self.sequence + 1, a, data, key, source)
+        if uniform:
+            self._evict_oldest()
 
     def add_episode(self, episode, gamma=0.99, pool_key="0", seed: int | None = None):
         """Add chronological (unbatched observation, action, reward) triples."""
@@ -162,7 +225,7 @@ class SILBuffer:
             )
             queue.append((float(reward), int(action), data))
             used += len(data) + OVERHEAD
-            while used > PENDING_BYTES or len(queue) > self.capacity:
+            while used > PENDING_BYTES or len(queue) > self.pending_limit:
                 used -= len(queue.popleft()[2]) + OVERHEAD
                 self.pending_dropped_steps += 1
         self._finish(queue, gamma, pool_key, seed)
@@ -182,7 +245,7 @@ class SILBuffer:
             self.pending_bytes[i] += len(payload) + OVERHEAD
             while (
                 self.pending_bytes[i] > PENDING_BYTES // len(self.pending)
-                or len(queue) > self.capacity
+                or len(queue) > self.pending_limit
             ):
                 self.pending_bytes[i] -= len(queue.popleft()[2]) + OVERHEAD
                 self.pending_dropped_steps += 1
@@ -225,6 +288,12 @@ class SILBuffer:
                     f.write(struct.pack("<H", len(encoded)))
                     f.write(encoded)
                     _, seed, episode = self.sources.get(seq, (key, 0, 0))
+                    if seed is None:
+                        # Preserve the old (0, 0) encoding in score mode.
+                        if self.eviction == "score":
+                            seed, episode = 0, 0
+                        else:
+                            seed = NO_SNAPSHOT
                     f.write(SOURCE.pack(seed, episode))
                     f.write(data)
         tmp.replace(path)
@@ -247,12 +316,27 @@ class SILBuffer:
                 if version == MAGIC:
                     seed, episode = SOURCE.unpack(f.read(SOURCE.size))
                     if episode:
-                        source = (key, seed, episode)
+                        source = (
+                            key,
+                            None
+                            if seed == NO_SNAPSHOT
+                            and self.eviction == "episode_uniform"
+                            else seed,
+                            episode,
+                        )
                 data = f.read(size)
                 if len(data) != size:
                     raise ValueError("Truncated SIL record")
                 self._insert(score, seq, action, data, key, source)
+                # Heap order can interleave episodes on disk. Defer FIFO until
+                # EOF, but never stage more than a full valid replay file.
+                if self.eviction == "episode_uniform" and (
+                    self.used > REPLAY_BYTES or len(self) > MAX_CAPACITY
+                ):
+                    raise ValueError("Oversized SIL replay")
         self._trim_episodes()
+        if self.eviction == "episode_uniform":
+            self._evict_oldest()
 
 
 def sil_loss(logits, values, actions, returns):

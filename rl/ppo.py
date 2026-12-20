@@ -32,7 +32,7 @@ from .relay import (
     pool_digest,
 )
 from .rewards import shaping_rewards, terminal, validate_draw_penalty
-from .sil import MAX_CAPACITY, SILBuffer, sil_loss
+from .sil import EVICTIONS, MAX_CAPACITY, SILBuffer, sil_loss, validate_eviction
 from .vec_env import (
     VALIDATION_START,
     EvaluationPool,
@@ -212,6 +212,8 @@ class PPO:
             )
         self.obs_units_layout = validate_layout(obs_units_layout)
         self.obs_cities_layout = validate_cities_layout(obs_cities_layout)
+        self.sil_eviction = "score"
+        self.sil_max_per_episode = 64
         self.weight_decay = weight_decay
         self._build(arch)
 
@@ -254,6 +256,8 @@ class PPO:
         torch.save(
             {
                 "arch": self.arch,
+                "sil_eviction": self.sil_eviction,
+                "sil_max_per_episode": self.sil_max_per_episode,
                 "obs_units_layout": self.obs_units_layout,
                 "obs_cities_layout": self.obs_cities_layout,
                 "model": self.model.state_dict(),
@@ -278,6 +282,8 @@ class PPO:
         self.model.load_state_dict(data["model"])
         if weights_only:
             return
+        self.sil_eviction = data.get("sil_eviction", "score")
+        self.sil_max_per_episode = data.get("sil_max_per_episode", 64)
         self.opt.load_state_dict(data["optimizer"])
         if self.scaler.is_enabled() and data.get("scaler"):
             self.scaler.load_state_dict(data["scaler"])
@@ -771,9 +777,12 @@ def train(
     obs_units_layout=None,
     lr_max=None,
     obs_cities_layout=None,
+    sil_eviction="score",
+    sil_max_per_episode=64,
 ):
     import torch
 
+    validate_eviction(sil_eviction, sil_max_per_episode)
     validate_draw_penalty(draw_penalty)
     if type(sil_max_per_seed) is not int or sil_max_per_seed < 0:
         raise ValueError("sil_max_per_seed must be a nonnegative integer")
@@ -948,10 +957,21 @@ def train(
         if best_score is None:
             best_score = -float("inf")
         agent.restore(out / "latest.pt")
+        if (
+            previous.get("sil_eviction", "score") != sil_eviction
+            or agent.sil_eviction != sil_eviction
+            or previous.get("sil_max_per_episode", 64) != sil_max_per_episode
+            or agent.sil_max_per_episode != sil_max_per_episode
+        ):
+            raise ValueError(
+                "Resume requires matching sil_eviction and sil_max_per_episode in log, checkpoint and CLI"
+            )
         if np.isfinite(best_score):
             archive = Archive.load(path)
     elif path.exists() or (out / "train.jsonl").exists():
         raise FileExistsError("Use --resume or another --out")
+    agent.sil_eviction = sil_eviction
+    agent.sil_max_per_episode = sil_max_per_episode
     if init_weights:
         agent.restore(init_weights, weights_only=True)
     if arch is not None and agent.arch != arch:
@@ -1019,6 +1039,8 @@ def train(
                 seed,
                 balance_pools=sil_balance_pools,
                 max_per_seed=sil_max_per_seed,
+                eviction=sil_eviction,
+                max_per_episode=sil_max_per_episode,
             )
             if sil_coef
             else None
@@ -1115,6 +1137,9 @@ def train(
                 obs_units_layout=agent.obs_units_layout,
                 obs_cities_layout=agent.obs_cities_layout,
                 sil_coef=sil_coef,
+                sil_eviction=sil_eviction,
+                sil_max_per_episode=sil_max_per_episode,
+                **(sil.stats() if sil is not None else {}),
                 shaping_coef=shaping_coef,
                 sil_balance_pools=sil_balance_pools,
                 sil_pool_sizes=dict(sil.pool_sizes) if sil else {},
@@ -1253,6 +1278,8 @@ if __name__ == "__main__":
         default=-0.25,
         help="Timeout reward in conquest_draw_penalty mode [-0.9, 0]",
     )
+    parser.add_argument("--sil-eviction", choices=EVICTIONS, default="score")
+    parser.add_argument("--sil-max-per-episode", type=int, default=64)
     parser.add_argument("--sil-balance-pools", action="store_true")
     parser.add_argument(
         "--sil-max-per-seed",
