@@ -572,6 +572,7 @@ def execute(steps, opts, emit, stamp):
                     args.append("--sil-balance-pools")
                 for flag, value in (
                     ("--updates", child_updates),
+                    ("--steps", opts.steps),
                     ("--arch", opts.arch),
                     ("--eval-policy", opts.eval_policy),
                     *layouts.items(),
@@ -712,6 +713,7 @@ def main(argv=None):
         help="Override PPO validation only",
     )
     parser.add_argument("--arch", choices=("v1", "v2"))
+    parser.add_argument("--steps", type=int, help="Override PPO rollout length")
     parser.add_argument(
         "--obs-cities-layout",
         choices=OBS_CITIES_LAYOUTS,
@@ -760,6 +762,8 @@ def main(argv=None):
     opts = parser.parse_args(argv)
     if opts.updates is not None and opts.updates < 1:
         parser.error("--updates must be positive")
+    if opts.steps is not None and opts.steps < 1:
+        parser.error("--steps must be positive")
     if opts.sil_max_per_seed is not None and opts.sil_max_per_seed < 0:
         parser.error("--sil-max-per-seed must be nonnegative")
     if opts.sil_coef is not None and (

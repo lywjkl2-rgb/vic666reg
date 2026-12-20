@@ -1027,6 +1027,8 @@ def train(
         if resume and sil is not None and previous.get("sil_buffer_size"):
             sil.load(sil_path)
         for local_iteration in range(1, updates + 1):
+            if sil is not None:
+                sil.reset_step_stats()
             progress = min(1.0, agent.iteration / 100)
             collect_start = perf_counter()
             obs, batch, targets, scores = agent.collect(
@@ -1124,6 +1126,9 @@ def train(
                 sil_buffer_size=len(sil) if sil else 0,
                 sil_best_return=sil.best_return if sil else None,
                 sil_buffer_bytes=sil.nbytes if sil is not None else 0,
+                sil_pending_dropped_steps=sil.pending_dropped_steps
+                if sil is not None
+                else 0,
                 sil_loss=imitation,
                 difficulty=difficulty,
                 lr_schedule=lr_schedule,

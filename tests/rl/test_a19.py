@@ -125,7 +125,8 @@ def test_validation_sparse_even_after_training(monkeypatch):
 def test_telescoping_truncation():
     assert known_capital_hp(observation(None)) is None
     assert potential(observation(None)) == 0
-    states = [observation(x) for x in [150, 100, None, 50]]
+    # Telescoping requires known potentials throughout the trajectory.
+    states = [observation(x) for x in [150, 100, 75, 50]]
     gamma = 0.95
     total = 0
     for t, (s, n) in enumerate(itertools.pairwise(states)):

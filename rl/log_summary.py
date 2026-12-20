@@ -74,6 +74,11 @@ def siege_table(rows):
 def rollout_summary(rows):
     """Weight by completed games or decisions, including non-evaluation updates."""
     lines = []
+    drops = [
+        r["sil_pending_dropped_steps"] for r in rows if "sil_pending_dropped_steps" in r
+    ]
+    if drops:
+        lines.append(f"| sil_pending_dropped_steps (누적) | {sum(drops)} |")
     for key, count in (
         ("rollout_mean_ep_steps", "completed_episodes"),
         ("rollout_unit_phase_ratio", "rollout_transitions"),

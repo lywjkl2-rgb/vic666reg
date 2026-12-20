@@ -44,7 +44,7 @@ def terminal(metrics, mode="sparse", progress=0.0, *, draw_penalty=-0.25):
 
 def known_capital_hp(obs):
     """Minimum remembered foreign major capital HP in one public observation."""
-    if "cities" not in obs or "cities_mask" not in obs:
+    if obs is None or "cities" not in obs or "cities_mask" not in obs:
         return None
     # S16 encodes known_cities in rows [own, city-state, capital] and HP / 200.
     return min(
@@ -65,18 +65,23 @@ def shaping_rewards(obs, next_obs, infos, done, bootstrap, gamma, coef):
     """Use pre-reset observations for bootstraps and zero for absorbing states."""
     import numpy as np
 
-    def phi(batch, i):
-        if "cities" not in batch:
-            return 0.0
-        return potential({k: batch[k][i] for k in ("cities", "cities_mask")})
+    def hp(batch, i):
+        if batch is None or "cities" not in batch or "cities_mask" not in batch:
+            return None
+        return known_capital_hp({k: batch[k][i] for k in ("cities", "cities_mask")})
 
     result = np.zeros(len(infos), dtype=np.float32)
     if not coef:
         return result
     for i, info in enumerate(infos):
-        if done[i]:
-            future = potential(info["final_obs"]) if bootstrap[i] else 0.0
+        current = hp(obs, i)
+        if current is None:
+            continue
+        if done[i] and not bootstrap[i]:
+            future = 0.0
         else:
-            future = phi(next_obs, i)
-        result[i] = coef * (gamma * future - phi(obs, i))
+            future = known_capital_hp(info["final_obs"]) if done[i] else hp(next_obs, i)
+            if future is None:
+                continue
+        result[i] = coef * (gamma * (-future / 200.0) + current / 200.0)
     return result
