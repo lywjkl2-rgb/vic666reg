@@ -617,6 +617,8 @@ def execute(steps, opts, emit, stamp):
                     ("--arch", opts.arch),
                     ("--eval-policy", opts.eval_policy),
                     *layouts.items(),
+                    ("--critic-warmup-updates", opts.critic_warmup_updates),
+                    ("--sil-max-adv", opts.sil_max_adv),
                     ("--sil-coef", opts.sil_coef),
                     ("--sil-eviction", opts.sil_eviction),
                     ("--sil-max-per-episode", opts.sil_max_per_episode),
@@ -758,7 +760,7 @@ def main(argv=None):
         choices=("stochastic", "greedy"),
         help="Override PPO validation only",
     )
-    parser.add_argument("--arch", choices=("v1", "v2"))
+    parser.add_argument("--arch", choices=("v1", "v2", "v3"))
     parser.add_argument("--steps", type=int, help="Override PPO rollout length")
     parser.add_argument(
         "--obs-cities-layout",
@@ -811,7 +813,15 @@ def main(argv=None):
         "--bootstrap-on-truncation", action=argparse.BooleanOptionalAction, default=None
     )
     parser.add_argument("--entropy-coef", type=float)
+    parser.add_argument("--critic-warmup-updates", type=int)
+    parser.add_argument("--sil-max-adv", type=float)
     opts = parser.parse_args(argv)
+    if opts.critic_warmup_updates is not None and opts.critic_warmup_updates < 0:
+        parser.error("--critic-warmup-updates must be nonnegative")
+    if opts.sil_max_adv is not None and (
+        not math.isfinite(opts.sil_max_adv) or opts.sil_max_adv <= 0
+    ):
+        parser.error("--sil-max-adv must be finite and positive")
     if opts.entropy_coef is not None and (
         not math.isfinite(opts.entropy_coef) or opts.entropy_coef < 0
     ):

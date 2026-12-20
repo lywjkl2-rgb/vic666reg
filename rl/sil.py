@@ -339,11 +339,13 @@ class SILBuffer:
             self._evict_oldest()
 
 
-def sil_loss(logits, values, actions, returns):
+def sil_loss(logits, values, actions, returns, sil_max_adv=None):
     """Only the critic term differentiates through the positive advantage."""
     import torch
 
-    advantage = (returns - values).clamp_min(0)
+    if sil_max_adv is not None and (not math.isfinite(sil_max_adv) or sil_max_adv <= 0):
+        raise ValueError("sil_max_adv must be finite and positive")
+    advantage = (returns - values).clamp(min=0.0, max=sil_max_adv)
     logp = (
         torch.log_softmax(logits.float(), dim=-1).gather(1, actions[:, None]).squeeze(1)
     )
