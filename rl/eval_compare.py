@@ -20,7 +20,7 @@ from sim.random_agent import VICRandomPolicy
 
 from .map_elites import Archive
 from .mock_env import MockEnv
-from .obs_layout import with_layout
+from .obs_layout import with_layouts
 from .ppo import PPO
 from .relay import DIFFICULTIES, HORIZONS, env_config
 from .rewards import terminal
@@ -90,7 +90,7 @@ def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
         return [baseline(s, name, config, factory) for s in seeds]
     agent = PPO()
     agent.restore(path, weights_only=True)
-    config = with_layout(config, agent.obs_units_layout)
+    config = with_layouts(config, agent.obs_units_layout, agent.obs_cities_layout)
     traces = [[] for _ in seeds] if record else None
     infos = agent.episodes(
         factory,
@@ -103,6 +103,7 @@ def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
     for info in infos:
         info["arch"] = agent.arch
         info["obs_units_layout"] = agent.obs_units_layout
+        info["obs_cities_layout"] = agent.obs_cities_layout
     if record:
         for info, actions in zip(infos, traces, strict=True):
             info["actions"] = actions
@@ -112,7 +113,11 @@ def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
 def replay(config, name, seed, info):
     from sim.replay_inspector import record_episode_trace
 
-    config = with_layout(config, info.get("obs_units_layout", "legacy"))
+    config = with_layouts(
+        config,
+        info.get("obs_units_layout", "legacy"),
+        info.get("obs_cities_layout", "legacy"),
+    )
     actions = iter(info["actions"])
     try:
         trace = record_episode_trace(
@@ -310,6 +315,7 @@ def compare(
             if name not in baselines:
                 summaries[name]["arch"] = infos[0]["arch"]
                 summaries[name]["obs_units_layout"] = infos[0]["obs_units_layout"]
+                summaries[name]["obs_cities_layout"] = infos[0]["obs_cities_layout"]
                 if strategy_card_out:
                     # Rank on all 30 outcomes. Keep the multi-seed panel independent of scores.
                     mean = summaries[name]["score"]

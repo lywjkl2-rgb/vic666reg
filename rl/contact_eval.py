@@ -8,7 +8,7 @@ import numpy as np
 
 from sim.env import Civ6EraEnv
 
-from .obs_layout import with_layout
+from .obs_layout import with_layouts
 from .ppo import PPO
 from .relay import DIFFICULTIES, env_config, load_pool
 
@@ -59,13 +59,16 @@ def diagnose(
     agent = PPO(
         arch=metadata.get("arch", "v1"),
         obs_units_layout=metadata.get("obs_units_layout", "legacy"),
+        obs_cities_layout=metadata.get("obs_cities_layout", "legacy"),
     )
     count = len(pool) * repeats
     results = []
     for path in [None, *checkpoints]:
         if path is not None:
             agent.restore(path, weights_only=True)
-        policy_config = with_layout(config, agent.obs_units_layout)
+        policy_config = with_layouts(
+            config, agent.obs_units_layout, agent.obs_cities_layout
+        )
         for policy in policies:
             wins = np.zeros((repeats, len(pool)), dtype=int)
             for start in range(0, count, 64):
@@ -83,6 +86,7 @@ def diagnose(
                     "checkpoint": str(path) if path else None,
                     "arch": agent.arch,
                     "obs_units_layout": agent.obs_units_layout,
+                    "obs_cities_layout": agent.obs_cities_layout,
                     "eval_policy": policy,
                     "conquests": int(wins.sum()),
                     "episodes": count,
@@ -123,6 +127,7 @@ def diagnose(
             {
                 "checkpoint": row["checkpoint"],
                 "obs_units_layout": row["obs_units_layout"],
+                "obs_cities_layout": row["obs_cities_layout"],
                 "stochastic_minus_greedy": row["conquest_rate"]
                 - results[i + 1]["conquest_rate"],
                 "ci95": np.quantile(
