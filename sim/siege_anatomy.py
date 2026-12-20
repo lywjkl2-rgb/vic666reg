@@ -27,6 +27,7 @@ import json
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -732,7 +733,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--breach-horizon", type=int, default=15)
     ap.add_argument("--yield-json", default=None,
                     help="S22: also write the collection yield per pool (seeds tried, hits, hit seeds) to this file")
+    ap.add_argument("--gate-anatomy", action="store_true",
+                    help="S34: read-only Gate ladder anatomy (--difficulty king = Gate-H [default], prince = Gate-G): "
+                         "wall / siege-train start physics, burst vs sustained wins, SIL fit, legacy vs v0.4 cut")
+    ap.add_argument("--gate-n-tr", type=int, default=64, help="S34: starts per training-band pool")
+    ap.add_argument("--gate-n-va", type=int, default=32, help="S34: starts per validation-band pool")
+    ap.add_argument("--gate-pools", default=None, help="S34: comma list of cd,hp150,assembly,contact (default all)")
+    ap.add_argument("--gate-policies", default=",".join(GATE_POLICIES))
+    ap.add_argument("--gate-layouts", default="legacy,bundle", help="S34: comma list of legacy,bundle")
+    ap.add_argument("--gate-repeats", type=int, default=4, help="S34: seeds per start for random / epsNN")
+    ap.add_argument("--gate-max-seeds", type=int, default=None, help="S34: override the Gate seed budget per pool")
+    ap.add_argument("--gate-keep-runs", action="store_true", help="S34: keep per-run records in --json")
+    ap.add_argument("--gate-extra-limits", default=None,
+                    help="S34: extra relay deadlines per stage, e.g. 'assembly:30,38;contact:38' (Gate one always)")
+    ap.add_argument("--jobs", type=int, default=1, help="S34: processes for --gate-anatomy (same result)")
     args = ap.parse_args(argv)
+    if args.gate_anatomy:
+        return _gate_main(args)
     if args.cliff:
         return _cliff_main(args)
     if args.tower_probe:
@@ -2311,6 +2328,475 @@ def gate_headroom(win_rates: Mapping[str, float | None]) -> dict[str, float | No
     (< 1) the Gate-G ``min_best_fitness`` of that stage. A drop of this ratio between consecutive stages is the
     cliff the curriculum has to climb (S31: ``k4 -> k8``)."""
     return {k: None if v is None else round(v / GATE_G_THRESHOLDS[k], 3) for k, v in win_rates.items()}
+
+
+
+# ---------------------------------------------------------------- S34: Gate-H (king) relay ladder anatomy
+GATE_ANATOMY_SCHEMA = "vic666reg.gate_anatomy/1"
+# rl/run_gate.py gate_g / gate_h (read only): seed bands (tr; va = tr + 100000), relay ladder (label, relay_max_turns,
+# min_best_fitness) and pool order (pool i searches from band + i * 10000 with that pool's rl.relay flags).
+GATE_LADDERS: dict[str, dict[str, Any]] = {
+    "prince": {
+        "gate": "gate_g", "tag": "g20", "seeds": {"tr": 4_100_000, "va": 4_200_000},
+        "stages": (("k1", 4, 0.50), ("k2", 6, 0.50), ("k4", 10, 0.45), ("k8", 16, 0.40), ("assembly", 22, 0.25),
+                   ("contact", 30, 0.1875)),
+        "pools": ("cd", "assembly", "contact"),
+    },
+    "king": {
+        "gate": "gate_h", "tag": "h21", "seeds": {"tr": 5_100_000, "va": 5_200_000},
+        "stages": (("k1", 4, 0.50), ("k2", 6, 0.50), ("k4", 10, 0.48), ("k8", 16, 0.47), ("hp150", 18, 0.20),
+                   ("assembly", 22, 0.14), ("contact", 30, 0.08)),
+        "pools": ("cd", "hp150", "assembly", "contact"),
+    },
+}
+# rl.relay search flags of each pool: (min_units, max_dist, max_known_hp); "cd" = capture_countdown k = 1, 2, 4, 8.
+GATE_POOL_FLAGS: dict[str, tuple[int, int, float | None]] = {
+    "hp150": (2, 3, 150.0), "assembly": (4, 2, None), "contact": (2, 3, None)}
+COUNTDOWN_KS = (1, 2, 4, 8)
+# rl/sil.py + rl/run_gate.py training_args (read only): the pending buffer is split per env
+# (PENDING_BYTES // n_envs, n_envs = --workers 6 x --envs-per-worker 2), each step is charged zlib(level 1) of the
+# observation bytes + OVERHEAD, and episode_uniform keeps at most max_per_episode steps of a finished episode.
+SIL_PENDING_BYTES = 32_000_000
+SIL_ENVS = 12
+SIL_OVERHEAD = 320
+SIL_MAX_PER_EPISODE = 64
+BURST_MAX_TURNS = 3  # rl/vec_env.RelayEnv: burst_conquest = won and elapsed <= 3, sustained = won and elapsed >= 4
+GATE_POLICIES = ("conquest", "eps25", "eps50", "random")
+
+
+def gate_ladder(difficulty: str = "king") -> dict[str, Any]:
+    """The Gate ladder of ``difficulty`` (``"prince"`` = Gate-G, ``"king"`` = Gate-H)."""
+    return GATE_LADDERS[difficulty]
+
+
+def gate_stage_limit(difficulty: str, label: str) -> int:
+    return int(next(lim for lab, lim, _ in GATE_LADDERS[difficulty]["stages"] if lab == label))
+
+
+def gate_thresholds(difficulty: str = "king") -> dict[str, float]:
+    return {lab: float(th) for lab, _, th in GATE_LADDERS[difficulty]["stages"]}
+
+
+def gate_pool_seed(difficulty: str, band: str, pool: str) -> int:
+    lad = GATE_LADDERS[difficulty]
+    return int(lad["seeds"][band] + 10_000 * lad["pools"].index(pool))
+
+
+def gate_pool_budget(difficulty: str, band: str, pool: str, n: int) -> int:
+    """Seeds the Gate would search for a pool of ``n`` starts (``rl/run_gate.countdown_gate`` + ``rl.relay`` default
+    budgets): king ``max(20 n, 600)``; prince unscaled (32 / 16) countdown ``max(6 n, 200)``, scaled
+    ``max(200, ceil(200 n / (32 | 16)))``, contact pools ``10 n``."""
+    if difficulty == "king":
+        return max(20 * n, 600)
+    if pool != "cd":
+        return 10 * n
+    base = 32 if band == "tr" else 16
+    if n == base:
+        return max(6 * n, 200)
+    return max(200, -(-200 * n // base))
+
+
+def collect_gate_pool(difficulty: str, band: str, pool: str, n: int, *,
+                      max_seeds: int | None = None) -> dict[str, Any]:
+    """Starts of one Gate pool, built as ``rl.relay`` builds them for ``rl/run_gate.py`` (conquest line, medieval,
+    ``max_turn = 79``, legacy env, sequential seed search). Returns ``{label: {"snaps", "cids", "stats", "spec"}}``:
+    ``k1`` .. ``k8`` for ``"cd"`` (``cids`` = the captured capital), else one label whose ``cids`` is the remembered
+    capital that made the start a contact start."""
+    from sim.snapshot_pool import siege_contact
+
+    seed = gate_pool_seed(difficulty, band, pool)
+    budget = max_seeds or gate_pool_budget(difficulty, band, pool, n)
+    if pool == "cd":
+        st: dict[str, Any] = {}
+        snaps, cids = collect_countdown_snapshots(difficulty=difficulty, n=n, seed_start=seed, max_seeds=budget,
+                                                  ks=COUNTDOWN_KS, stats=st)
+        return {lab: {"snaps": snaps[lab], "cids": cids[lab], "stats": st[lab],
+                      "spec": {"pool": "cd", "seed_start": seed, "budget": budget, "capture": st["capture"]}}
+                for lab in snaps}
+    min_units, max_dist, hp = GATE_POOL_FLAGS[pool]
+    point = None if hp is None else int(hp)
+    st = {}
+    label = cliff_label(point)
+    snaps = collect_cliff_snapshots(difficulty=difficulty, n=n, seed_start=seed, max_seeds=budget, points=(point,),
+                                    min_units=min_units, max_dist=max_dist, stats=st)[label]
+    env = relay_env(difficulty=difficulty)
+    cids: list[int | None] = []
+    for snap in snaps:
+        env.load_snapshot(dict(snap))
+        hit = siege_contact(env.world, min_units, max_dist, hp)
+        cids.append(None if hit is None else int(hit["city_id"]))
+    return {pool: {"snaps": snaps, "cids": cids, "stats": st[label],
+                   "spec": {"pool": pool, "seed_start": seed, "budget": budget, "min_units": min_units,
+                            "max_dist": max_dist, "max_known_hp": hp}}}
+
+
+def gate_start_state(w: World, city_id: int) -> dict[str, Any] | None:
+    """S34 (DIAGNOSTIC ONLY: true wall / city HP and the player's whole army): :func:`relay_start_state` plus the
+    ancient-wall and siege-train physics of a start -- walls standing (``wall_hp > 0``), owned rams / catapults /
+    trebuchets and the hex distance of the nearest ram and nearest bombard (catapult / trebuchet) to the target."""
+    st = relay_start_state(w, city_id)
+    if st is None:
+        return None
+    city = w.cities[city_id]
+    near: dict[str, int | None] = {"ram": None, "bombard": None}
+    owned: Counter[str] = Counter()
+    for u in w.units_of(PLAYER).values():
+        key = _unit_key(w, u)
+        owned[key] += 1
+        kind = "ram" if key == "BATTERING_RAM" else "bombard" if key in BOMBARD_UNITS else None
+        if kind is not None:
+            d = dist(u["r"], u["c"], city["r"], city["c"])
+            near[kind] = d if near[kind] is None else min(near[kind], d)  # type: ignore[type-var]
+    return {**st,
+            "walls_standing": bool(st["wall_hp"] > 0),
+            "walls_built": bool(st["wall_max_hp"] > 0),
+            "trebuchet_owned": int(owned.get("TREBUCHET", 0)),
+            "bombard_owned": int(sum(owned.get(k, 0) for k in BOMBARD_UNITS)),
+            "ram_nearest": near["ram"],
+            "bombard_nearest": near["bombard"]}
+
+
+class SilMeter:
+    """Policy wrapper that charges every decision the bytes ``rl/sil.SILBuffer`` would hold for it in the pending
+    queue (``zlib.compress(obs bytes, 1) + SIL_OVERHEAD``, keys in observation order), then calls the policy with the
+    same observation. Reads only the observation it is given; draws no random numbers."""
+
+    def __init__(self, policy_fn: Callable[[Mapping[str, np.ndarray]], int]) -> None:
+        self.policy_fn = policy_fn
+        self.bytes = 0
+        self.n = 0
+
+    def __call__(self, obs: Mapping[str, np.ndarray]) -> int:
+        import zlib
+
+        self.bytes += len(zlib.compress(b"".join(np.ascontiguousarray(v).tobytes() for v in obs.values()), 1))
+        self.bytes += SIL_OVERHEAD
+        self.n += 1
+        return int(self.policy_fn(obs))
+
+
+def gate_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
+                 city_id: int, limit: int, *, cut: bool = False) -> dict[str, Any] | None:
+    """S34: :func:`relay_rollout` plus what ``rl.vec_env.RelayEnv`` logs for a win (``elapsed`` turns, ``burst`` =
+    won within :data:`BURST_MAX_TURNS`, ``sustained`` = later) and the SIL pending bytes of the episode
+    (:class:`SilMeter`; ``sil_front_cut`` = more than the per-env share ``SIL_PENDING_BYTES // SIL_ENVS``)."""
+    meter = SilMeter(policy_fn)
+    r = relay_rollout(env, snap, meter, city_id, limit, cut=cut)
+    if r is None:
+        return None
+    elapsed = int(env.world.turn) - int(snap["turn"])
+    r.update({
+        "elapsed": elapsed,
+        "burst": bool(r["won"] and elapsed <= BURST_MAX_TURNS),
+        "sustained": bool(r["won"] and elapsed > BURST_MAX_TURNS),
+        "sil_bytes": int(meter.bytes),
+        "sil_front_cut": bool(meter.bytes > SIL_PENDING_BYTES // SIL_ENVS),
+        "walls_standing": bool(r["wall_hp"] > 0),
+        "walls_down": bool(r["fell"] or (r["end_wall_hp"] is not None and r["end_wall_hp"] <= 0)),
+    })
+    return r
+
+
+def summarize_gate(starts: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, Any] | None]) -> dict[str, Any]:
+    """:func:`summarize_relay` plus the S34 rows: wall / siege-train start physics, burst vs sustained wins, the win
+    length distribution and the SIL fit (bytes per decision, per-env pending capacity, front cut of won games,
+    the share of a won game ``max_per_episode`` keeps)."""
+    base = summarize_relay(starts, runs)
+    rs = [r for r in runs if r is not None]
+    wins = [r for r in rs if r["won"]]
+    fails = [r for r in rs if not r["won"]]
+    standing = [r for r in rs if r["walls_standing"]]
+    dec = sum(r["decisions"] for r in rs)
+    per_dec = sum(r["sil_bytes"] for r in rs) / dec if dec else None
+    win_dec = [r["decisions"] for r in wins]
+    phys = {**base["physics"],
+            "walls_standing_rate": _frac([s["walls_standing"] for s in starts]),
+            "walls_built_rate": _frac([s["walls_built"] for s in starts]),
+            "wall_hp_standing_mean": _mean([s["wall_hp"] for s in starts if s["walls_standing"]]),
+            "ram_owned_rate": _frac([s["ram_owned"] > 0 for s in starts]),
+            "bombard_owned_rate": _frac([s["bombard_owned"] > 0 for s in starts]),
+            "trebuchet_owned_rate": _frac([s["trebuchet_owned"] > 0 for s in starts]),
+            "ram_r3_rate": _frac([s["ram_r3"] > 0 for s in starts]),
+            "bombard_r3_rate": _frac([s["bombard_r3"] > 0 for s in starts]),
+            "ram_nearest_median": _median([s["ram_nearest"] for s in starts if s["ram_nearest"] is not None]),
+            "bombard_nearest_median": _median([s["bombard_nearest"] for s in starts
+                                               if s["bombard_nearest"] is not None])}
+    pol = {**base["policy"],
+           "burst_rate": _frac([r["burst"] for r in rs]),
+           "sustained_rate": _frac([r["sustained"] for r in rs]),
+           "burst_share_of_wins": _frac([r["burst"] for r in wins]),
+           "win_elapsed_median": _median([r["elapsed"] for r in wins]),
+           "win_decisions_p50": _median(win_dec),
+           "walls_standing_runs": len(standing),
+           "walls_down_rate": _frac([r["walls_down"] for r in standing]),
+           "walls_standing_win_rate": _frac([r["won"] for r in standing]),
+           "walls_fallen_win_rate": _frac([r["won"] for r in rs if not r["walls_standing"]]),
+           "fail_walls_up_end_rate": _frac([(r["end_wall_hp"] or 0) > 0 for r in fails if r["walls_standing"]]),
+           "sil_bytes_per_decision": None if per_dec is None else round(per_dec, 1),
+           "sil_fit_decisions": None if not per_dec else int(SIL_PENDING_BYTES // SIL_ENVS // per_dec),
+           "win_sil_front_cut_rate": _frac([r["sil_front_cut"] for r in wins]),
+           "win_keep_ratio_median": _median([min(SIL_MAX_PER_EPISODE, d) / d for d in win_dec if d]),
+           "win_kept_per_turn_median": _median([min(SIL_MAX_PER_EPISODE, r["decisions"]) / max(1, r["elapsed"])
+                                                for r in wins])}
+    return {"physics": phys, "policy": pol}
+
+
+def run_gate_stage(pool: Mapping[str, Any], label: str, *, difficulty: str = "king",
+                   policies: Sequence[str] = GATE_POLICIES, layouts: Sequence[str] = ("legacy", "bundle"),
+                   random_repeats: int = 4, limit: int | None = None, keep_runs: bool = False) -> dict[str, Any]:
+    """S34: play every start of one Gate stage (``pool`` = one :func:`collect_gate_pool` entry) under each
+    ``layouts`` env (:func:`relay_env`; the policy reads that layout's observation) with the Gate deadline (or
+    ``limit``); stochastic policies run ``random_repeats`` seeds per start, every run records :class:`ObsCutTally`.
+    Returns ``{"physics", "policies": {"conquest@16/legacy": ...}}`` (+ ``"runs"`` / ``"starts"`` with
+    ``keep_runs``). DIAGNOSTIC ONLY (true HP / AI units are read for the report)."""
+    lim = int(limit if limit is not None else gate_stage_limit(difficulty, label))
+    envs = {lay: relay_env(lay, difficulty=difficulty) for lay in layouts}
+    starts: list[dict[str, Any]] = []
+    runs: dict[str, list[dict[str, Any] | None]] = {}
+    for snap, cid in zip(pool["snaps"], pool["cids"]):
+        if cid is None:
+            continue
+        env0 = envs[layouts[0]]
+        env0.load_snapshot(dict(snap))
+        st = gate_start_state(env0.world, int(cid))
+        if st is None:
+            continue
+        starts.append(st)
+        for lay in layouts:
+            env = envs[lay]
+            for name in policies:
+                for rep in range(random_repeats if name in STOCHASTIC_POLICIES else 1):
+                    runs.setdefault(f"{name}@{lim}/{lay}", []).append(
+                        gate_rollout(env, snap, countdown_policy(name, env, rep), int(cid), lim, cut=True))
+    per = {key: summarize_gate(starts, rs) for key, rs in runs.items()}
+    out: dict[str, Any] = {"limit": lim, "physics": next(iter(per.values()))["physics"] if per else None,
+                           "policies": {key: v["policy"] for key, v in per.items()}}
+    if keep_runs:
+        out.update(runs=runs, starts=starts)
+    return out
+
+
+def _gate_stage_unit(pool: Mapping[str, Any], label: str, difficulty: str, layout: str, policy: str,
+                     random_repeats: int, keep_runs: bool, limit: int | None = None) -> dict[str, Any]:
+    return run_gate_stage(pool, label, difficulty=difficulty, policies=(policy,), layouts=(layout,),
+                          random_repeats=random_repeats, keep_runs=keep_runs, limit=limit)
+
+
+def _stage_limits(difficulty: str, label: str, extra: Mapping[str, Sequence[int]] | None) -> list[int]:
+    """The Gate deadline of ``label`` first, then the distinct ``extra[label]`` ones."""
+    gate = gate_stage_limit(difficulty, label)
+    return [gate, *sorted({int(x) for x in (extra or {}).get(label, ()) if int(x) != gate})]
+
+
+def parse_extra_limits(spec: str | None) -> dict[str, list[int]]:
+    """``"assembly:30,38;contact:38"`` -> ``{"assembly": [30, 38], "contact": [38]}``."""
+    out: dict[str, list[int]] = {}
+    for part in (spec or "").split(";"):
+        if part.strip():
+            lab, _, vals = part.partition(":")
+            out[lab.strip()] = [int(v) for v in vals.split(",") if v.strip()]
+    return out
+
+
+def _collect_unit(difficulty: str, band: str, pool: str, n: int, max_seeds: int | None) -> dict[str, Any]:
+    return collect_gate_pool(difficulty, band, pool, n, max_seeds=max_seeds)
+
+
+def run_gate_anatomy(*, difficulty: str = "king", n_tr: int = 64, n_va: int = 32,
+                     pools: Sequence[str] | None = None, policies: Sequence[str] = GATE_POLICIES,
+                     layouts: Sequence[str] = ("legacy", "bundle"), random_repeats: int = 4,
+                     max_seeds: int | None = None, jobs: int = 1, keep_runs: bool = False,
+                     extra_limits: Mapping[str, Sequence[int]] | None = None) -> dict[str, Any]:
+    """S34: the whole Gate ladder of ``difficulty`` (king = Gate-H, prince = Gate-G) for both seed bands:
+    ``{"schema", "difficulty", "tr": {stage: {"limit", "physics", "policies", "yield", "spec"}}, "va": ...,
+    "cliff": gate_cliff(...)}``. Work runs in two phases -- collect each (band, pool), then play each
+    (band, stage, layout, policy) -- in a process pool when ``jobs > 1``; every unit is deterministic and
+    independent, so the result does not depend on ``jobs``. ``extra_limits`` (``{stage: [turns, ...]}``) also plays
+    those relay deadlines (keys ``"conquest@30/legacy"``, ...); ``limit`` and the cliff table stay on the Gate's."""
+    lad = GATE_LADDERS[difficulty]
+    units = [(band, pool, n) for band, n in (("tr", n_tr), ("va", n_va)) if n > 0 for pool in (pools or lad["pools"])]
+    ex = None
+    if jobs > 1:
+        from concurrent.futures import ProcessPoolExecutor
+
+        ex = ProcessPoolExecutor(max_workers=jobs)
+    try:
+        cargs = [(difficulty, band, pool, n, max_seeds) for band, pool, n in units]
+        collected = list(ex.map(_collect_unit, *zip(*cargs)) if ex else (_collect_unit(*a) for a in cargs))
+        stage_pools = [(band, label, data) for (band, _p, _n), part in zip(units, collected)
+                       for label, data in part.items()]
+        lims = {label: _stage_limits(difficulty, label, extra_limits) for _b, label, _d in stage_pools}
+        pargs = [(data, label, difficulty, lay, pol, random_repeats, keep_runs, lim)
+                 for band, label, data in stage_pools for lim in lims[label] for lay in layouts for pol in policies]
+        played = list(ex.map(_gate_stage_unit, *zip(*pargs)) if ex else (_gate_stage_unit(*a) for a in pargs))
+    finally:
+        if ex is not None:
+            ex.shutdown()
+    res: dict[str, Any] = {"schema": GATE_ANATOMY_SCHEMA, "difficulty": difficulty, "gate": lad["gate"],
+                           "sizes": {"tr": n_tr, "va": n_va}, "policies": list(policies), "layouts": list(layouts),
+                           "random_repeats": random_repeats}
+    k = 0
+    for band, label, data in stage_pools:
+        out: dict[str, Any] = {"yield": data["stats"], "spec": data["spec"], "policies": {}}
+        for _ in range(len(layouts) * len(policies) * len(lims[label])):
+            part = played[k]
+            k += 1
+            out.setdefault("limit", part["limit"])
+            if out.get("physics") is None:
+                out["physics"] = part["physics"]
+            out["policies"].update(part["policies"])
+            if keep_runs:
+                out.setdefault("runs", {}).update(part["runs"])
+                out.setdefault("starts", part["starts"])
+        res.setdefault(band, {})[label] = out
+    order = [lab for lab, _, _ in lad["stages"]]
+    for band in ("tr", "va"):
+        if band in res:
+            res[band] = {lab: res[band][lab] for lab in order if lab in res[band]}
+    res["cliff"] = gate_cliff(res)
+    return res
+
+
+def gate_cliff(res: Mapping[str, Any]) -> dict[str, Any]:
+    """Per band, layout and policy: the win rate of every stage in ladder order, its headroom over the Gate's
+    ``min_best_fitness`` and the two-sided Fisher p between consecutive stages. The bottleneck is the stage with
+    the lowest headroom; the cliff is the consecutive pair with the largest headroom drop."""
+    thr = gate_thresholds(res["difficulty"])
+    out: dict[str, Any] = {}
+    for band in ("tr", "va"):
+        if band not in res:
+            continue
+        stages = [lab for lab, _, _ in GATE_LADDERS[res["difficulty"]]["stages"] if lab in res[band]]
+        for lay in res["layouts"]:
+            for name in res["policies"]:
+                rows = []
+                for lab in stages:
+                    p = res[band][lab]["policies"].get(f"{name}@{res[band][lab]['limit']}/{lay}")
+                    if p is None or not p["runs"]:
+                        continue
+                    rows.append({"stage": lab, "won": int(p["won"]), "runs": int(p["runs"]),
+                                 "win_rate": p["win_rate"], "headroom": round(p["win_rate"] / thr[lab], 3)})
+                for a, b in pairwise(rows):
+                    b["fisher_p_prev"] = fisher_exact_two_sided(a["won"], a["runs"], b["won"], b["runs"])
+                    b["headroom_drop"] = round(a["headroom"] - b["headroom"], 3)
+                if not rows:
+                    continue
+                low = min(rows, key=lambda x: x["headroom"])
+                drop = max(rows[1:], key=lambda x: x["headroom_drop"], default=None)
+                out[f"{band}/{lay}/{name}"] = {
+                    "rows": rows, "bottleneck": low["stage"], "bottleneck_headroom": low["headroom"],
+                    "cliff": None if drop is None else drop["stage"],
+                    "cliff_drop": None if drop is None else drop["headroom_drop"]}
+    return out
+
+
+def compare_difficulties(base: Mapping[str, Any], cand: Mapping[str, Any], *, layout: str = "legacy"
+                         ) -> dict[str, Any]:
+    """Stage-by-stage win rates of two :func:`run_gate_anatomy` results (e.g. prince Gate-G vs king Gate-H) for the
+    stages both ladders share, with the two-sided Fisher p of each pair: ``{"band/policy": [row, ...]}``."""
+    out: dict[str, Any] = {}
+    for band in ("tr", "va"):
+        if band not in base or band not in cand:
+            continue
+        for name in cand["policies"]:
+            rows = []
+            for lab, _, _ in GATE_LADDERS[cand["difficulty"]]["stages"]:
+                if lab not in base[band] or lab not in cand[band]:
+                    continue
+                pb = base[band][lab]["policies"].get(f"{name}@{base[band][lab]['limit']}/{layout}")
+                pc = cand[band][lab]["policies"].get(f"{name}@{cand[band][lab]['limit']}/{layout}")
+                if not pb or not pc or not pb["runs"] or not pc["runs"]:
+                    continue
+                rows.append({"stage": lab, "base": pb["win_rate"], "cand": pc["win_rate"],
+                             "delta": round(pc["win_rate"] - pb["win_rate"], 4),
+                             "fisher_p": fisher_exact_two_sided(int(pb["won"]), int(pb["runs"]), int(pc["won"]),
+                                                                int(pc["runs"]))})
+            out[f"{band}/{name}"] = rows
+    return out
+
+
+def _pct(x: float | None) -> str:
+    return "—" if x is None else f"{100 * x:.1f}%"
+
+
+def _num(x: Any) -> str:
+    return "—" if x is None else f"{x:g}" if isinstance(x, float) else str(x)
+
+
+def format_gate_tables(res: Mapping[str, Any]) -> str:
+    """Markdown: start physics, policy outcomes (burst / sustained, win length, SIL fit) and the observation cut
+    (legacy vs bundle) per band and stage, then the headroom / cliff ladder."""
+    lines: list[str] = []
+    for band in ("tr", "va"):
+        if band not in res:
+            continue
+        lines += [f"### {res['difficulty']} · {band}", "",
+                  ("| 단계 | 시작점 | 턴 | 성벽 잔존 | 성벽 HP | 총 HP 중앙 | 공성추 보유/3칸/최근접 | "
+                   "투석·트레뷰셋 보유/3칸 | 반경 2 근접 | 반경 2 AI 수비 |"),
+                  "|---|---:|---:|---:|---:|---:|---|---|---:|---:|"]
+        for lab, d in res[band].items():
+            ph = d["physics"]
+            if ph is None:
+                continue
+            lines.append(f"| `{lab}` | {ph['n']} | {_num(ph['turn_mean'])} | {_pct(ph['walls_standing_rate'])} | "
+                         f"{_num(ph['wall_hp_standing_mean'])} | {_num(ph['total_hp_median'])} | "
+                         f"{_pct(ph['ram_owned_rate'])} / {_pct(ph['ram_r3_rate'])} / {_num(ph['ram_nearest_median'])} | "
+                         f"{_pct(ph['bombard_owned_rate'])} / {_pct(ph['bombard_r3_rate'])} | "
+                         f"{_num(ph['melee_r2_mean'])} | {_num(ph['ai_combat_r2_mean'])} |")
+        lines += ["", ("| 단계·정책 | 정복률 | burst / sustained | 승리 턴 중앙 | 승리판 결정 중앙 / 90% / 최대 | "
+                       "결정당 바이트 · 32 MB 수용 | 승리판 앞부분 절단 | 64개 보존율 | 성벽 붕괴 |"),
+                  "|---|---:|---|---:|---|---|---:|---:|---:|"]
+        for lab, d in res[band].items():
+            for key, p in d["policies"].items():
+                lines.append(f"| `{lab}` {key} | {_pct(p['win_rate'])} ({p['won']}/{p['runs']}) | "
+                             f"{_pct(p['burst_rate'])} / {_pct(p['sustained_rate'])} | {_num(p['win_elapsed_median'])} | "
+                             f"{_num(p['win_decisions_p50'])} / {_num(p['win_decisions_p90'])} / "
+                             f"{_num(p['win_decisions_max'])} | {_num(p['sil_bytes_per_decision'])} · "
+                             f"{_num(p['sil_fit_decisions'])} | {_pct(p['win_sil_front_cut_rate'])} | "
+                             f"{_num(p['win_keep_ratio_median'])} | {_pct(p['walls_down_rate'])} |")
+        lines += ["", ("| 단계·정책 | 목표 3칸 수비 절단 legacy → bundle | 적대 유닛 절단 | 목표 수도 행 절단 | "
+                       "AI 수도 전부 절단 |"), "|---|---|---|---|---|"]
+        for lab, d in res[band].items():
+            for key, p in d["policies"].items():
+                c = p.get("cut")
+                if not c or not key.endswith("/legacy"):
+                    continue
+                lines.append(f"| `{lab}` {key} | {_pct(c['legacy:near_cut_rate'])} → {_pct(c['bundle:near_cut_rate'])} | "
+                             f"{_pct(c['legacy:hostile_cut_rate'])} → {_pct(c['bundle:hostile_cut_rate'])} | "
+                             f"{_pct(c['legacy:target_cut_rate'])} → {_pct(c['bundle:target_cut_rate'])} | "
+                             f"{_pct(c['legacy:capital_cut_rate'])} → {_pct(c['bundle:capital_cut_rate'])} |")
+        lines.append("")
+    lines += ["### 통과선 대비 여유 (정복률 / min_best_fitness)", "",
+              "| 대역/레이아웃/정책 | " + " | ".join(lab for lab, _, _ in GATE_LADDERS[res["difficulty"]]["stages"])
+              + " | 병목 | 최대 절벽 |", "|---|" + "---|" * (len(GATE_LADDERS[res["difficulty"]]["stages"]) + 2)]
+    for key, c in res["cliff"].items():
+        by = {r["stage"]: r for r in c["rows"]}
+        cells = [f"{_pct(by[lab]['win_rate'])} ({by[lab]['headroom']:.2f}×)" if lab in by else "—"
+                 for lab, _, _ in GATE_LADDERS[res["difficulty"]]["stages"]]
+        lines.append(f"| {key} | " + " | ".join(cells) + f" | `{c['bottleneck']}` | `{c['cliff']}` "
+                     f"(−{_num(c['cliff_drop'])}) |")
+    return "\n".join(lines) + "\n"
+
+
+def _gate_main(args: argparse.Namespace) -> int:
+    diff = args.difficulty or "king"
+    if diff not in GATE_LADDERS:
+        raise SystemExit(f"--gate-anatomy supports {tuple(GATE_LADDERS)}, got {diff!r}")
+    pools = [x.strip() for x in args.gate_pools.split(",") if x.strip()] if args.gate_pools else None
+    bad = [x for x in pools or () if x not in GATE_LADDERS[diff]["pools"]]
+    if bad:
+        raise SystemExit(f"unknown --gate-pools {bad[0]!r} for {diff}; expected some of {GATE_LADDERS[diff]['pools']}")
+    layouts = [x.strip() for x in args.gate_layouts.split(",") if x.strip()]
+    pols = [x.strip() for x in args.gate_policies.split(",") if x.strip()]
+    res = run_gate_anatomy(difficulty=diff, n_tr=args.gate_n_tr, n_va=args.gate_n_va, pools=pools, policies=pols,
+                           layouts=layouts, random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds,
+                           jobs=args.jobs, keep_runs=args.gate_keep_runs,
+                           extra_limits=parse_extra_limits(args.gate_extra_limits))
+    sys.stdout.write(format_gate_tables(res))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

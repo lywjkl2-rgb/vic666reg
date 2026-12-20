@@ -19,6 +19,8 @@ Usage::
     python -m sim.replay_inspector --stage classical --policy classic --seed 0
     python -m sim.replay_inspector --stage medieval --policy conquest --seed 3 --json trace.json
     python -m sim.replay_inspector --stage classical --policy conquest --seeds 0:10   # S09 multi-seed summary
+    python -m sim.replay_inspector --stage medieval --policy conquest --seeds 0:10 \
+        --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1        # S34 v0.4 bundle (opt-in)
 
 S09 adds ``summarize_traces`` / ``format_multi_seed_card``: the strategy tendency of one policy over N seeds
 (city timing, war timing, most common openings, siege/legion/chop counts, survival and conquest rates),
@@ -52,7 +54,8 @@ from sim.env import (
     A_RANGED,
     A_SETTLE,
     A_UPGRADE,
-    LEGACY_OBS_LAYOUTS,
+    OBS_CITIES_LAYOUTS,
+    OBS_UNITS_LAYOUTS,
     PH_CITY,
     PH_UNIT,
     Civ6EraEnv,
@@ -723,6 +726,25 @@ def _compare_json_main(paths: Sequence[str], out_json: str | None) -> int:
     return 0
 
 
+def add_layout_args(ap: argparse.ArgumentParser) -> None:
+    """S34: the opt-in observation layout flags shared by the L2 runner and the replay inspector (default legacy)."""
+    ap.add_argument("--obs-units-layout", default="legacy", type=str.lower, choices=OBS_UNITS_LAYOUTS,
+                    help="S34 opt-in obs['units'] layout (CONTRACT v0.4: nearest_14_10); default legacy (L2 continuity)")
+    ap.add_argument("--obs-cities-layout", default="legacy", type=str.lower, choices=OBS_CITIES_LAYOUTS,
+                    help="S34 opt-in obs['cities'] layout (CONTRACT v0.4: cap_reserve_1); default legacy")
+
+
+def layout_config(args: argparse.Namespace) -> dict[str, str]:
+    """Both layout keys, always named (``"legacy"`` included) so the CLI does not follow the env default."""
+    return {"obs_units_layout": args.obs_units_layout, "obs_cities_layout": args.obs_cities_layout}
+
+
+def layout_tag(args: argparse.Namespace) -> dict[str, str]:
+    """The keys an opted-in run adds to its JSON output: ``{}`` for legacy + legacy (byte-identical to pre-S34)."""
+    cfg = layout_config(args)
+    return {} if all(v == "legacy" for v in cfg.values()) else cfg
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Extract a read-only strategy card from one episode (or N seeds).")
     ap.add_argument("--stage", default="classical", choices=("ancient", "classical", "medieval"))
@@ -740,13 +762,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--compare-json", nargs=2, default=None, metavar=("BASE_JSON", "CAND_JSON"),
                     help="S20: compare two saved summarize_traces JSON files (e.g. from --seeds ... --json) without "
                          "running the simulator; --json writes the diff")
+    add_layout_args(ap)
     args = ap.parse_args(argv)
     if args.compare_json is not None:
         if args.compare is not None:
             ap.error("--compare-json and --compare are mutually exclusive")
         return _compare_json_main(args.compare_json, args.json)
     # S33: strategy cards stay comparable with the pre-v0.4 reports -- "legacy" observation layouts explicitly.
-    env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty, **LEGACY_OBS_LAYOUTS})
+    # S34: --obs-units-layout / --obs-cities-layout open the v0.4 bundle as an opt-in (default legacy, unchanged).
+    env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty, **layout_config(args)})
     if args.compare is not None:
         names = [x.strip() for x in args.compare.split(",")]
         if len(names) != 2 or any(n not in POLICIES for n in names):
@@ -766,6 +790,13 @@ def main(argv: list[str] | None = None) -> int:
         out = record_episode_trace(env, builtin_policy(args.policy, args.seed), args.seed,
                                    policy_name=args.policy, max_steps=args.max_steps)
         sys.stdout.write(format_strategy_card(out))
+    tag = layout_tag(args)
+    if tag:  # opted in: say which layouts the card was played with (legacy + legacy output is unchanged)
+        out.update(tag)
+        bad = forbidden_keys_in(out)
+        if bad:
+            raise ValueError(f"forbidden keys in inspector output: {bad}")
+        sys.stdout.write(f"- obs layouts: units `{tag['obs_units_layout']}`, cities `{tag['obs_cities_layout']}`\n")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(out, fh, ensure_ascii=False, indent=1, sort_keys=True)
