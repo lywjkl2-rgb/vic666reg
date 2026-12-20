@@ -1,6 +1,6 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #106 (A33)` · `PR #107 (S34)` · `PR #108 (H38)` · `H39` 검증 기준 (`CONTRACT v0.4` · 36단계 `A34 --arch v3` 편성 완료 · 2026-12-21)  
+> **최신화 기준**: `PR #110 (A34)` · `PR #111 (S35)` · `H40` 검증 기준 (`CONTRACT v0.4` · 27차 `GPU-25 --arch v3` 즉시 실행 준비 완료 · 2026-12-21)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
@@ -45,26 +45,27 @@ ollama stop vic-docs
 nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 ```
 
-### Step 3. 27차 `GPU-25` (`A34` PR 병합 직후 실행!)
-- **왜 `A34 (--arch v3)` 병합을 기다려야 하는가? (`H39` CUDA 32시드 실측 증거)**:
-  - `A33` + `sil=0`으로 `FORTIFY`(51%→6%)·`PASS`(34%→15%)·크리틱 타임아웃 팽창(`+0.44→+0.005`)을 모두 완치했으나, `EntityAttentionPolicy (v2)`는 `local_map`에 유닛·도시 채널이 없고 6방향 이동/근접(`a1..a6`)을 비구조 MLP로 매핑하기 때문에 **적 수도 인접 시 `27~44%` 이탈**, **`dist 4..8` `CLOSER 31~35%` 무작위 배회**, **`23~32%` 핑퐁**에 구조적으로 갇혀 있습니다.
-  - **36단계 `A34`** 에서 ① `17×17` 공간 엔티티 스캐터 + 6방향 가중치 공유 액션 헤드(`--arch v3`), ② `--critic-warmup-updates`, ③ `--sil-max-adv`가 병합되면, `v3`를 처음부터 `--no-bootstrap-on-truncation`으로 **`k1 → k2 → k4 → k8 → assembly → contact`** 일괄 돌파에 투입합니다(`A34` 드라이런 검증 후 확정):
+### Step 3. 27차 `GPU-25` (`A34` PR #110 병합 직후 즉시 실행!)
+- **왜 `A34 (--arch v3)`로 새로 시작하는가? (`H39`·`A34`·`H40` 실측 증거)**:
+  - `A33` + `sil=0`으로 `FORTIFY`(51%→6%)·`PASS`(34%→15%)·크리틱 타임아웃 팽창(`+0.44→+0.005`)을 모두 완치했으나, `v2`는 `MOVE_AWAY 27~44%`·`dist 4..8 CLOSER 31~35%` 구조 병목에 갇혀 있었습니다.
+  - **`A34` `--arch v3` (`SpatialEntityPolicy`, PR #110 ✅ 통과)** 는 파라미터가 `v2`의 1/13(`145,115`), CUDA VRAM **`54 MiB`**(예산 2.1%), 수집 속도 **`+5.2%`**, 60° 육각 회전 등변성 `< 1e-5`, CPU 합성 탐색 **`216/216 (100%)`** vs `v2 8/216`을 실증했습니다!
+  - `H40`에서 아래 27차 CMD의 `--dry-run`이 6단계(`k1~contact`) 전체 정상 통과함을 확인했습니다:
 
 ```bat
-rem [A34 PR 병합 직후] 27차 GPU-25 드라이런 확인 후 --dry-run 제거하고 실행
+rem [A34 PR #110 병합 직후] 27차 GPU-25 실행 (사전 확인 시 끝에 --dry-run 추가)
 .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
   --arch v3 --run-tag a34_r27_v3 --steps 512 --updates 70 ^
   --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
   --no-bootstrap-on-truncation --entropy-coef 0.005 ^
-  --sil-eviction episode_uniform --sil-max-per-episode 64 ^
-  --sil-balance-pools --sil-max-per-seed 4 --sil-coef 0.02 --sil-max-adv 0.3 ^
-  --shaping-coef 0.05 --weight-decay 0.0001 ^
-  --lr 1e-4 --lr-max 1e-4 --eval-policy greedy --stop-on-gate-pass
+  --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
+  --sil-max-per-seed 4 --sil-coef 0.02 --sil-max-adv 0.3 ^
+  --shaping-coef 0.05 --weight-decay 0.0001 --lr 1e-4 --lr-max 1e-4 ^
+  --eval-policy greedy --stop-on-gate-pass
 ```
 
-> **실행 후 확인 포인트 (`H40` 감사 예정)**:
+> **실행 후 확인 포인트 (`H41` 감사 예정)**:
 > - `eval.local_llm_draft log-summary`로 최신 `train.jsonl` 자동 요약 생성(학습 완료 후 Ollama 실행 시 VRAM 여유 확인)
-> - `S35` 전술 기하 감사로 `v3`의 `MELEE ADJ ATK_CAP` (`48~67% → 90%+`), `dist 4..8 CLOSER` (`31~35% → 65%+`), `pingpong` (`23~32% → <10%`) 개선 폭 검증!
+> - `A35` `rl.tactical_eval` (`S35` 기준표)로 `v3`의 1차 지표 `melee_adj.MOVE_AWAY` (`27~44% → ≤ 8%`, 교사 `0%`) 및 `dist 4..8 closer_of_moves` (`31~35% → ≥ 46%`, 교사 `50~60%`) 개선 폭 검증!
 
 ---
 
