@@ -31,7 +31,13 @@ from .relay import (
     parse_relay_pools,
     pool_digest,
 )
-from .rewards import shaping_rewards, terminal, validate_draw_penalty
+from .rewards import (
+    default_bootstrap,
+    shaping_rewards,
+    terminal,
+    validate_draw_penalty,
+    validate_resume_objective,
+)
 from .sil import EVICTIONS, MAX_CAPACITY, SILBuffer, sil_loss, validate_eviction
 from .vec_env import (
     VALIDATION_START,
@@ -213,6 +219,7 @@ class PPO:
         self.obs_units_layout = validate_layout(obs_units_layout)
         self.obs_cities_layout = validate_cities_layout(obs_cities_layout)
         self.sil_eviction = "score"
+        self.entropy_coef_override = None
         self.sil_max_per_episode = 64
         self.weight_decay = weight_decay
         self._build(arch)
@@ -257,6 +264,7 @@ class PPO:
             {
                 "arch": self.arch,
                 "sil_eviction": self.sil_eviction,
+                "entropy_coef_override": self.entropy_coef_override,
                 "sil_max_per_episode": self.sil_max_per_episode,
                 "obs_units_layout": self.obs_units_layout,
                 "obs_cities_layout": self.obs_cities_layout,
@@ -283,6 +291,7 @@ class PPO:
         if weights_only:
             return
         self.sil_eviction = data.get("sil_eviction", "score")
+        self.entropy_coef_override = data.get("entropy_coef_override")
         self.sil_max_per_episode = data.get("sil_max_per_episode", 64)
         self.opt.load_state_dict(data["optimizer"])
         if self.scaler.is_enabled() and data.get("scaler"):
@@ -396,6 +405,7 @@ class PPO:
                     trunc & ~term & bootstrap_on_truncation,
                     gamma,
                     shaping_coef,
+                    terminated=term,
                 )
             rows.append(
                 (
@@ -435,6 +445,12 @@ class PPO:
         )
         last = forward(tensors(obs, self.rollout_device))[1][:, 0].cpu()
         actions, old, values, r, terms, truncs, finals = map(torch.stack, zip(*rows))
+        timeout_values = values[truncs & ~terms]
+        self.rollout_v_mean = values.mean().item()
+        self.rollout_timeouts = timeout_values.numel()
+        self.rollout_v_timeout_end = (
+            timeout_values.mean().item() if self.rollout_timeouts else None
+        )
         adv, returns = gae(
             r,
             values,
@@ -779,9 +795,12 @@ def train(
     obs_cities_layout=None,
     sil_eviction="score",
     sil_max_per_episode=64,
+    entropy_coef: float | None = None,
 ):
     import torch
 
+    if entropy_coef is not None and (not np.isfinite(entropy_coef) or entropy_coef < 0):
+        raise ValueError("entropy_coef must be finite and nonnegative")
     validate_eviction(sil_eviction, sil_max_per_episode)
     validate_draw_penalty(draw_penalty)
     if type(sil_max_per_seed) is not int or sil_max_per_seed < 0:
@@ -854,7 +873,7 @@ def train(
         raise ValueError("Choose resume or init_weights")
     if bootstrap_on_truncation is None:
         # In the draw objective the time limit itself is a scored outcome.
-        bootstrap_on_truncation = classical and mode != "conquest_draw_penalty"
+        bootstrap_on_truncation = default_bootstrap(stage, mode)
     torch.set_num_threads(2)
     drop_streak = kl_stops = 0
     previous = {}
@@ -870,6 +889,9 @@ def train(
                 if previous.get("evaluated", True):
                     last_evaluation = previous
                 kl_stops += int(previous.get("kl_stopped", False))
+        validate_resume_objective(
+            previous, stage, mode, bootstrap_on_truncation, entropy_coef
+        )
     if seed is None:
         seed = previous.get("seed", 42)
     if env_seed_start is None:
@@ -957,6 +979,10 @@ def train(
         if best_score is None:
             best_score = -float("inf")
         agent.restore(out / "latest.pt")
+        if agent.entropy_coef_override != entropy_coef:
+            raise ValueError(
+                "Resume requires matching entropy_coef_override in checkpoint"
+            )
         if (
             previous.get("sil_eviction", "score") != sil_eviction
             or agent.sil_eviction != sil_eviction
@@ -971,6 +997,7 @@ def train(
     elif path.exists() or (out / "train.jsonl").exists():
         raise FileExistsError("Use --resume or another --out")
     agent.sil_eviction = sil_eviction
+    agent.entropy_coef_override = entropy_coef
     agent.sil_max_per_episode = sil_max_per_episode
     if init_weights:
         agent.restore(init_weights, weights_only=True)
@@ -1067,7 +1094,9 @@ def train(
                 shaping_coef=shaping_coef,
             )
             collect_seconds = perf_counter() - collect_start
-            entropy = entropy_schedule(progress)
+            entropy = (
+                entropy_schedule(progress) if entropy_coef is None else entropy_coef
+            )
             agent.opt.param_groups[0]["lr"] = lr
             loss = agent.update(batch, targets, entropy, target_kl=target_kl)
             imitation = agent.imitate(sil, sil_coef, sil_updates)
@@ -1182,6 +1211,9 @@ def train(
                 best_updated=improved,
                 completed_episodes=len(scores),
                 rollout_mean_ep_steps=agent.rollout_mean_ep_steps,
+                rollout_v_mean=agent.rollout_v_mean,
+                rollout_v_timeout_end=agent.rollout_v_timeout_end,
+                rollout_timeouts=agent.rollout_timeouts,
                 # Pre-action global[11:17] is the public phase one-hot (unit = 5).
                 rollout_unit_phase_ratio=batch["global"][:, 16].mean().item(),
                 rollout_unit_decisions=agent.rollout_unit_decisions,
@@ -1219,6 +1251,7 @@ def train(
                 eval_policy=eval_policy,
                 temperature=temperature,
                 entropy_coef=entropy,
+                entropy_coef_override=entropy_coef,
                 gamma=gamma,
                 gae_lambda=gae_lambda,
                 lr=lr,
@@ -1326,6 +1359,11 @@ if __name__ == "__main__":
         ],
     )
     parser.add_argument("--stage", choices=HORIZONS, default="ancient")
+    parser.add_argument(
+        "--entropy-coef",
+        type=float,
+        help="Fixed entropy coefficient instead of the schedule",
+    )
     parser.add_argument(
         "--bootstrap-on-truncation", action=argparse.BooleanOptionalAction
     )

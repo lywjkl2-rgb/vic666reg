@@ -61,8 +61,22 @@ def potential(obs):
     return -(known_capital_hp(obs) or 0.0) / 200.0
 
 
-def shaping_rewards(obs, next_obs, infos, done, bootstrap, gamma, coef):
-    """Use pre-reset observations for bootstraps and zero for absorbing states."""
+def default_bootstrap(stage, mode):
+    return stage in ("classical", "medieval") and mode != "conquest_draw_penalty"
+
+
+def validate_resume_objective(previous, stage, mode, bootstrap, entropy_coef):
+    legacy = default_bootstrap(previous.get("stage", stage), previous.get("mode", mode))
+    if previous.get("bootstrap_on_truncation", legacy) != bootstrap:
+        raise ValueError("Resume requires matching bootstrap_on_truncation")
+    if previous.get("entropy_coef_override") != entropy_coef:
+        raise ValueError("Resume requires matching entropy_coef_override")
+
+
+def shaping_rewards(
+    obs, next_obs, infos, done, bootstrap, gamma, coef, terminated=None
+):
+    """Only absorbing states have zero potential. Legacy callers signal cuts via bootstrap."""
     import numpy as np
 
     def hp(batch, i):
@@ -77,10 +91,12 @@ def shaping_rewards(obs, next_obs, infos, done, bootstrap, gamma, coef):
         current = hp(obs, i)
         if current is None:
             continue
-        if done[i] and not bootstrap[i]:
+        if done[i] and (terminated[i] if terminated is not None else not bootstrap[i]):
             future = 0.0
         else:
-            future = known_capital_hp(info["final_obs"]) if done[i] else hp(next_obs, i)
+            future = (
+                known_capital_hp(info.get("final_obs")) if done[i] else hp(next_obs, i)
+            )
             if future is None:
                 continue
         result[i] = coef * (gamma * (-future / 200.0) + current / 200.0)

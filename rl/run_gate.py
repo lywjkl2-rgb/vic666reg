@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .log_summary import number, pool_totals, read_log
 from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS
+from .rewards import default_bootstrap, validate_resume_objective
 
 PASS, FAIL, UNSEEN = "✅ 통과", "❌ 실패", "⬜ 미관측"
 
@@ -326,6 +327,29 @@ def countdown_gate(
     return steps
 
 
+def configure_objective(args, opts, rows):
+    flags = {"--bootstrap-on-truncation": True, "--no-bootstrap-on-truncation": False}
+    bootstrap = opts.bootstrap_on_truncation
+    if bootstrap is not None:
+        args[:] = [arg for arg in args if arg not in flags]
+        args.append(
+            "--bootstrap-on-truncation" if bootstrap else "--no-bootstrap-on-truncation"
+        )
+    entropy = opts.entropy_coef
+    if entropy is None and "--entropy-coef" in args:
+        entropy = float(option(args, "--entropy-coef"))
+    if entropy is not None and (not math.isfinite(entropy) or entropy < 0):
+        raise ValueError("--entropy-coef must be finite and nonnegative")
+    if rows:
+        stage = option(args, "--stage") if "--stage" in args else "ancient"
+        mode = option(args, "--mode") if "--mode" in args else None
+        bootstrap = next(
+            (flags[arg] for arg in reversed(args) if arg in flags),
+            default_bootstrap(stage, mode),
+        )
+        validate_resume_objective(rows[-1], stage, mode, bootstrap, entropy)
+
+
 def option(args, key):
     if args.count(key) != 1 or args.index(key) + 1 >= len(args):
         raise ValueError(f"Expected one {key} value")
@@ -518,6 +542,7 @@ def execute(steps, opts, emit, stamp):
                         "Use positive target --updates and let run_gate manage --resume"
                     )
                 rows = list(read_log(log)) if log.is_file() and not opts.force else []
+                configure_objective(args, opts, rows)
                 for flag, override, default in (
                     ("--sil-eviction", opts.sil_eviction, "score"),
                     ("--sil-max-per-episode", opts.sil_max_per_episode, 64),
@@ -600,6 +625,7 @@ def execute(steps, opts, emit, stamp):
                     ("--weight-decay", opts.weight_decay),
                     ("--lr", opts.lr),
                     ("--lr-max", opts.lr_max),
+                    ("--entropy-coef", opts.entropy_coef),
                 ):
                     if value is not None:
                         if flag in args:
@@ -781,7 +807,15 @@ def main(argv=None):
     )
     for flag in ("--force", "--dry-run", "--no-keep-awake"):
         parser.add_argument(flag, action="store_true")
+    parser.add_argument(
+        "--bootstrap-on-truncation", action=argparse.BooleanOptionalAction, default=None
+    )
+    parser.add_argument("--entropy-coef", type=float)
     opts = parser.parse_args(argv)
+    if opts.entropy_coef is not None and (
+        not math.isfinite(opts.entropy_coef) or opts.entropy_coef < 0
+    ):
+        parser.error("--entropy-coef must be finite and nonnegative")
     if opts.updates is not None and opts.updates < 1:
         parser.error("--updates must be positive")
     if opts.steps is not None and opts.steps < 1:

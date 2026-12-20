@@ -93,6 +93,8 @@ def rollout_summary(rows):
         lines.append(f"| sil_pending_dropped_steps (누적) | {sum(drops)} |")
     for key, count in (
         ("rollout_mean_ep_steps", "completed_episodes"),
+        ("rollout_v_mean", "rollout_transitions"),
+        ("rollout_v_timeout_end", "rollout_timeouts"),
         ("rollout_unit_phase_ratio", "rollout_transitions"),
         ("rollout_frontline_unit_ratio", "rollout_unit_decisions"),
     ):
