@@ -30,7 +30,8 @@ from sim.obs_audit import (
 )
 from sim.random_agent import VICRandomPolicy
 from sim.snapshot_pool import dumps
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_CUT = 1_700_021  # S29: deity medieval, 2 known AI capitals on T50, the nearest cut from legacy on 14/34 decisions
 BUNDLE_FINGERPRINTS = {  # S29 §4 expected values of nearest_14_10 + cap_reserve_1, now produced by sim/env.py
@@ -71,6 +72,7 @@ def _late_snapshot() -> str:
 
 
 # ---------------------------------------------------------------- ① legacy byte-identical
+@pytest.mark.slow
 def test_explicit_legacy_is_byte_identical_and_kept_in_config() -> None:
     # S33 🔄 (was test_legacy_is_the_default_and_byte_identical): "legacy" is no longer the default; an explicit
     # "legacy" (any case) is kept in env.config (S32 §3.3 plan B) and still gives byte-identical legacy envs.
@@ -129,6 +131,7 @@ def _lockstep(seed: int, cities: str, units: str | None = None) -> dict[str, int
     return st
 
 
+@pytest.mark.slow
 def test_cap_reserve_1_writes_layout_b_and_nothing_else_changes() -> None:
     st = _lockstep(SEED_CUT, "cap_reserve_1")
     assert st["steps"] > 1000 and st["over8"] > 0 and 0 < st["differ"] <= st["over8"] and st["city_phase"] > 0
@@ -221,12 +224,14 @@ def test_layout_works_on_every_stage() -> None:
 
 
 # ---------------------------------------------------------------- ⑥ bundle == S29 expected fingerprints
+@pytest.mark.slow
 def test_bundle_lockstep_with_nearest_14_10() -> None:
     st = _lockstep(SEED_CUT, "cap_reserve_1", units="nearest_14_10")
     assert st["steps"] > 1000 and st["differ"] > 0
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
+@pytest.mark.slow
 def test_bundle_fingerprints_match_s29(stage: str) -> None:
     n, _legacy = DEITY_FINGERPRINTS[stage]
     got = stage_fingerprint(stage, n, obs_units_layout="nearest_14_10", obs_cities_layout="cap_reserve_1")
@@ -235,9 +240,10 @@ def test_bundle_fingerprints_match_s29(stage: str) -> None:
 
 # ---------------------------------------------------------------- ⑦ deity 90/90 fingerprints (default legacy)
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want
     assert stage_fingerprint(stage, n, obs_cities_layout="legacy") == want

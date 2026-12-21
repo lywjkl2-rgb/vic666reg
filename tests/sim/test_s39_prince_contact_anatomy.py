@@ -49,6 +49,7 @@ from sim.siege_anatomy import (
     wall_class,
 )
 from sim.snapshot_pool import dumps
+from tests.sim.deity_fp import DeityFingerprints
 
 
 def _sha(b: bytes) -> str:
@@ -177,6 +178,7 @@ def test_start_physics_read_only_and_consistent() -> None:
         contact_stratum(st, "nope")
 
 
+@pytest.mark.slow
 def test_summary_arithmetic_pooled_band_and_min_condition() -> None:
     res = _small()
     assert res["schema"] == CONTACT_SCHEMA and res["stages"] == ["assembly", "contact"]
@@ -233,18 +235,15 @@ def test_run_contact_anatomy_is_deterministic_across_jobs() -> None:
 
 # ---------------------------------------------------------------- ② rules / fingerprints untouched
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_legacy_and_default_bundle_unchanged(stage: str) -> None:
-    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
-    from tests.sim.test_s33_v04_default_bundle import (
-        DEFAULT_FINGERPRINTS,
-        _digest,
-        _keyless_env,
-    )
+@pytest.mark.slow
+def test_deity_fingerprints_legacy_and_default_bundle_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
+    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
+    from tests.sim.test_s33_v04_default_bundle import DEFAULT_FINGERPRINTS
 
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n and digest == want  # legacy: 2 policies x n seeds
-    assert _digest(_keyless_env(stage), n) == DEFAULT_FINGERPRINTS[stage]  # v0.4 default bundle
+    assert deity_fp.bundle(stage) == DEFAULT_FINGERPRINTS[stage]  # v0.4 default bundle
 
 
 # ---------------------------------------------------------------- ③ CLI + CRLF-safe digest
@@ -253,6 +252,7 @@ def _crlf_safe(b: bytes) -> None:
     assert _sha(lf) == _sha(lf.replace(b"\n", b"\r\n"))
 
 
+@pytest.mark.slow
 def test_contact_cli_smoke_and_crlf_safe_digest(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out = tmp_path / "contact.json"
     assert siege_anatomy.main(["--contact-anatomy", "--contact-stages", "assembly,contact", "--gate-n-tr", "1",

@@ -43,7 +43,8 @@ from sim.siege_anatomy import (
     summarize_countdown,
 )
 from sim.snapshot_pool import dumps
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 
 @cache
@@ -257,8 +258,9 @@ def test_default_env_layouts_are_the_v04_bundle() -> None:
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

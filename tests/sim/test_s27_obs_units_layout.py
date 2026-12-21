@@ -21,7 +21,8 @@ from sim.env import OBS_UNITS_LAYOUTS, Civ6EraEnv
 from sim.hexgrid import DIRS, hex_dist
 from sim.obs_audit import layout_units, unit_candidates
 from sim.snapshot_pool import dumps, play_to_capture_countdown
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_CLEAN = 1_400_003  # prince medieval: capital taken on T47 with 9 own units
 SEED_FULL = 1_400_006  # prince medieval: capital taken on T48 with 31 own units (2 enemies next to it)
@@ -170,8 +171,9 @@ def test_layout_works_on_every_stage() -> None:
 
 # ---------------------------------------------------------------- ⑤ deity 90/90 fingerprints (default legacy)
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

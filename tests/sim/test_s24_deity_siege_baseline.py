@@ -34,7 +34,8 @@ from sim.siege_anatomy import (
     wall_breach_probe,
 )
 from sim.snapshot_pool import dumps, play_to_siege_contact
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_MED = 1_700_362  # deity: first public assembly (4 units within 2) on T65, behind medieval walls 200/200
 SEED_EARLY = 1_700_008  # deity: first public assembly on T56, ancient walls (level 1) at 74/100
@@ -200,8 +201,9 @@ def test_deity_tower_probe_cli(capsys: pytest.CaptureFixture[str], tmp_path: Any
 
 # ---------------------------------------------------------------- ④ deity 90/90 fingerprints
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

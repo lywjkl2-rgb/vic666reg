@@ -8,6 +8,7 @@ from sim.benchmark import run_benchmark, to_markdown
 from sim.env import Civ6EraEnv
 
 
+@pytest.mark.slow
 def test_vic_random_100_episodes_complete(capsys: pytest.CaptureFixture[str]) -> None:
     res = run_benchmark(episodes=100, seed=0)
     with capsys.disabled():

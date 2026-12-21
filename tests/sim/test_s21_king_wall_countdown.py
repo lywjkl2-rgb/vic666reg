@@ -30,7 +30,8 @@ from sim.siege_anatomy import (
     run_cliff,
 )
 from sim.snapshot_pool import dumps, play_to_capture_countdown, play_to_siege_contact
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_WALL = 1_500_002  # conquest takes an AI capital on T65 through level-1 walls (king, medieval)
 SEED_EARLY = 1_500_000  # capture on T37, before the T35-queued walls exist
@@ -90,6 +91,7 @@ def _state(snap: dict[str, Any], cid: int) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- ① king countdown
+@pytest.mark.slow
 def test_king_countdown_is_deterministic_and_tagged() -> None:
     a, ia = _countdown(SEED_WALL)
     info: dict[str, Any] = {}
@@ -297,8 +299,9 @@ def test_king_summaries_pass_discovery_report_strategy_diff(king_summaries: dict
 
 # ---------------------------------------------------------------- ④ deity 90/90 fingerprints
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

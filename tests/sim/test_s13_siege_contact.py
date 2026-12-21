@@ -23,7 +23,7 @@ import pytest
 
 from bridge.classic_policy import VICClassicPolicy
 from sim import siege_anatomy
-from sim.env import LEGACY_OBS_LAYOUTS, Civ6EraEnv
+from sim.env import Civ6EraEnv
 from sim.hexgrid import dist
 from sim.random_agent import VICRandomPolicy
 from sim.replay_inspector import builtin_policy
@@ -36,6 +36,7 @@ from sim.snapshot_pool import (
     snapshot_relay_mode,
 )
 from sim.world import PLAYER
+from tests.sim.deity_fp import DeityFingerprints
 
 TRAIN_SEED = 1_000_007  # prince / medieval: contact on T23 with VICClassicConquestPolicy
 CONTACT_SEEDS = (1_000_002, 1_000_005, 1_000_007)
@@ -286,30 +287,9 @@ def test_fisher_exact_two_sided() -> None:
 
 # ---------------------------------------------------------------- deity 90/90
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    env = Civ6EraEnv({"stage": stage, **LEGACY_OBS_LAYOUTS})  # S33: pinned pre-v0.4 fingerprints
-    out = {}
-    for name in ("random", "classic"):
-        for s in range(n):
-            pol = VICRandomPolicy(s) if name == "random" else VICClassicPolicy()
-            obs, info = env.reset(seed=s)
-            h = hashlib.sha256()
-            done = False
-            k = 0
-            while not done:
-                for key in sorted(obs):
-                    h.update(np.ascontiguousarray(obs[key]).tobytes())
-                a = pol.select_action(obs)
-                obs, r, t, tr, info = env.step(a)
-                h.update(json.dumps([a, r, t, tr, info["turn"], info["l2_turn_summaries"]], sort_keys=True).encode())
-                k += 1
-                if k % 50 == 0:
-                    h.update(env.state_hash().encode())
-                done = t or tr
-            h.update(env.state_hash().encode())
-            h.update(json.dumps(info["episode_metrics"], sort_keys=True).encode())
-            h.update(json.dumps(info["behavior_descriptor"]).encode())
-            out[f"{name}-{s}"] = h.hexdigest()
+    digest, out = deity_fp.legacy(stage)  # S41 P4: shared session fixture (same _stage_digest hash)
     assert len(out) == 2 * n
-    assert hashlib.sha256(json.dumps(sorted(out.items())).encode()).hexdigest()[:24] == want
+    assert digest == want

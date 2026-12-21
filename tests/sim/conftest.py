@@ -11,7 +11,20 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sim.env import Civ6EraEnv  # noqa: E402
+from sim.env import Civ6EraEnv  # noqa: E402, RUF100
+from tests.sim.deity_fp import DeityFingerprints  # noqa: E402, RUF100
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # S41 P3: two-step L1 -- while working, ``pytest -m "not slow" <files>``; once before submission, the whole suite.
+    config.addinivalue_line(
+        "markers", "slow: heavy deity fingerprint / Gate pool collection / CLI test (deselect with -m 'not slow')")
+
+
+@pytest.fixture(scope="session")
+def deity_fp() -> DeityFingerprints:
+    """S41 P4: deity 90/90 digests shared by the whole session (one computation per stage and xdist worker)."""
+    return DeityFingerprints()
 
 
 @pytest.fixture
