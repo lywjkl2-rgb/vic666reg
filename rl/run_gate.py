@@ -550,6 +550,8 @@ def execute(steps, opts, emit, stamp):
                 for flag, override, default in (
                     ("--gamma-mode", opts.gamma_mode, "step"),
                     ("--gamma", opts.gamma, 0.999),
+                    ("--gae-lambda-mode", opts.gae_lambda_mode, "step"),
+                    ("--gae-lambda", opts.gae_lambda, 0.995),
                     ("--sil-eviction", opts.sil_eviction, "score"),
                     ("--sil-max-per-episode", opts.sil_max_per_episode, 64),
                 ):
@@ -641,6 +643,20 @@ def execute(steps, opts, emit, stamp):
                         else None,
                     ),
                     ("--gamma", opts.gamma),
+                    (
+                        "--gae-lambda-mode",
+                        opts.gae_lambda_mode
+                        if opts.gae_lambda_mode != "step" or "--gae-lambda-mode" in args
+                        else None,
+                    ),
+                    ("--gae-lambda", opts.gae_lambda),
+                    # Preserve legacy commands while recording Gate provenance in new runs.
+                    (
+                        "--handover-weights",
+                        opts.handover_weights
+                        if opts.gae_lambda_mode != "step" or opts.gae_lambda is not None
+                        else None,
+                    ),
                     ("--entropy-coef", opts.entropy_coef),
                 ):
                     if value is not None:
@@ -854,6 +870,8 @@ def main(argv=None):
         "--bootstrap-on-truncation", action=argparse.BooleanOptionalAction, default=None
     )
     parser.add_argument("--gamma-mode", choices=("step", "turn"), default="step")
+    parser.add_argument("--gae-lambda-mode", choices=("step", "turn"), default="step")
+    parser.add_argument("--gae-lambda", type=float)
     parser.add_argument("--gamma", type=float)
     parser.add_argument("--entropy-coef", type=float)
     parser.add_argument("--critic-warmup-updates", type=int)
@@ -861,6 +879,8 @@ def main(argv=None):
     opts = parser.parse_args(argv)
     if opts.min_stage_updates < 0:
         parser.error("--min-stage-updates must be nonnegative")
+    if opts.gae_lambda is not None and not 0 <= opts.gae_lambda <= 1:
+        parser.error("--gae-lambda must be in [0,1]")
     if opts.gamma is not None and not 0 <= opts.gamma <= 1:
         parser.error("--gamma must be in [0,1]")
     if opts.critic_warmup_updates is not None and opts.critic_warmup_updates < 0:
