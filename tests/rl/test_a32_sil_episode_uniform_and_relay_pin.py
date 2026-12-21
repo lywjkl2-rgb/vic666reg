@@ -118,6 +118,7 @@ def test_gate(tmp_path, monkeypatch, capsys):
         run_gate.main(selected + flags)
 
 
+@pytest.mark.slow
 def test_mock_memory_resume(tmp_path):
     opts = {
         "out": tmp_path,

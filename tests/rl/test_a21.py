@@ -156,6 +156,7 @@ def test_ppo_resume_counts_all_rollouts_preserves_best(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.slow
 def test_gate_real_ppo_child(tmp_path, capsys):
     out = tmp_path / "run"
     config = tmp_path / "gate.json"

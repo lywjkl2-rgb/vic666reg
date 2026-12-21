@@ -185,6 +185,7 @@ def test_default_sha256(tmp_path, monkeypatch, capsys):
         assert hashlib.sha256(capsys.readouterr().out.encode()).hexdigest() == digest
 
 
+@pytest.mark.slow
 def test_mock_memory_resume(tmp_path):
     opts = {
         "out": tmp_path,

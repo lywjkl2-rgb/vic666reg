@@ -176,7 +176,7 @@ class SILBuffer:
             )
             self._remove_episodes({oldest})
 
-    def _finish(self, queue, gamma, pool_key, seed=None):
+    def _finish(self, queue, pool_key, seed=None):
         score = 0.0
         source = None
         key = str(pool_key)
@@ -194,7 +194,7 @@ class SILBuffer:
             }
 
         while queue:
-            reward, a, data = queue.pop()
+            reward, a, data, gamma = queue.pop()
             score = reward + gamma * score
             if uniform and len(queue) not in selected:
                 continue
@@ -223,14 +223,25 @@ class SILBuffer:
             data = zlib.compress(
                 b"".join(obs[k].tobytes() for k in self.layout.names), 1
             )
-            queue.append((float(reward), int(action), data))
+            queue.append((float(reward), int(action), data, gamma))
             used += len(data) + OVERHEAD
             while used > PENDING_BYTES or len(queue) > self.pending_limit:
                 used -= len(queue.popleft()[2]) + OVERHEAD
                 self.pending_dropped_steps += 1
-        self._finish(queue, gamma, pool_key, seed)
+        self._finish(queue, pool_key, seed)
 
-    def observe(self, obs, actions, rewards, done, gamma, pool_keys=None, seeds=None):
+    def observe(
+        self,
+        obs,
+        actions,
+        rewards,
+        done,
+        gamma,
+        pool_keys=None,
+        seeds=None,
+        *,
+        gammas=None,
+    ):
         for i, queue in enumerate(self.pending):
             action = int(actions[i])
             if (
@@ -241,7 +252,8 @@ class SILBuffer:
             payload = zlib.compress(
                 b"".join(obs[k][i].tobytes() for k in self.layout.names), 1
             )
-            queue.append((float(rewards[i]), action, payload))
+            discount = gamma if gammas is None else float(gammas[i])
+            queue.append((float(rewards[i]), action, payload, discount))
             self.pending_bytes[i] += len(payload) + OVERHEAD
             while (
                 self.pending_bytes[i] > PENDING_BYTES // len(self.pending)
@@ -252,7 +264,6 @@ class SILBuffer:
             if done[i]:
                 self._finish(
                     queue,
-                    gamma,
                     pool_keys[i] if pool_keys is not None else "0",
                     seeds[i] if seeds is not None else None,
                 )

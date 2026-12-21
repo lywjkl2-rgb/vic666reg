@@ -86,6 +86,7 @@ def test_default_dry_run(tmp_path, monkeypatch, capsys, preset, digest):
 @pytest.mark.parametrize(
     "layouts", [("legacy", "legacy"), ("nearest_14_10", "cap_reserve_1")]
 )
+@pytest.mark.slow
 def test_mock_memory(tmp_path, layouts):
     ppo.train(
         out=tmp_path,

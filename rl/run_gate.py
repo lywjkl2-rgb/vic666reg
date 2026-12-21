@@ -548,6 +548,8 @@ def execute(steps, opts, emit, stamp):
                 rows = list(read_log(log)) if log.is_file() and not opts.force else []
                 configure_objective(args, opts, rows)
                 for flag, override, default in (
+                    ("--gamma-mode", opts.gamma_mode, "step"),
+                    ("--gamma", opts.gamma, 0.999),
                     ("--sil-eviction", opts.sil_eviction, "score"),
                     ("--sil-max-per-episode", opts.sil_max_per_episode, 64),
                 ):
@@ -632,6 +634,13 @@ def execute(steps, opts, emit, stamp):
                     ("--weight-decay", opts.weight_decay),
                     ("--lr", opts.lr),
                     ("--lr-max", opts.lr_max),
+                    (
+                        "--gamma-mode",
+                        opts.gamma_mode
+                        if opts.gamma_mode != "step" or "--gamma-mode" in args
+                        else None,
+                    ),
+                    ("--gamma", opts.gamma),
                     ("--entropy-coef", opts.entropy_coef),
                 ):
                     if value is not None:
@@ -844,12 +853,16 @@ def main(argv=None):
     parser.add_argument(
         "--bootstrap-on-truncation", action=argparse.BooleanOptionalAction, default=None
     )
+    parser.add_argument("--gamma-mode", choices=("step", "turn"), default="step")
+    parser.add_argument("--gamma", type=float)
     parser.add_argument("--entropy-coef", type=float)
     parser.add_argument("--critic-warmup-updates", type=int)
     parser.add_argument("--sil-max-adv", type=float)
     opts = parser.parse_args(argv)
     if opts.min_stage_updates < 0:
         parser.error("--min-stage-updates must be nonnegative")
+    if opts.gamma is not None and not 0 <= opts.gamma <= 1:
+        parser.error("--gamma must be in [0,1]")
     if opts.critic_warmup_updates is not None and opts.critic_warmup_updates < 0:
         parser.error("--critic-warmup-updates must be nonnegative")
     if opts.sil_max_adv is not None and (

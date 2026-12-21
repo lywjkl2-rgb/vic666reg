@@ -44,6 +44,7 @@ def pools(tmp_path_factory):
     return paths
 
 
+@pytest.mark.slow
 def test_real_worker_external_units(pools):
     snap = SnapshotPool.load(pools[0]).snaps[0]
     legacy, _ = Civ6EraEnv(CFG).load_snapshot(snap)
@@ -116,6 +117,7 @@ def checkpoints(pools):
     return modern, old
 
 
+@pytest.mark.slow
 def test_real_contact_modes(pools, checkpoints, capsys):
     contact_eval.main(
         [
@@ -150,6 +152,7 @@ def test_real_contact_modes(pools, checkpoints, capsys):
         assert gap["ci95"] == [gap["stochastic_minus_greedy"]] * 2
 
 
+@pytest.mark.slow
 def test_real_t1_discovery(tmp_path, checkpoints):
     modern, old = checkpoints
     output = tmp_path / "comparison.json"
