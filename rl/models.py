@@ -147,6 +147,7 @@ class SpatialEntityPolicy(nn.Module):
     """Pointwise spatial encoder with invariant trunk and shared readouts."""
 
     arch = "v3"
+    pooled_width = 64
 
     def __init__(self):
         super().__init__()
@@ -178,7 +179,9 @@ class SpatialEntityPolicy(nn.Module):
         self.actor = nn.Linear(128, 96 - 6 - 18)
         self.critic = nn.Linear(128, 1)
         self.move = nn.Sequential(
-            nn.Linear(128 + local_width + 64, 64), nn.SiLU(), nn.Linear(64, 1)
+            nn.Linear(128 + local_width + self.pooled_width, 64),
+            nn.SiLU(),
+            nn.Linear(64, 1),
         )
         self.ranged = nn.Sequential(
             nn.Linear(128 + local_width, 64), nn.SiLU(), nn.Linear(64, 1)
@@ -230,8 +233,8 @@ class SpatialEntityPolicy(nn.Module):
                     spatial[:, 8 * 17 + 8],
                     disk.mean(1),
                     disk.amax(1),
-                    city[1][:, 0],
-                    unit[1][:, 0],
+                    self._summary(city[1], x["cities_mask"]),
+                    self._summary(unit[1], x["units_mask"]),
                     city[1].sum(1),
                     unit[1].sum(1),
                 ),
@@ -262,17 +265,47 @@ class SpatialEntityPolicy(nn.Module):
             torch.cat((emb[:, None].expand(-1, 6, -1, -1), geometry), -1)
         )
         valid = torch.cat((x["cities_mask"], x["units_mask"]), 1)[:, None, :, None]
+        pooled = self._pool_context(context, valid, city[1].size(1))
+        move = self.move(torch.cat((local[:, :6], *pooled), -1)).squeeze(-1)
+        ranged = self.ranged(local).squeeze(-1)
+        other = self.actor(h)
+        logits = torch.cat((other[:, :1], move, ranged, other[:, 1:]), 1)
+        return logits.float().masked_fill(~mask, -1e9), self.critic(h).float()
+
+    @staticmethod
+    def _summary(emb, valid):
+        return emb[:, 0]
+
+    def _pool_context(self, context, valid, city_count):
+        return self._mean_peak(context, valid)
+
+    @staticmethod
+    def _mean_peak(context, valid):
         mean = context.masked_fill(~valid, 0).sum(2) / valid.sum(2).clamp_min(1)
         peak = (
             context.masked_fill(~valid, torch.finfo(context.dtype).min)
             .amax(2)
             .masked_fill(~valid.any(2), 0)
         )
-        move = self.move(torch.cat((local[:, :6], mean, peak), -1)).squeeze(-1)
-        ranged = self.ranged(local).squeeze(-1)
-        other = self.actor(h)
-        logits = torch.cat((other[:, :1], move, ranged, other[:, 1:]), 1)
-        return logits.float().masked_fill(~mask, -1e9), self.critic(h).float()
+        return mean, peak
+
+
+class SplitSpatialEntityPolicy(SpatialEntityPolicy):
+    """Share geometry across entities but normalize each public set independently."""
+
+    arch = "v4"
+    pooled_width = 128
+
+    @staticmethod
+    def _summary(emb, valid):
+        # No privileged slot in the invariant trunk either. Padding is already zero.
+        return emb.sum(1) / valid.sum(1, keepdim=True).clamp_min(1)
+
+    def _pool_context(self, context, valid, city_count):
+        return (
+            *self._mean_peak(context[:, :, :city_count], valid[:, :, :city_count]),
+            *self._mean_peak(context[:, :, city_count:], valid[:, :, city_count:]),
+        )
 
 
 def build_policy(arch: str = "v1") -> nn.Module:
@@ -282,4 +315,6 @@ def build_policy(arch: str = "v1") -> nn.Module:
         return EntityAttentionPolicy()
     if arch == "v3":
         return SpatialEntityPolicy()
+    if arch == "v4":
+        return SplitSpatialEntityPolicy()
     raise ValueError(f"Unknown policy architecture: {arch!r}")

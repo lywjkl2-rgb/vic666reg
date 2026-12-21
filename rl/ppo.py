@@ -713,7 +713,7 @@ class PPO:
                 + 32 * (64 + 128)
                 + 4096
                 + (32 * 4 * 128 + 2 * 384 + 64 if self.arch == "v2" else 0)
-                + (289 * 94 + 6 * 32 * 59 if self.arch == "v3" else 0)
+                + (289 * 94 + 6 * 32 * 59 if self.arch in ("v3", "v4") else 0)
             ),
         }
 
@@ -817,6 +817,7 @@ def train(
     entropy_coef: float | None = None,
     critic_warmup_updates=0,
     sil_max_adv=None,
+    min_stage_updates=0,
 ):
     import torch
 
@@ -830,6 +831,8 @@ def train(
     validate_draw_penalty(draw_penalty)
     if type(sil_max_per_seed) is not int or sil_max_per_seed < 0:
         raise ValueError("sil_max_per_seed must be a nonnegative integer")
+    if type(min_stage_updates) is not int or min_stage_updates < 0:
+        raise ValueError("min_stage_updates must be a nonnegative integer")
     if stop_best_fitness is not None and not np.isfinite(stop_best_fitness):
         raise ValueError("stop_best_fitness must be finite")
     if stop_min_pool0_conquests is not None and (
@@ -1325,6 +1328,7 @@ def train(
                 pool0_wins += (agent.rollout_pool_conquests or {}).get("0", 0)
                 row["stopped_on_gate_pass"] = bool(
                     evaluated
+                    and agent.iteration >= min_stage_updates
                     and np.isfinite(best_score)
                     and (stop_best_fitness is None or best_score >= stop_best_fitness)
                     and pool0_wins >= (stop_min_pool0_conquests or 0)
@@ -1373,6 +1377,7 @@ if __name__ == "__main__":
     parser.add_argument("--sil-capacity", type=int, default=MAX_CAPACITY)
     parser.add_argument("--sil-updates", type=int, default=2)
     parser.add_argument("--compact-log", action="store_true")
+    parser.add_argument("--min-stage-updates", type=int, default=0)
     parser.add_argument(
         "--stop-best-fitness",
         type=float,
@@ -1449,7 +1454,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--arch",
-        choices=("v1", "v2", "v3"),
+        choices=("v1", "v2", "v3", "v4"),
         help="Default v1 for new runs, otherwise inferred from checkpoint",
     )
     parser.add_argument(

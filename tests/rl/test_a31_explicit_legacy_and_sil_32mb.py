@@ -70,7 +70,8 @@ def test_contact_pending():
         ("gate_f", "c9c968c5bddc5f1aeed44528647bbcf4fa7b355b0046c658782f8098910710e7"),
         ("gate_g", "9879befcffb9dbaf811ff31db37a21a2b096e935b2d68a4f829794d95bf022f1"),
         ("gate_h", "ab229fd229ffaea201666e417203681faefe4a857d171d89d92276bca97d839b"),
-        ("gate_i", "cc99ac31d9fe0d973a3811ab25a68e835e238e469293f2bc5338e2c8696d618b"),
+        # A36 raises emperor search budgets.
+        ("gate_i", "414458fb12d931cb8f09db4f5681ce252773be35cdb60ad042f0c8781f615ad8"),
     ],
 )
 def test_default_dry_run(tmp_path, monkeypatch, capsys, preset, digest):
