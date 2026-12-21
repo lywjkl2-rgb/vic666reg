@@ -766,7 +766,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--l2-relay-policies", default="conquest,eps25")
     ap.add_argument("--l2-deity-policies", default="conquest,classic")
     ap.add_argument("--l2-deity-seeds", default="0:30", help="S36: deity full-episode seeds ('start:stop' or list)")
+    ap.add_argument("--failure-split", action="store_true",
+                    help="S37: k8 failure split (vanguard burn-out vs follow-up stall) of --gate-policies on "
+                         "--tactics-stage (--difficulty prince [default], king or emperor), with the S35 tactics table")
+    ap.add_argument("--v05-gate-table", action="store_true",
+                    help="S37: CONTRACT v0.5 (R16 + R18) impact on the Gate-G / H / I pass lines (none vs "
+                         "l2_v05_bundle)")
+    ap.add_argument("--v05-stages", default=",".join(f"{d}/{s}" for d, s in V05_GATE_STAGES),
+                    help="S37: comma list of difficulty/stage")
+    ap.add_argument("--v05-policies", default="conquest,eps25")
+    ap.add_argument("--v05-max-seeds", default="", help="S37: per-difficulty budget override, e.g. 'emperor:4200'")
+    ap.add_argument("--v05-sizes-from-gate-n", dest="v05_gate_sizes", action="store_false",
+                    help="S37: use --gate-n-tr / --gate-n-va for every difficulty (default: prince / king 64 / 32, "
+                         "emperor 32 / 16)")
     args = ap.parse_args(argv)
+    if args.v05_gate_table:
+        return _v05_main(args)
+    if args.failure_split:
+        return _split_main(args)
     if args.l2_whatif:
         return _l2_main(args)
     if args.tactical_geometry:
@@ -4006,6 +4023,525 @@ def _l2_main(args: argparse.Namespace) -> int:
     except ValueError as e:
         raise SystemExit(str(e)) from None
     sys.stdout.write(format_l2_tables(res))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+
+# ============================================================================================ S37
+# (1) Read-only k8 failure split: was a failed relay episode lost because the vanguard burned out before the
+#     follow-up arrived (mechanism ①), or because the follow-up never joined / oscillated (mechanism ②)?
+# (2) CONTRACT v0.5 (R16 + R18 = ``l2_v05_bundle``) impact on the Gate-G / H / I pass lines.
+# (3) Gate-I budget sync helpers (read only; ``GATE_LADDERS["emperor"]`` stays the main-branch values).
+# DIAGNOSTIC ONLY: the split reads true unit positions / deaths and the pool's target capital id for the developer
+# report; it is never an observation, reward, mask or policy input, it draws no random numbers and it calls the
+# policy with the very same observation (tests/sim/test_s37_k8_failure_split_and_v05_table.py).
+
+SPLIT_SCHEMA = "vic666reg.k8_failure_split/1"
+FRONT_RADIUS = 3  # "front" = within 3 hexes of the target capital (H39 / H41 "목표 3칸 내")
+FOLLOW_BAND = (4, 8)  # "follow-up" = 4..8 hexes (the H41 ``dist 4..8`` march band)
+ARRIVE_MIN = 2  # simultaneous melee within FRONT_RADIUS that counts as an assembled front
+JOIN_MIN = 0.5  # share of the start's 4..8 melee that must reach the front for the follow-up to count as joined
+# Exclusive primary mechanism of a failed episode = the cell of the ① x ② overlap (no ordering between the two):
+#   ① vanguard_burn  -- the front (melee <= 3 hexes) was emptied by deaths at some turn start (``collapse_turn``);
+#   ② followup_fail  -- fewer than JOIN_MIN of the start's 4..8 melee ever reached the front, or the front never
+#                       held ARRIVE_MIN melee at once.
+SPLIT_CAUSES = ("0_no_melee", "1_vanguard_burnt", "2_followup_stall", "12_both", "3_contact_no_capture")
+SPLIT_FLAGS = ("vanguard_burn", "followup_fail", "front_attrition", "atk_then_lost", "followup_unjoined",
+               "followup_pingpong", "support_exposed", "deadline_reached", "horizon_cut")
+
+
+def _split_band(d: int) -> str:
+    return "front" if d <= FRONT_RADIUS else "follow" if d <= FOLLOW_BAND[1] else "rear"
+
+
+class FailureSplit:
+    """S37 policy wrapper (composable with :class:`TacticalGeometry`): before every decision it diffs the player's
+    units (a unit present at the previous decision and gone now is a loss, filed with its last position) and, at the
+    first decision of a turn, takes a turn-start census of the player's melee (melee + cavalry) and siege-support
+    units by distance to the target capital ``city_id``: ``front`` (<= 3), ``follow`` (4..8), ``rear`` (>= 9).
+    A combat-unit ``a1..a6`` that is ``MK_ATTACK_CITY`` on the target counts as a capital attack; an ``MK_MOVE`` that
+    returns to the tile left on that unit's previous move is a ping-pong, filed under the band it started from.
+
+    Reads the world only (``move_kind`` has no side effects) and draws no random numbers."""
+
+    def __init__(self, env: Civ6EraEnv, policy_fn: Callable[[Mapping[str, np.ndarray]], int], city_id: int) -> None:
+        self.env, self.policy_fn, self.city_id = env, policy_fn, int(city_id)
+        self.t0: int | None = None
+        self.last_turn: int | None = None
+        self.prev: dict[int, tuple[str | None, int]] = {}  # uid -> (group, distance) at the previous decision
+        self.turns: list[dict[str, Any]] = []
+        self.losses: list[dict[str, Any]] = []
+        self.atk_turn: dict[int, int] = {}
+        self.start_follow: set[int] = set()
+        self.joined: set[int] = set()
+        self.trail: dict[int, list[tuple[int, int]]] = {}
+        self.c: Counter[str] = Counter()
+
+    def _target(self) -> dict[str, Any] | None:
+        return self.env.world.cities.get(self.city_id)
+
+    def __call__(self, obs: Mapping[str, np.ndarray]) -> int:
+        st = self.observe()
+        a = int(self.policy_fn(obs))
+        if st is not None:
+            self.record(st, a)
+        return a
+
+    def observe(self) -> dict[str, Any] | None:
+        from sim.env import PH_UNIT
+
+        env, w = self.env, self.env.world
+        city = self._target()
+        if city is None:
+            return None
+        r0, c0 = int(city["r"]), int(city["c"])
+        turn = int(w.turn)
+        if self.t0 is None:
+            self.t0 = turn
+        el = turn - self.t0
+        cur: dict[int, tuple[str | None, int]] = {}
+        for uid, u in w.units_of(PLAYER).items():
+            cur[int(uid)] = (_unit_group(w, u), dist(u["r"], u["c"], r0, c0))
+        for uid in sorted(set(self.prev) - set(cur)):
+            g, d = self.prev[uid]
+            self.losses.append({"uid": uid, "group": g, "dist": d, "turn": el, "band": _split_band(d),
+                                "after_atk": bool(uid in self.atk_turn and el - self.atk_turn[uid] <= 1)})
+        self.prev = cur
+        for uid, (g, d) in cur.items():
+            if g == "melee" and uid in self.start_follow and d <= FRONT_RADIUS:
+                self.joined.add(uid)
+        if turn != self.last_turn:
+            self.last_turn = turn
+            melee = {uid: d for uid, (g, d) in cur.items() if g == "melee"}
+            if not self.turns:
+                self.start_follow = {uid for uid, d in melee.items() if FOLLOW_BAND[0] <= d <= FOLLOW_BAND[1]}
+            sup = [(uid, w.units[uid]) for uid, (g, d) in cur.items() if g == "siege" and d <= 2]
+            exposed = 0
+            for _uid, su in sup:
+                if not any(dist(su["r"], su["c"], w.units[m]["r"], w.units[m]["c"]) <= 1 for m in melee):
+                    exposed += 1
+            self.turns.append({"t": el, **{b: sum(1 for d in melee.values() if _split_band(d) == b)
+                                           for b in ("front", "follow", "rear")},
+                               "support_r2": len(sup), "support_exposed": exposed})
+        if env.phase != PH_UNIT or env.active_unit not in w.units:
+            return None
+        u = w.units[env.active_unit]
+        if u["owner"] != PLAYER or not w.is_combat(u["type"]):
+            return None
+        return {"uid": int(u["id"]), "pos": (int(u["r"]), int(u["c"])), "d": dist(u["r"], u["c"], r0, c0),
+                "el": el, "target": (r0, c0)}
+
+    def record(self, st: Mapping[str, Any], a: int) -> None:
+        from sim.env import A_MOVE
+        from sim.world import MK_ATTACK_CITY, MK_MOVE
+
+        if not A_MOVE <= a < A_MOVE + 6:
+            return
+        w = self.env.world
+        if st["uid"] not in w.units:  # pragma: no cover - the unit acted before being graded
+            return
+        u = w.units[st["uid"]]
+        r, c = st["pos"]
+        dr, dc = DIRS[a - A_MOVE]
+        nr, nc = r + dr, c + dc
+        if (int(u["r"]), int(u["c"])) != (r, c):  # pragma: no cover - the policy moved it already
+            return
+        kind = w.move_kind(u, nr, nc)
+        if kind == MK_ATTACK_CITY and int(w.city_at.item(nr, nc)) == self.city_id:
+            self.atk_turn[st["uid"]] = int(st["el"])
+            self.c["capital_attacks"] += 1
+        if kind == MK_MOVE:
+            band = _split_band(int(st["d"]))
+            tr = self.trail.get(st["uid"])
+            if not tr or tr[-1] != (r, c):
+                tr = [(r, c)]
+            if len(tr) >= 2:
+                self.c[f"pp_moves:{band}"] += 1
+                self.c[f"pingpong:{band}"] += int((nr, nc) == tr[-2])
+            tr.append((nr, nc))
+            self.trail[st["uid"]] = tr[-3:]
+
+    def summary(self, won: bool, deadline_reached: bool, horizon_cut: bool) -> dict[str, Any]:
+        """Episode metrics, the overlap flags (:data:`SPLIT_FLAGS`) and, for a failure, the primary cause."""
+        turns, losses = self.turns, self.losses
+        first = turns[0] if turns else {"front": 0, "follow": 0, "rear": 0, "support_r2": 0, "support_exposed": 0}
+        fronts = [t["front"] for t in turns]
+        peak = max(fronts) if fronts else 0
+        melee_loss = [x for x in losses if x["group"] == "melee"]
+        front_loss = [x for x in melee_loss if x["band"] == "front"]
+        collapse = None  # first turn start with no melee left in front, after front melee deaths since it last had one
+        last_front: int | None = None
+        for t in turns:
+            if t["front"] > 0:
+                last_front = t["t"]
+            elif last_front is not None and any(last_front <= x["turn"] <= t["t"] for x in front_loss):
+                collapse = t["t"]
+                break
+        arrive = next((t["t"] for t in turns if t["front"] >= ARRIVE_MIN), None)
+        pp_follow = int(self.c["pingpong:follow"])
+        flags = {
+            "vanguard_burn": collapse is not None,
+            "followup_fail": peak < ARRIVE_MIN or (bool(self.start_follow)
+                                                   and len(self.joined) < JOIN_MIN * len(self.start_follow)),
+            "front_attrition": bool(front_loss),
+            "atk_then_lost": any(x["after_atk"] for x in melee_loss),
+            "followup_unjoined": bool(self.start_follow) and len(self.joined) < len(self.start_follow),
+            "followup_pingpong": pp_follow > 0,
+            "support_exposed": any(t["support_exposed"] > 0 for t in turns),
+            "deadline_reached": bool(deadline_reached),
+            "horizon_cut": bool(horizon_cut),
+        }
+        cause = None
+        if not won:
+            if peak == 0 and not any(t["follow"] or t["rear"] for t in turns):
+                cause = "0_no_melee"
+            else:
+                cause = {(True, True): "12_both", (True, False): "1_vanguard_burnt",
+                         (False, True): "2_followup_stall", (False, False): "3_contact_no_capture"}[
+                    (flags["vanguard_burn"], flags["followup_fail"])]
+        return {
+            "won": bool(won), "cause": cause, "flags": flags,
+            "turns": len(turns), "melee_front0": int(first["front"]), "melee_follow0": int(first["follow"]),
+            "melee_rear0": int(first["rear"]), "support_r2_0": int(first["support_r2"]),
+            "front_peak": int(peak), "arrive_turn": arrive, "collapse_turn": collapse,
+            "melee_losses": len(melee_loss), "front_losses": len(front_loss),
+            "first_front_loss_turn": min((x["turn"] for x in front_loss), default=None),
+            "losses_after_atk": sum(1 for x in melee_loss if x["after_atk"]),
+            "support_losses": sum(1 for x in losses if x["group"] == "siege"),
+            "support_exposed_turns": sum(1 for t in turns if t["support_exposed"] > 0),
+            "follow_start": len(self.start_follow), "follow_joined": len(self.joined),
+            "capital_attacks": int(self.c["capital_attacks"]),
+            "pingpong": {b: {"moves": int(self.c[f"pp_moves:{b}"]), "pp": int(self.c[f"pingpong:{b}"])}
+                         for b in ("front", "follow", "rear")},
+        }
+
+
+def split_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
+                  city_id: int, limit: int) -> dict[str, Any] | None:
+    """S37: :func:`tactical_rollout` (same keys, same ``"tactics"`` counters) plus the :class:`FailureSplit`
+    summary under key ``"split"``. The split wrapper sits outside :class:`TacticalGeometry` and both call the
+    policy with the same observation, so the trajectory equals the plain relay episode."""
+    tg = TacticalGeometry(env, policy_fn)
+    fs = FailureSplit(env, tg, city_id)
+    r = relay_rollout(env, snap, fs, city_id, limit)
+    if r is None:
+        return None
+    r["tactics"] = dict(tg.c)
+    r["split"] = fs.summary(r["won"], r["deadline_reached"], r["horizon_cut"])
+    return r
+
+
+def summarize_split(runs: Sequence[Mapping[str, Any] | None]) -> dict[str, Any]:
+    """Pool the ``"split"`` records of ``runs``: primary cause shares (of failures), overlap flag shares (of
+    failures), the ①×② overlap matrix, per-cause physics means and the ping-pong rate per distance band."""
+    rs = [r["split"] for r in runs if r is not None]
+    fails = [s for s in rs if not s["won"]]
+    nf = len(fails)
+    causes = {k: sum(1 for s in fails if s["cause"] == k) for k in SPLIT_CAUSES}
+    flags = {k: _rate(sum(1 for s in fails if s["flags"][k]), nf) for k in SPLIT_FLAGS}
+    matrix = {f"{'B' if a else '-'}{'F' if b else '-'}": sum(1 for s in fails if s["cause"] != "0_no_melee"
+                                                            and s["flags"]["vanguard_burn"] == a
+                                                            and s["flags"]["followup_fail"] == b)
+              for a in (True, False) for b in (True, False)}
+    keys = ("melee_front0", "melee_follow0", "front_peak", "arrive_turn", "collapse_turn", "front_losses",
+            "first_front_loss_turn", "losses_after_atk", "support_exposed_turns", "follow_start", "follow_joined",
+            "capital_attacks")
+    per: dict[str, Any] = {}
+    for k in SPLIT_CAUSES:
+        ss = [s for s in fails if s["cause"] == k]
+        if ss:
+            per[k] = {m: _mean([s[m] for s in ss if s[m] is not None]) for m in keys}
+    pp = {}
+    for b in ("front", "follow", "rear"):
+        mv = sum(s["pingpong"][b]["moves"] for s in rs)
+        pp[b] = {"moves": mv, "rate": _rate(sum(s["pingpong"][b]["pp"] for s in rs), mv)}
+    won = [s for s in rs if s["won"]]
+    return {"runs": len(rs), "won": len(won), "fails": nf, "causes": causes,
+            "fail_front_losses": _mean([s["front_losses"] for s in fails]),
+            "cause_share": {k: _rate(v, nf) for k, v in causes.items()}, "flags": flags, "matrix": matrix,
+            "per_cause": per, "pingpong_by_band": pp,
+            "won_physics": {m: _mean([s[m] for s in won if s[m] is not None]) for m in keys} if won else None}
+
+
+def run_failure_split(pool: Mapping[str, Any], label: str = "k8", *, difficulty: str = "prince",
+                      policies: Sequence[str] = TACTICS_POLICIES, random_repeats: int = 4, layout: str = "legacy",
+                      limit: int | None = None, extra: Mapping[str, PolicyFactory] | None = None
+                      ) -> dict[str, Any]:
+    """S37: :func:`run_tactical_geometry` (same ``policies`` / ``extra`` factories / repeats, same output keys) with
+    :func:`split_rollout`; each policy entry adds ``"split"`` = :func:`summarize_split` and ``"failed_starts"``
+    (start indices lost in every repeat)."""
+    lim = int(limit if limit is not None else gate_stage_limit(difficulty, label))
+    env = relay_env(layout, difficulty=difficulty)
+    facs: dict[str, tuple[PolicyFactory, int]] = {
+        name: ((lambda e, k, _n=name: countdown_policy(_n, e, k)),
+               random_repeats if name in STOCHASTIC_POLICIES else 1) for name in policies}
+    facs.update({name: (f, 1) for name, f in (extra or {}).items()})
+    runs: dict[str, list[dict[str, Any]]] = {name: [] for name in facs}
+    lost: dict[str, list[int]] = {name: [] for name in facs}
+    starts = 0
+    for i, (snap, cid) in enumerate(zip(pool["snaps"], pool["cids"])):
+        if cid is None:
+            continue
+        starts += 1
+        for name, (fac, reps) in facs.items():
+            got = []
+            for rep in range(reps):
+                r = split_rollout(env, snap, fac(env, rep), int(cid), lim)
+                if r is not None:
+                    runs[name].append(r)
+                    got.append(r["won"])
+            if got and not any(got):
+                lost[name].append(i)
+    out: dict[str, Any] = {"schema": SPLIT_SCHEMA, "tactics_schema": TACTICS_SCHEMA, "difficulty": difficulty,
+                           "stage": label, "limit": lim, "layout": layout, "starts": starts, "policies": {}}
+    for name, rs in runs.items():
+        won = sum(int(r["won"]) for r in rs)
+        out["policies"][name] = {"runs": len(rs), "won": won, "win_rate": _rate(won, len(rs)),
+                                 **summarize_tactics([r["tactics"] for r in rs]),
+                                 "split": summarize_split(rs), "failed_starts": lost[name]}
+    return out
+
+
+def format_split_table(results: Mapping[str, Mapping[str, Any]]) -> str:
+    """Markdown rows of :func:`run_failure_split` results keyed by band label."""
+    lines = [("| 대역·정책 | 정복률 | 실패 | ①만 `1` | ②만 `2` | ①∧② `12` | 접촉 후 미함락 `3` | 근접 없음 `0` | "
+              "① 계 · ② 계 | 선봉 손실 있음 · 공격 직후 손실 (실패판당 선봉 손실) | 지원 단독 노출 | "
+              "후속 미합류 판 | pingpong 3칸·4..8·≥9 | 마감 도달 |"),
+             "|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---|---:|"]
+    for band, res in results.items():
+        for name, p in res["policies"].items():
+            s = p["split"]
+            cs, f = s["cause_share"], s["flags"]
+            fl = s["fail_front_losses"]
+            pp = s["pingpong_by_band"]
+            lines.append(
+                f"| {band} {name} | {_pct(p['win_rate'])} ({p['won']}/{p['runs']}) | {s['fails']} | "
+                + " | ".join(f"{_pct(cs[k])} ({s['causes'][k]})" for k in
+                             ("1_vanguard_burnt", "2_followup_stall", "12_both", "3_contact_no_capture", "0_no_melee"))
+                + f" | {_pct(f['vanguard_burn'])} · {_pct(f['followup_fail'])} | {_pct(f['front_attrition'])} · "
+                f"{_pct(f['atk_then_lost'])} ({_num(fl)}) | {_pct(f['support_exposed'])} | "
+                f"{_pct(f['followup_unjoined'])} | "
+                f"{_pct(pp['front']['rate'])} · {_pct(pp['follow']['rate'])} · {_pct(pp['rear']['rate'])} | "
+                f"{_pct(f['deadline_reached'])} |")
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- S37 (2): CONTRACT v0.5 pass-line impact table
+V05_SCHEMA = "vic666reg.v05_gate_table/1"
+V05_ARMS = ("none", "l2_v05_bundle")
+# (difficulty, stage) rows of the table: Gate-G (prince) k4 / k8 / assembly, Gate-H (king) k8 / assembly / contact,
+# Gate-I (emperor) k8 / hp150.
+V05_GATE_STAGES: tuple[tuple[str, str], ...] = (
+    ("prince", "k4"), ("prince", "k8"), ("prince", "assembly"),
+    ("king", "k8"), ("king", "assembly"), ("king", "contact"),
+    ("emperor", "k8"), ("emperor", "hp150"),
+)
+V05_SIZES = {"prince": (64, 32), "king": (64, 32), "emperor": (32, 16)}
+
+
+def stage_pool(label: str) -> str:
+    return "cd" if label.startswith("k") else label
+
+
+def headroom(win: float | None, theta: float) -> float | None:
+    """$h_s = \\mathrm{win}_s / \\theta_s$ (``None`` without a win rate)."""
+    return None if win is None else round(win / theta, 3)
+
+
+def recommend_threshold(theta: float, teacher_none: float | None, teacher_v05: float | None) -> float:
+    """The pass line that keeps the teacher's v0.4 headroom under v0.5: ``theta * v05 / none``, rounded down to a
+    multiple of 0.01 (``theta`` itself when the teacher did not get worse)."""
+    if not teacher_none or teacher_v05 is None or teacher_v05 >= teacher_none:
+        return float(theta)
+    return float(np.floor(round(theta * teacher_v05 / teacher_none * 100, 6)) / 100)
+
+
+def _v05_collect(difficulty: str, band: str, pool: str, n: int, max_seeds: int | None) -> dict[str, Any]:
+    return collect_gate_pool(difficulty, band, pool, n, max_seeds=max_seeds)
+
+
+def run_v05_gate_table(*, stages: Sequence[tuple[str, str]] = V05_GATE_STAGES,
+                       sizes: Mapping[str, tuple[int, int]] | None = None, policies: Sequence[str] = ("conquest",
+                                                                                                     "eps25"),
+                       random_repeats: int = 4, max_seeds: Mapping[str, int] | None = None, jobs: int = 1,
+                       keep_runs: bool = False) -> dict[str, Any]:
+    """S37: every start of each Gate pool in ``stages`` (both seed bands, legacy env, Gate deadline) per policy under
+    :data:`V05_ARMS` (S36 :func:`l2_relay_rollout`), summarised per band and pooled (tr + va) with the Gate pass line
+    ``theta`` and the headroom $h = \\mathrm{win} / \\theta$. Deterministic; independent of ``jobs``.
+    ``max_seeds`` overrides the Gate budget per difficulty (e.g. ``{"emperor": 4200}``, S36: the default emperor
+    countdown budget fills only 23 / 32)."""
+    sz = {**V05_SIZES, **(sizes or {})}
+    ms = dict(max_seeds or {})
+    ex = None
+    if jobs > 1:
+        from concurrent.futures import ProcessPoolExecutor
+
+        ex = ProcessPoolExecutor(max_workers=jobs)
+    try:
+        cunits = sorted({(d, band, stage_pool(lab), n) for d, lab in stages
+                         for band, n in zip(("tr", "va"), sz[d]) if n > 0})
+        cargs = [(d, band, pool, n, ms.get(d)) for d, band, pool, n in cunits]
+        collected = list(ex.map(_v05_collect, *zip(*cargs)) if ex and cargs else (_v05_collect(*a) for a in cargs))
+        pools = {(d, band, pool): part for (d, band, pool, _n), part in zip(cunits, collected)}
+        units = [(d, lab, band, pol, arm) for d, lab in stages for band, n in zip(("tr", "va"), sz[d]) if n > 0
+                 for pol in policies for arm in V05_ARMS]
+        rargs = [(pools[(d, band, stage_pool(lab))][lab], lab, d, pol, arm, random_repeats)
+                 for d, lab, band, pol, arm in units]
+        played = list(ex.map(_l2_relay_unit, *zip(*rargs)) if ex and rargs else (_l2_relay_unit(*a) for a in rargs))
+    finally:
+        if ex is not None:
+            ex.shutdown()
+    runs = {u: rs for u, rs in zip(units, played)}
+    rows: list[dict[str, Any]] = []
+    for d, lab in stages:
+        theta = gate_thresholds(d)[lab]
+        bands = [b for b, n in zip(("tr", "va"), sz[d]) if n > 0]
+        for pol in policies:
+            row: dict[str, Any] = {"difficulty": d, "gate": GATE_LADDERS[d]["gate"], "stage": lab, "theta": theta,
+                                   "limit": gate_stage_limit(d, lab), "probe": is_probe_stage(d, lab), "policy": pol,
+                                   "bands": {}}
+            for band in [*bands, "all"]:
+                sel = bands if band == "all" else [band]
+                base = [r for b in sel for r in runs[(d, lab, b, pol, "none")]]
+                cand = [r for b in sel for r in runs[(d, lab, b, pol, "l2_v05_bundle")]]
+                s0, s1 = summarize_l2_arm(base), summarize_l2_arm(cand, base)
+                row["bands"][band] = {
+                    "runs": s1["runs"], "win_none": s0["win_rate"], "win_v05": s1["win_rate"], "delta": s1["delta"],
+                    "fisher_p": s1["fisher_p"], "gained": s1["gained"], "lost": s1["lost"],
+                    "h_none": headroom(s0["win_rate"], theta), "h_v05": headroom(s1["win_rate"], theta),
+                    "below_line_v05": None if s1["win_rate"] is None else bool(s1["win_rate"] < theta),
+                    "crosses_line": None if s0["win_rate"] is None or s1["win_rate"] is None else
+                    bool(s0["win_rate"] >= theta > s1["win_rate"]),
+                }
+            rows.append(row)
+    res: dict[str, Any] = {"schema": V05_SCHEMA, "arms": list(V05_ARMS), "policies": list(policies),
+                           "sizes": {d: list(v) for d, v in sz.items()}, "random_repeats": random_repeats,
+                           "max_seeds": ms, "rows": rows,
+                           "yield": {f"{d}/{b}/{p}": {k: v["stats"] for k, v in part.items()}
+                                     for (d, b, p), part in pools.items()}}
+    res["recommend"] = v05_recommendations(rows)
+    if keep_runs:
+        res["runs"] = {"/".join(u): rs for u, rs in runs.items()}
+    return res
+
+
+def v05_recommendations(rows: Sequence[Mapping[str, Any]], band: str = "all") -> dict[str, Any]:
+    """Per Gate stage: teacher (``conquest``) headroom before / after, whether the line is crossed (teacher or eps25,
+    ``band``), the bottleneck stage of each Gate under v0.5 (lowest teacher ``h_v05`` among real Gate stages) and the
+    headroom-keeping pass line (:func:`recommend_threshold`)."""
+    out: dict[str, Any] = {"stages": {}, "bottleneck": {}}
+    for r in rows:
+        key = f"{r['difficulty']}/{r['stage']}"
+        b = r["bands"].get(band) or {}
+        e = out["stages"].setdefault(key, {"theta": r["theta"], "gate": r["gate"], "probe": r["probe"]})
+        e[r["policy"]] = {k: b.get(k) for k in ("win_none", "win_v05", "h_none", "h_v05", "crosses_line",
+                                                 "below_line_v05")}
+        if r["policy"] == "conquest":
+            e["theta_v05"] = recommend_threshold(r["theta"], b.get("win_none"), b.get("win_v05"))
+    for gate in sorted({e["gate"] for e in out["stages"].values()}):
+        cand = [(e["conquest"]["h_v05"], k) for k, e in out["stages"].items()
+                if e["gate"] == gate and not e["probe"] and "conquest" in e and e["conquest"]["h_v05"] is not None]
+        out["bottleneck"][gate] = min(cand)[1] if cand else None
+    return out
+
+
+def format_v05_table(res: Mapping[str, Any]) -> str:
+    """Markdown: one row per Gate stage x policy, ``tr | va | 합산`` win rates none -> v0.5 and headroom."""
+    lines = [("| Gate · 단계 (θ) | 정책 | 정복률 v0.4 → v0.5 (tr \\| va \\| 합산) | Δ 합산 (Fisher p) | 뒤집힘 +/− | "
+              "$h$ v0.4 → v0.5 (tr \\| va \\| 합산) | 선 아래 (v0.5) |"),
+             "|---|---|---|---|---|---|---|"]
+    for r in res["rows"]:
+        bs = r["bands"]
+        order = [b for b in ("tr", "va", "all") if b in bs]
+        win = " \\| ".join(f"{_pct(bs[b]['win_none'])} → {_pct(bs[b]['win_v05'])}" for b in order)
+        h = " \\| ".join(f"{_num(bs[b]['h_none'])} → {_num(bs[b]['h_v05'])}" for b in order)
+        a = bs["all"]
+        below = ", ".join(b for b in order if bs[b]["below_line_v05"]) or "—"
+        lines.append(f"| {r['gate']} {r['stage']} ({r['theta']:.2f}) | {r['policy']} | {win} | "
+                     f"{100 * (a['delta'] or 0):+.1f}%p ({_num(a['fisher_p'])}) | +{a['gained']} / −{a['lost']} | "
+                     f"{h} | {below} |")
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- S37 (3): Gate-I budget sync (read only)
+# The A36 proposal for rl/run_gate.gate_i (H41): countdown ``max(130 n, 4200)``, other pools ``max(30 n, 1000)``.
+# GATE_LADDERS / gate_pool_budget keep the main-branch values until A36 merges (S37 §변경 제안).
+A36_EMPEROR_BUDGET = {"cd": (130, 4200), "other": (30, 1000)}
+POOL_STRIDE = 10_000  # rl/run_gate.countdown_gate: pool i searches from band + i * 10000
+BAND_GAP = 100_000  # va band = tr band + 100000
+
+
+def proposed_emperor_budget(pool: str, n: int) -> int:
+    k, floor = A36_EMPEROR_BUDGET["cd" if pool == "cd" else "other"]
+    return max(k * n, floor)
+
+
+def pool_seed_ranges(difficulty: str, band: str, n: int,
+                     budget_fn: Callable[[str, int], int] | None = None) -> list[dict[str, Any]]:
+    """The seed range ``[start, start + budget)`` each pool of ``band`` would search with the current fixed
+    ``i * 10000`` offsets (``budget_fn(pool, n)``, default :func:`gate_pool_budget`), and which ranges overlap the
+    next pool or the va band."""
+    lad = GATE_LADDERS[difficulty]
+    pools = lad.get("band_pools", {}).get(band, lad["pools"])
+    fn = budget_fn or (lambda p, k: gate_pool_budget(difficulty, band, p, k))
+    out = []
+    for i, p in enumerate(pools):
+        start = int(lad["seeds"][band] + POOL_STRIDE * i)
+        b = int(fn(p, n))
+        out.append({"pool": p, "start": start, "budget": b, "end": start + b})
+    for i, x in enumerate(out):
+        nxt = out[i + 1]["start"] if i + 1 < len(out) else None
+        x["overlaps_next"] = bool(nxt is not None and x["end"] > nxt)
+        x["overlaps_va"] = bool(band == "tr" and x["end"] > lad["seeds"]["tr"] + BAND_GAP)
+    return out
+
+
+def _split_main(args: argparse.Namespace) -> int:
+    diff = args.difficulty or "prince"
+    if diff not in GATE_LADDERS:
+        raise SystemExit(f"--failure-split supports {tuple(GATE_LADDERS)}, got {diff!r}")
+    label = args.tactics_stage
+    stages = [lab for lab, _, _ in gate_stages(diff)]
+    if label not in stages:
+        raise SystemExit(f"unknown --tactics-stage {label!r} for {diff}; expected one of {stages}")
+    pols = [x.strip() for x in args.gate_policies.split(",") if x.strip()]
+    res: dict[str, Any] = {}
+    for band, n in (("tr", args.gate_n_tr), ("va", args.gate_n_va)):
+        if n <= 0:
+            continue
+        data = collect_gate_pool(diff, band, stage_pool(label), n, max_seeds=args.gate_max_seeds)[label]
+        res[band] = run_failure_split(data, label, difficulty=diff, policies=pols, random_repeats=args.gate_repeats,
+                                      layout=args.tactics_layout)
+    sys.stdout.write(format_tactics_table(res))
+    sys.stdout.write("\n" + format_split_table(res))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+def _v05_main(args: argparse.Namespace) -> int:
+    want = [x.strip() for x in args.v05_stages.split(",") if x.strip()]
+    stages = []
+    for x in want:
+        d, _, lab = x.partition("/")
+        if d not in GATE_LADDERS or lab not in [s for s, _, _ in gate_stages(d)]:
+            raise SystemExit(f"unknown --v05-stages entry {x!r} (difficulty/stage, e.g. prince/k8)")
+        stages.append((d, lab))
+    sizes = {d: (args.gate_n_tr, args.gate_n_va) for d, _ in stages} if args.v05_gate_sizes is False else None
+    ms = {}
+    for x in (args.v05_max_seeds or "").split(","):
+        if x.strip():
+            d, _, v = x.partition(":")
+            ms[d.strip()] = int(v)
+    res = run_v05_gate_table(stages=stages, sizes=sizes, policies=[x.strip() for x in args.v05_policies.split(",")
+                                                                   if x.strip()],
+                             random_repeats=args.gate_repeats, max_seeds=ms, jobs=args.jobs,
+                             keep_runs=args.gate_keep_runs)
+    sys.stdout.write(format_v05_table(res))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
