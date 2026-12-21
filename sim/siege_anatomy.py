@@ -2437,18 +2437,33 @@ def gate_thresholds(difficulty: str = "king") -> dict[str, float]:
     return {lab: float(th) for lab, _, th in gate_stages(difficulty)}
 
 
-def gate_pool_seed(difficulty: str, band: str, pool: str) -> int:
+def gate_pool_stride(difficulty: str, band: str, n: int | None = None) -> int:
+    """S38: seed distance between consecutive pools of a band (``rl/run_gate.countdown_gate``, A36):
+    ``max(10000, cd budget, contact budget)`` for ``n`` starts; ``n = None`` -> the fixed 10000 (every
+    Gate default size, e.g. emperor ``n <= 76``)."""
+    if n is None:
+        return 10_000
     lad = GATE_LADDERS[difficulty]
-    return int(lad["seeds"][band] + 10_000 * lad["pools"].index(pool))
+    pools = lad.get("band_pools", {}).get(band, lad["pools"])
+    other = next((p for p in pools if p != "cd"), None)
+    return max(10_000, gate_pool_budget(difficulty, band, "cd", n),
+               gate_pool_budget(difficulty, band, other, n) if other else 0)
+
+
+def gate_pool_seed(difficulty: str, band: str, pool: str, n: int | None = None) -> int:
+    """First seed of ``pool`` in ``band``: band start + pool index x :func:`gate_pool_stride` (S38: pass ``n`` to get
+    the A36 dynamic spacing; ``n = None`` keeps the fixed ``i * 10000``, identical for every default Gate size)."""
+    lad = GATE_LADDERS[difficulty]
+    return int(lad["seeds"][band] + gate_pool_stride(difficulty, band, n) * lad["pools"].index(pool))
 
 
 def gate_pool_budget(difficulty: str, band: str, pool: str, n: int) -> int:
     """Seeds the Gate would search for a pool of ``n`` starts (``rl/run_gate.countdown_gate`` + ``rl.relay`` default
-    budgets): king ``max(20 n, 600)``; emperor countdown ``max(70 n, 2100)``, other pools ``max(25 n, 800)``;
-    prince unscaled (32 / 16) countdown ``max(6 n, 200)``, scaled ``max(200, ceil(200 n / (32 | 16)))``, contact
-    pools ``10 n``."""
+    budgets): king ``max(20 n, 600)``; emperor (A36 / S38) countdown ``max(130 n, 4200)``, other pools
+    ``max(30 n, 1000)``; prince unscaled (32 / 16) countdown ``max(6 n, 200)``, scaled
+    ``max(200, ceil(200 n / (32 | 16)))``, contact pools ``10 n``."""
     if difficulty == "emperor":
-        return max(70 * n, 2100) if pool == "cd" else max(25 * n, 800)
+        return max(130 * n, 4200) if pool == "cd" else max(30 * n, 1000)
     if difficulty == "king":
         return max(20 * n, 600)
     if pool != "cd":
@@ -2467,7 +2482,7 @@ def collect_gate_pool(difficulty: str, band: str, pool: str, n: int, *,
     capital that made the start a contact start."""
     from sim.snapshot_pool import siege_contact
 
-    seed = gate_pool_seed(difficulty, band, pool)
+    seed = gate_pool_seed(difficulty, band, pool, n)
     budget = max_seeds or gate_pool_budget(difficulty, band, pool, n)
     if pool == "cd":
         st: dict[str, Any] = {}
@@ -4034,7 +4049,7 @@ def _l2_main(args: argparse.Namespace) -> int:
 # (1) Read-only k8 failure split: was a failed relay episode lost because the vanguard burned out before the
 #     follow-up arrived (mechanism ①), or because the follow-up never joined / oscillated (mechanism ②)?
 # (2) CONTRACT v0.5 (R16 + R18 = ``l2_v05_bundle``) impact on the Gate-G / H / I pass lines.
-# (3) Gate-I budget sync helpers (read only; ``GATE_LADDERS["emperor"]`` stays the main-branch values).
+# (3) Gate-I budget sync helpers (read only; S38: :func:`gate_pool_budget` now carries the A36 values).
 # DIAGNOSTIC ONLY: the split reads true unit positions / deaths and the pool's target capital id for the developer
 # report; it is never an observation, reward, mask or policy input, it draws no random numbers and it calls the
 # policy with the very same observation (tests/sim/test_s37_k8_failure_split_and_v05_table.py).
@@ -4371,8 +4386,8 @@ def run_v05_gate_table(*, stages: Sequence[tuple[str, str]] = V05_GATE_STAGES,
     """S37: every start of each Gate pool in ``stages`` (both seed bands, legacy env, Gate deadline) per policy under
     :data:`V05_ARMS` (S36 :func:`l2_relay_rollout`), summarised per band and pooled (tr + va) with the Gate pass line
     ``theta`` and the headroom $h = \\mathrm{win} / \\theta$. Deterministic; independent of ``jobs``.
-    ``max_seeds`` overrides the Gate budget per difficulty (e.g. ``{"emperor": 4200}``, S36: the default emperor
-    countdown budget fills only 23 / 32)."""
+    ``max_seeds`` overrides the Gate budget per difficulty (e.g. ``{"emperor": 4200}``; S36: the old emperor
+    countdown budget 2240 filled only 23 / 32, S38: the default is now the A36 ``max(130 n, 4200)``)."""
     sz = {**V05_SIZES, **(sizes or {})}
     ms = dict(max_seeds or {})
     ex = None
@@ -4467,10 +4482,10 @@ def format_v05_table(res: Mapping[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------- S37 (3): Gate-I budget sync (read only)
-# The A36 proposal for rl/run_gate.gate_i (H41): countdown ``max(130 n, 4200)``, other pools ``max(30 n, 1000)``.
-# GATE_LADDERS / gate_pool_budget keep the main-branch values until A36 merges (S37 §변경 제안).
+# rl/run_gate.gate_i (A36, merged in #116): countdown ``max(130 n, 4200)``, other pools ``max(30 n, 1000)``.
+# S38: gate_pool_budget carries these values; proposed_emperor_budget stays as the (now equal) S37 reference.
 A36_EMPEROR_BUDGET = {"cd": (130, 4200), "other": (30, 1000)}
-POOL_STRIDE = 10_000  # rl/run_gate.countdown_gate: pool i searches from band + i * 10000
+POOL_STRIDE = 10_000  # pre-A36 rl/run_gate.countdown_gate: pool i searched from band + i * 10000
 BAND_GAP = 100_000  # va band = tr band + 100000
 
 
@@ -4480,16 +4495,22 @@ def proposed_emperor_budget(pool: str, n: int) -> int:
 
 
 def pool_seed_ranges(difficulty: str, band: str, n: int,
-                     budget_fn: Callable[[str, int], int] | None = None) -> list[dict[str, Any]]:
-    """The seed range ``[start, start + budget)`` each pool of ``band`` would search with the current fixed
-    ``i * 10000`` offsets (``budget_fn(pool, n)``, default :func:`gate_pool_budget`), and which ranges overlap the
-    next pool or the va band."""
+                     budget_fn: Callable[[str, int], int] | None = None, *,
+                     dynamic: bool = True) -> list[dict[str, Any]]:
+    """The seed range ``[start, start + budget)`` each pool of ``band`` would search (``budget_fn(pool, n)``, default
+    :func:`gate_pool_budget`), and which ranges overlap the next pool or the va band. S38: ``dynamic`` spaces the
+    pools as A36 does, ``max(10000, cd, contact)`` of the same budgets; ``dynamic=False`` keeps the
+    pre-A36 fixed ``i * 10000`` offsets (the S37 overlap evidence)."""
     lad = GATE_LADDERS[difficulty]
     pools = lad.get("band_pools", {}).get(band, lad["pools"])
     fn = budget_fn or (lambda p, k: gate_pool_budget(difficulty, band, p, k))
+    stride = POOL_STRIDE
+    if dynamic:
+        other = next((p for p in pools if p != "cd"), None)
+        stride = max(POOL_STRIDE, int(fn("cd", n)), int(fn(other, n)) if other else 0)
     out = []
     for i, p in enumerate(pools):
-        start = int(lad["seeds"][band] + POOL_STRIDE * i)
+        start = int(lad["seeds"][band] + stride * i)
         b = int(fn(p, n))
         out.append({"pool": p, "start": start, "budget": b, "end": start + b})
     for i, x in enumerate(out):

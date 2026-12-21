@@ -5,8 +5,8 @@
    same observation, leave no attribute on the world, keep :func:`tactical_rollout`'s output (``"split"`` is the only
    new key) and classify failures arithmetically (causes = ① x ② cells, shares sum to 1).
 ② v0.5 table arithmetic (headroom, line crossing, headroom-keeping pass line, bottleneck) and, after the
-   ``l2_v05_bundle`` hooks are removed, an unchanged ``state_hash`` trajectory; ``GATE_LADDERS["emperor"]`` keeps the
-   main-branch budgets while the A36 proposal's seed-range overlap is computed read only.
+   ``l2_v05_bundle`` hooks are removed, an unchanged ``state_hash`` trajectory; the emperor budgets equal the A36
+   ``rl/run_gate.gate_i`` values (S38) and the pre-A36 fixed-offset seed-range overlap stays computable read only.
 ③ Rules, reward, mask and the deity 90/90 fingerprints (legacy 60 + v0.4 default bundle 3) are untouched.
 ④ CLI JSON byte digests normalise CRLF (Windows).
 """
@@ -243,9 +243,12 @@ def test_run_v05_gate_table_small_is_deterministic() -> None:
 
 
 # ---------------------------------------------------------------- ② Gate-I budget sync (read only)
-def test_emperor_budget_unchanged_and_a36_proposal_overlap() -> None:
-    assert gate_pool_budget("emperor", "tr", "cd", 32) == 2240  # main-branch value kept until A36 merges
-    assert gate_pool_budget("emperor", "va", "hp150", 16) == 800
+def test_emperor_budget_synced_and_a36_proposal_overlap() -> None:
+    assert gate_pool_budget("emperor", "tr", "cd", 32) == 4200  # S38: synced with A36 (rl/run_gate.gate_i)
+    assert gate_pool_budget("emperor", "va", "hp150", 16) == 1000
+    for pool in ("cd", "hp150", "assembly", "contact"):
+        for n in (16, 32, 64, 128):
+            assert gate_pool_budget("emperor", "tr", pool, n) == proposed_emperor_budget(pool, n)
     assert proposed_emperor_budget("cd", 32) == 4200 and proposed_emperor_budget("cd", 64) == 8320
     assert proposed_emperor_budget("cd", 128) == 16640 and proposed_emperor_budget("hp150", 16) == 1000
     assert proposed_emperor_budget("assembly", 64) == 1920
@@ -255,10 +258,12 @@ def test_emperor_budget_unchanged_and_a36_proposal_overlap() -> None:
             assert not any(x["overlaps_next"] or x["overlaps_va"] for x in rng)
             rng = pool_seed_ranges("emperor", band, n, proposed_emperor_budget)
             assert not any(x["overlaps_next"] or x["overlaps_va"] for x in rng)
-    big = pool_seed_ranges("emperor", "tr", 128, proposed_emperor_budget)
+    big = pool_seed_ranges("emperor", "tr", 128, proposed_emperor_budget, dynamic=False)  # pre-A36 fixed offsets
     assert [x["pool"] for x in big] == ["cd", "hp150"]
     assert big[0]["overlaps_next"] and big[0]["end"] == 6_116_640 > big[1]["start"] == 6_110_000
     assert not big[0]["overlaps_va"]
+    big = pool_seed_ranges("emperor", "tr", 128, proposed_emperor_budget)  # S38: A36 dynamic stride
+    assert not big[0]["overlaps_next"] and big[0]["end"] == big[1]["start"] == 6_116_640
     assert [x["pool"] for x in pool_seed_ranges("emperor", "va", 16)] == ["cd", "hp150", "assembly", "contact"]
 
 
