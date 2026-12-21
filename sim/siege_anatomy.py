@@ -779,7 +779,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--v05-sizes-from-gate-n", dest="v05_gate_sizes", action="store_false",
                     help="S37: use --gate-n-tr / --gate-n-va for every difficulty (default: prince / king 64 / 32, "
                          "emperor 32 / 16)")
+    ap.add_argument("--contact-anatomy", action="store_true",
+                    help="S39: read-only prince contact anatomy (start walls / distance / siege train / melee vs "
+                         "defenders, baselines with h = win / theta, S37 split, S35 causes and tactics, strata, "
+                         "minimum condition) next to k8 and assembly; sizes from --gate-n-tr / --gate-n-va")
+    ap.add_argument("--contact-stages", default=",".join(CONTACT_STAGES),
+                    help="S39: comma list of Gate stages (default k8,assembly,contact)")
     args = ap.parse_args(argv)
+    if args.contact_anatomy:
+        return _contact_main(args)
     if args.v05_gate_table:
         return _v05_main(args)
     if args.failure_split:
@@ -3520,6 +3528,13 @@ def assembly_failure_rollout(env: Civ6EraEnv, snap: Mapping[str, Any],
         led.uninstall()
     if r is None:
         return None
+    return ledger_result(env, led, r)
+
+
+def ledger_result(env: Civ6EraEnv, led: AssemblyLedger, r: dict[str, Any]) -> dict[str, Any]:
+    """S35 (S39: split out of :func:`assembly_failure_rollout` unchanged so a combined rollout can reuse it): add the
+    :class:`AssemblyLedger` keys and the primary failure cause (:data:`FAIL_CAUSES`) to the relay record ``r``."""
+    what_if = led.what_if
     t = led.turns
     c = led.c
     support_lost = [x for x in led.losses if x["group"] in ("ram", "tower")]
@@ -4563,6 +4578,523 @@ def _v05_main(args: argparse.Namespace) -> int:
                              random_repeats=args.gate_repeats, max_seeds=ms, jobs=args.jobs,
                              keep_runs=args.gate_keep_runs)
     sys.stdout.write(format_v05_table(res))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+# ============================================================================================ S39
+# Read-only prince ``contact`` (Gate-G last stage, 30 turns, pass line 0.1875) anatomy next to ``k8`` and
+# ``assembly``: start physics (walls, distance, siege train, melee / ranged vs defenders, horizon room), the baseline
+# conquest rates with the headroom $h_s = \mathrm{win}_s / \theta_s$, the S37 failure split, the S35 primary causes and
+# tactical geometry of the very same episodes, win rates by start stratum and the "minimum condition" a learned policy
+# needs on the va 32 starts. One rollout carries all three recorders: :class:`AssemblyLedger` (outermost, world hooks
+# that call the originals) -> :class:`FailureSplit` -> :class:`TacticalGeometry` -> policy. All three read the world
+# only and draw no random numbers, so the trajectory (``state_hash`` per step) and the observation objects are those
+# of the plain relay episode (tests/sim/test_s39_prince_contact_anatomy.py). DIAGNOSTIC ONLY: true wall / city HP,
+# AI units and the player's whole army are read for the developer report, never an observation, reward, mask or
+# policy input.
+
+CONTACT_SCHEMA = "vic666reg.contact_anatomy/1"
+CONTACT_STAGES = ("k8", "assembly", "contact")
+WALL_CLASSES = ("none", "ancient", "medieval")
+MELEE_DIST_BINS: tuple[tuple[str, int, int | None], ...] = (("<=1", 0, 1), ("2", 2, 2), ("3", 3, 3),
+                                                           ("4..8", 4, 8), (">=9", 9, None))
+EPISODE_TURNS = 80  # relay_env max_turns: a start at turn t has 80 - t + 1 turns before the horizon
+# Strata of a start (key -> function of the start physics) for the win-rate-by-stratum table.
+CONTACT_STRATA = ("wall", "walls_standing", "breach_r3", "ram_owned", "bombard_r3", "melee_min", "force",
+                  "horizon", "full_hp")
+# Episode outcome bins (S37 split metrics) for the win-rate-by-outcome table: (name, lo, hi) on the integer value.
+OUTCOME_BINS: dict[str, tuple[tuple[str, int, int | None], ...]] = {
+    "front_peak": (("0..1", 0, 1), ("2..3", 2, 3), ("4..5", 4, 5), (">=6", 6, None)),
+    "capital_attacks": (("0..2", 0, 2), ("3..5", 3, 5), ("6..8", 6, 8), (">=9", 9, None)),
+    "front_losses": (("0..1", 0, 1), ("2..3", 2, 3), ("4..6", 4, 6), (">=7", 7, None)),
+}
+
+
+def wall_class(level: int) -> str:
+    return WALL_CLASSES[max(0, min(2, int(level)))]
+
+
+def _dist_bin(d: int | None) -> str:
+    if d is None:
+        return "none"
+    for name, lo, hi in MELEE_DIST_BINS:
+        if d >= lo and (hi is None or d <= hi):
+            return name
+    return "none"  # pragma: no cover - the bins cover every distance
+
+
+def contact_start_physics(w: World, city_id: int, limit: int | None = None) -> dict[str, Any] | None:
+    """S39 (DIAGNOSTIC ONLY): :func:`gate_start_state` of a start plus the wall class, the player's melee / ranged
+    counts and distances to the target (min / mean, S37 front / follow / rear bands), the force ratio within 3 tiles
+    (own melee + ranged vs AI combat units) and the turns left before the 80-turn horizon."""
+    st = gate_start_state(w, city_id)
+    if st is None:
+        return None
+    city = w.cities[city_id]
+    r0, c0 = city["r"], city["c"]
+    ds: dict[str, list[int]] = {"melee": [], "ranged": [], "siege": []}
+    for u in w.units_of(PLAYER).values():
+        g = _unit_group(w, u)
+        if g is not None:
+            ds[g].append(dist(u["r"], u["c"], r0, c0))
+    md, rd = ds["melee"], ds["ranged"]
+    own_r3 = sum(1 for d in md + rd if d <= 3)
+    ai_r3 = int(st["ai_combat_r3"])
+    left = EPISODE_TURNS - int(st["turn"]) + 1
+    return {**st,
+            "wall_class": wall_class(st["wall_level"]),
+            "melee_total": len(md), "ranged_total": len(rd), "siege_total": len(ds["siege"]),
+            "melee_dist_min": min(md, default=None),
+            "melee_dist_mean": None if not md else round(sum(md) / len(md), 3),
+            "ranged_dist_min": min(rd, default=None),
+            **{f"melee_{b}": sum(1 for d in md if _split_band(d) == b) for b in ("front", "follow", "rear")},
+            "breach_r3": int(st["ram_r3"] + st["tower_r3"]),
+            "force_r3": own_r3,
+            "force_ratio_r3": round(own_r3 / max(1, ai_r3), 3),
+            "turns_left": left,
+            "horizon_short": bool(limit is not None and left < int(limit)),
+            "full_hp": bool(st["total_hp"] >= st["max_total_hp"])}
+
+
+def contact_stratum(st: Mapping[str, Any], key: str) -> str:
+    """The stratum of start physics ``st`` under ``key`` (:data:`CONTACT_STRATA`)."""
+    if key == "wall":
+        return str(st["wall_class"])
+    if key == "walls_standing":
+        return "up" if st["walls_standing"] else "down"
+    if key == "breach_r3":
+        return "yes" if st["breach_r3"] > 0 else "no"
+    if key == "ram_owned":
+        return "yes" if st["ram_owned"] > 0 else "no"
+    if key == "bombard_r3":
+        return "yes" if st["bombard_r3"] > 0 else "no"
+    if key == "melee_min":
+        return _dist_bin(st["melee_dist_min"])
+    if key == "force":
+        m, a = int(st["melee_r3"]), int(st["ai_combat_r3"])
+        return "melee>ai" if m > a else "melee=ai" if m == a else "melee<ai"
+    if key == "horizon":
+        return "short" if st["horizon_short"] else "full"
+    if key == "full_hp":
+        return "full" if st["full_hp"] else "damaged"
+    raise ValueError(f"unknown stratum {key!r} (expected one of {CONTACT_STRATA})")
+
+
+def _bin(x: int | None, bins: Sequence[tuple[str, int, int | None]]) -> str:
+    if x is None:
+        return "none"
+    for name, lo, hi in bins:
+        if x >= lo and (hi is None or x <= hi):
+            return name
+    return "none"  # pragma: no cover - the bins cover every non-negative value
+
+
+def outcome_table(runs: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
+    """Win rate of ``runs`` by :data:`OUTCOME_BINS` of their S37 split metrics (front peak, capital attacks, front
+    losses): what a won episode did, as a reference line for a learned policy (read only, after the fact)."""
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for key, bins in OUTCOME_BINS.items():
+        cell: dict[str, list[int]] = {}
+        for r in runs:
+            c = cell.setdefault(_bin(r["split"][key], bins), [0, 0])
+            c[0] += 1
+            c[1] += int(r["won"])
+        out[key] = {b[0]: {"runs": cell[b[0]][0], "won": cell[b[0]][1], "win_rate": _rate(cell[b[0]][1],
+                                                                                         cell[b[0]][0])}
+                    for b in bins if b[0] in cell}
+    return out
+
+
+def start_table(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequence[Mapping[str, Any]]],
+                seeds: Sequence[int | None] | None = None) -> list[dict[str, Any]]:
+    """One row per start: its seed (when known), key physics and the wins / runs of every policy on it."""
+    rows = []
+    for i, st in enumerate(starts):
+        row: dict[str, Any] = {"start": i, "seed": None if seeds is None else seeds[i], "turn": st["turn"],
+                               "turns_left": st["turns_left"], "horizon_short": st["horizon_short"],
+                               "melee_r3": st["melee_r3"], "melee_r2": st["melee_r2"],
+                               "melee_dist_min": st["melee_dist_min"], "ranged_r3": st["ranged_r3"],
+                               "ai_r3": st["ai_combat_r3"], "ram_r3": st["ram_r3"], "full_hp": st["full_hp"],
+                               "wins": {}}
+        for pol, rs in runs.items():
+            mine = [r for r in rs if r["start"] == i]
+            row["wins"][pol] = [sum(int(r["won"]) for r in mine), len(mine)]
+        rows.append(row)
+    return rows
+
+
+def contact_physics(starts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Start physics of one stage / band: wall class shares, siege train, composition, distance, horizon room."""
+    n = len(starts)
+
+    def m(k: str) -> float | None:
+        return _mean([s[k] for s in starts if s[k] is not None])
+
+    def f(fn: Callable[[Mapping[str, Any]], bool]) -> float | None:
+        return _frac([bool(fn(s)) for s in starts])
+
+    return {
+        "starts": n,
+        "wall_class": {c: _rate(sum(1 for s in starts if s["wall_class"] == c), n) for c in WALL_CLASSES},
+        "walls_standing_rate": f(lambda s: s["walls_standing"]),
+        "wall_hp_mean": m("wall_hp"), "city_hp_mean": m("city_hp"),
+        "full_hp_rate": f(lambda s: s["full_hp"]),
+        "total_hp_ratio_mean": _mean([s["total_hp"] / s["max_total_hp"] for s in starts if s["max_total_hp"]]),
+        "ram_owned_rate": f(lambda s: s["ram_owned"] > 0), "ram_r3_rate": f(lambda s: s["ram_r3"] > 0),
+        "tower_owned_rate": f(lambda s: s["tower_owned"] > 0), "tower_r3_rate": f(lambda s: s["tower_r3"] > 0),
+        "bombard_owned_rate": f(lambda s: s["bombard_owned"] > 0),
+        "bombard_r3_rate": f(lambda s: s["bombard_r3"] > 0),
+        "breach_r3_rate": f(lambda s: s["breach_r3"] > 0),
+        "ram_nearest_median": _median([s["ram_nearest"] for s in starts if s["ram_nearest"] is not None]),
+        "melee_total_mean": m("melee_total"), "melee_r3_mean": m("melee_r3"), "melee_r2_mean": m("melee_r2"),
+        "ranged_total_mean": m("ranged_total"), "ranged_r3_mean": m("ranged_r3"),
+        "melee_front_mean": m("melee_front"), "melee_follow_mean": m("melee_follow"),
+        "melee_rear_mean": m("melee_rear"),
+        "melee_dist_min_mean": m("melee_dist_min"), "melee_dist_mean_mean": m("melee_dist_mean"),
+        "melee_dist_min_bins": {b: _rate(sum(1 for s in starts if _dist_bin(s["melee_dist_min"]) == b), n)
+                                for b in [x[0] for x in MELEE_DIST_BINS] + ["none"]},
+        "nearest_combat_mean": m("nearest_own_combat"),
+        "ai_r2_mean": m("ai_combat_r2"), "ai_r3_mean": m("ai_combat_r3"), "ai_total_mean": m("ai_combat_total"),
+        "force_r3_mean": m("force_r3"), "force_ratio_r3_mean": m("force_ratio_r3"),
+        "melee_lt_ai_rate": f(lambda s: s["melee_r3"] < s["ai_combat_r3"]),
+        "start_turn_mean": m("turn"), "turns_left_mean": m("turns_left"),
+        "horizon_short_rate": f(lambda s: s["horizon_short"]),
+    }
+
+
+def contact_rollout(env: Civ6EraEnv, snap: Mapping[str, Any], policy_fn: Callable[[Mapping[str, np.ndarray]], int],
+                    city_id: int, limit: int) -> dict[str, Any] | None:
+    """S39: one relay episode with :class:`AssemblyLedger` -> :class:`FailureSplit` -> :class:`TacticalGeometry`:
+    the :func:`split_rollout` keys (``"tactics"``, ``"split"``) plus the :func:`assembly_failure_rollout` keys
+    (``"cause"``, ``"ledger"``, ...), each equal to what those rollouts give alone."""
+    tg = TacticalGeometry(env, policy_fn)
+    fs = FailureSplit(env, tg, city_id)
+    led = AssemblyLedger(env, fs, city_id)
+    try:
+        r = relay_rollout(env, snap, led, city_id, limit)
+    finally:
+        led.uninstall()
+    if r is None:
+        return None
+    r["tactics"] = dict(tg.c)
+    r["split"] = fs.summary(r["won"], r["deadline_reached"], r["horizon_cut"])
+    return ledger_result(env, led, r)
+
+
+def _contact_starts(env: Civ6EraEnv, pool: Mapping[str, Any], limit: int) -> list[tuple[int, Any, int, dict[str, Any]]]:
+    """``(pool index, snap, city id, physics)`` of the usable starts of ``pool``."""
+    out = []
+    for i, (snap, cid) in enumerate(zip(pool["snaps"], pool["cids"])):
+        if cid is None:
+            continue
+        env.load_snapshot(dict(snap))
+        st = contact_start_physics(env.world, int(cid), limit)
+        if st is not None:
+            out.append((i, snap, int(cid), st))
+    return out
+
+
+_SLIM_DROP = ("cut", "l2")  # per-run keys no summary reads (the S36 rule-hook counts)
+
+
+def _slim(r: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in r.items() if k not in _SLIM_DROP}
+
+
+def contact_stage_runs(pool: Mapping[str, Any], label: str, *, difficulty: str = "prince",
+                       policies: Sequence[str] = TACTICS_POLICIES, random_repeats: int = 4,
+                       limit: int | None = None, extra: Mapping[str, PolicyFactory] | None = None
+                       ) -> dict[str, Any]:
+    """S39: every usable start of one Gate stage (legacy env, Gate deadline or ``limit``) under each policy
+    (:func:`countdown_policy` names, stochastic ones ``random_repeats`` seeds per start; ``extra`` factories as in
+    :func:`run_failure_split`) with :func:`contact_rollout`. Returns ``{"limit", "starts": [physics],
+    "runs": {policy: [run + "start" index + "rep"]}}``."""
+    lim = int(limit if limit is not None else gate_stage_limit(difficulty, label))
+    env = relay_env("legacy", difficulty=difficulty)
+    facs: dict[str, tuple[PolicyFactory, int]] = {
+        name: ((lambda e, k, _n=name: countdown_policy(_n, e, k)),
+               random_repeats if name in STOCHASTIC_POLICIES else 1) for name in policies}
+    facs.update({name: (f, 1) for name, f in (extra or {}).items()})
+    starts = _contact_starts(env, pool, lim)
+    runs: dict[str, list[dict[str, Any]]] = {name: [] for name in facs}
+    for si, (_i, snap, cid, _st) in enumerate(starts):
+        for name, (fac, reps) in facs.items():
+            for rep in range(reps):
+                r = contact_rollout(env, snap, fac(env, rep), cid, lim)
+                if r is not None:
+                    runs[name].append({**r, "start": si, "rep": rep})
+    hit = list((pool.get("stats") or {}).get("hit_seeds") or [])
+    seeds = [int(hit[i]) if len(hit) == len(pool["snaps"]) else None for i, *_ in starts]
+    return {"limit": lim, "starts": [st for _i, _s, _c, st in starts], "pool_index": [i for i, *_ in starts],
+            "seeds": seeds, "runs": runs}
+
+
+def summarize_contact(starts: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, Any]], theta: float
+                      ) -> dict[str, Any]:
+    """One policy on one stage / band: win rate and headroom, the S37 split, the S35 causes, the S35 tactics, the
+    S35 x S37 cause cross table of the failures, the win rate per start stratum and the starts it ever won."""
+    rs = [r for r in runs if r is not None]
+    n = len(rs)
+    won = sum(int(r["won"]) for r in rs)
+    win = _rate(won, n)
+    fails = [r for r in rs if not r["won"]]
+    cross: Counter[str] = Counter(f"{r['cause']}|{r['split']['cause']}" for r in fails)
+    strata: dict[str, dict[str, dict[str, Any]]] = {}
+    for key in CONTACT_STRATA:
+        cell: dict[str, list[int]] = {}
+        for r in rs:
+            v = contact_stratum(starts[r["start"]], key)
+            c = cell.setdefault(v, [0, 0])
+            c[0] += 1
+            c[1] += int(r["won"])
+        strata[key] = {v: {"runs": c[0], "won": c[1], "win_rate": _rate(c[1], c[0]),
+                           "starts": sum(1 for s in starts if contact_stratum(s, key) == v)}
+                       for v, c in sorted(cell.items())}
+    won_starts = sorted({int(r["start"]) for r in rs if r["won"]})
+    reps = Counter(int(r["start"]) for r in rs)
+    return {"runs": n, "won": won, "win_rate": win, "theta": theta, "h": headroom(win, theta), "fails": len(fails),
+            "won_starts": won_starts, "starts_won": len(won_starts),
+            "expected_start_wins": None if not reps else round(
+                sum(sum(int(r["won"]) for r in rs if r["start"] == s) / k for s, k in reps.items()), 3),
+            "split": summarize_split(rs), "s35": summarize_failures(rs),
+            "tactics": summarize_tactics([r["tactics"] for r in rs]),
+            "cross": dict(sorted(cross.items())), "strata": strata,
+            "fail_turns_left_mean": _mean([starts[r["start"]]["turns_left"] for r in fails]),
+            "fail_horizon_cut_rate": _frac([r["horizon_cut"] for r in fails]),
+            "fail_first_adjacent_none_rate": _frac([r["first_adjacent_turn"] is None for r in fails]),
+            "outcome": outcome_table(rs)}
+
+
+def _contact_unit(pool: Mapping[str, Any], label: str, difficulty: str, policy: str, random_repeats: int
+                  ) -> dict[str, Any]:
+    out = contact_stage_runs(pool, label, difficulty=difficulty, policies=(policy,), random_repeats=random_repeats)
+    out["runs"] = {k: [_slim(r) for r in v] for k, v in out["runs"].items()}
+    return out
+
+
+def min_condition(theta: float, n_starts: int, teacher_won: Sequence[int], union_won: Sequence[int]
+                  ) -> dict[str, Any]:
+    """The smallest number of starts a deterministic policy must take to reach ``theta`` on ``n_starts`` starts
+    (``ceil(theta n)``), against the starts the teacher won and the starts any baseline repeat won."""
+    from math import ceil
+
+    need = ceil(round(theta * n_starts, 9))
+    return {"starts": n_starts, "theta": theta, "need_wins": need, "teacher_won": len(teacher_won),
+            "union_won": len(union_won), "teacher_margin": len(teacher_won) - need,
+            "need_share_of_teacher": _rate(need, len(teacher_won))}
+
+
+def run_contact_anatomy(*, stages: Sequence[str] = CONTACT_STAGES, n_tr: int = 128, n_va: int = 32,
+                        difficulty: str = "prince", policies: Sequence[str] = TACTICS_POLICIES,
+                        random_repeats: int = 4, max_seeds: int | None = None, jobs: int = 1,
+                        keep_runs: bool = False) -> dict[str, Any]:
+    """S39: ``stages`` of the ``difficulty`` Gate ladder (default prince ``k8`` / ``assembly`` / ``contact``; tr
+    ``n_tr`` = the ``g20_s128_v32`` training pool, va ``n_va`` = the 32 evaluation starts) for both seed bands and
+    pooled (``"all"``): ``{"schema", "difficulty", "stages", "sizes", "bands": {band: {stage: {"limit", "theta",
+    "spec", "physics", "policies": {name: summarize_contact}}}}, "compare", "min_condition"}``. Collection and play
+    run in a process pool when ``jobs > 1``; every unit is deterministic, so the result does not depend on
+    ``jobs``."""
+    lad = GATE_LADDERS[difficulty]
+    th = gate_thresholds(difficulty)
+    for lab in stages:
+        if lab not in th:
+            raise ValueError(f"unknown {difficulty} stage {lab!r} (expected one of {tuple(th)})")
+    sizes = {"tr": int(n_tr), "va": int(n_va)}
+    pools = sorted({stage_pool(lab) for lab in stages}, key=lad["pools"].index)
+    cunits = [(band, pool, n) for band, n in sizes.items() if n > 0 for pool in pools]
+    ex = None
+    if jobs > 1:
+        from concurrent.futures import ProcessPoolExecutor
+
+        ex = ProcessPoolExecutor(max_workers=jobs)
+    try:
+        cargs = [(difficulty, band, pool, n, max_seeds) for band, pool, n in cunits]
+        collected = list(ex.map(_collect_unit, *zip(*cargs)) if ex else (_collect_unit(*a) for a in cargs))
+        data = {(band, lab): part[lab] for (band, _p, _n), part in zip(cunits, collected) for lab in part
+                if lab in stages}
+        keys = [(band, lab) for band, n in sizes.items() if n > 0 for lab in stages]
+        pkeys = [(k, pol) for k in keys for pol in policies]
+        pargs = [(data[k], k[1], difficulty, pol, random_repeats) for k, pol in pkeys]
+        played = list(ex.map(_contact_unit, *zip(*pargs)) if ex else (_contact_unit(*a) for a in pargs))
+    finally:
+        if ex is not None:
+            ex.shutdown()
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    for ((band, lab), pol), part in zip(pkeys, played):
+        m = merged.setdefault((band, lab), {"limit": part["limit"], "starts": part["starts"], "seeds": part["seeds"],
+                                             "runs": {}})
+        m["runs"][pol] = part["runs"][pol]
+    bands: dict[str, dict[str, Any]] = {}
+    for (band, lab), m in merged.items():
+        bands.setdefault(band, {})[lab] = m
+    if len(bands) > 1:  # pooled tr + va: start indices offset by the earlier bands' start counts
+        for lab in stages:
+            starts: list[dict[str, Any]] = []
+            seeds: list[int | None] = []
+            runs: dict[str, list[dict[str, Any]]] = {}
+            for band in [b for b in ("tr", "va") if b in bands]:
+                m = bands[band][lab]
+                off = len(starts)
+                starts += m["starts"]
+                seeds += m["seeds"]
+                for pol, rs in m["runs"].items():
+                    runs.setdefault(pol, []).extend({**r, "start": r["start"] + off} for r in rs)
+            bands.setdefault("all", {})[lab] = {"limit": bands["tr" if "tr" in bands else "va"][lab]["limit"],
+                                                "starts": starts, "seeds": seeds, "runs": runs}
+    out: dict[str, Any] = {"schema": CONTACT_SCHEMA, "split_schema": SPLIT_SCHEMA, "difficulty": difficulty,
+                           "gate": lad["gate"], "stages": list(stages), "sizes": sizes,
+                           "policies": list(policies), "random_repeats": random_repeats, "bands": {}}
+    for band, per in bands.items():
+        ob = out["bands"][band] = {}
+        for lab in stages:
+            m = per[lab]
+            ob[lab] = {"limit": m["limit"], "theta": th[lab], "physics": contact_physics(m["starts"]),
+                       "spec": None if band == "all" else data[(band, lab)]["spec"],
+                       "policies": {pol: summarize_contact(m["starts"], rs, th[lab]) for pol, rs in m["runs"].items()},
+                       "start_table": start_table(m["starts"], m["runs"], m["seeds"])}
+            if keep_runs:
+                ob[lab]["starts"] = m["starts"]
+                ob[lab]["runs"] = m["runs"]
+    out["compare"] = contact_compare(out)
+    out["min_condition"] = {band: {lab: min_condition(
+        th[lab], out["bands"][band][lab]["physics"]["starts"],
+        out["bands"][band][lab]["policies"].get("conquest", {}).get("won_starts", []),
+        sorted({s for p in out["bands"][band][lab]["policies"].values() for s in p["won_starts"]}))
+        for lab in stages} for band in out["bands"]}
+    return out
+
+
+def contact_compare(res: Mapping[str, Any]) -> dict[str, Any]:
+    """Stage-to-stage drop per band and policy: win rate, headroom and the Fisher $p$ of each stage against the
+    previous one (``k8 -> assembly -> contact``), plus the physics deltas of the same pair."""
+    out: dict[str, Any] = {}
+    stages = list(res["stages"])
+    for band, per in res["bands"].items():
+        ob = out[band] = {}
+        for a, b in pairwise(stages):
+            pa, pb = per[a], per[b]
+            row: dict[str, Any] = {"policies": {}}
+            for pol in pb["policies"]:
+                if pol not in pa["policies"]:
+                    continue
+                x, y = pa["policies"][pol], pb["policies"][pol]
+                row["policies"][pol] = {
+                    "win": [x["win_rate"], y["win_rate"]], "h": [x["h"], y["h"]],
+                    "delta": None if x["win_rate"] is None or y["win_rate"] is None
+                    else round(y["win_rate"] - x["win_rate"], 4),
+                    "fisher_p": None if not x["runs"] or not y["runs"]
+                    else float(f"{fisher_exact_two_sided(y['won'], y['runs'], x['won'], x['runs']):.3g}")}
+            row["physics"] = {k: [pa["physics"][k], pb["physics"][k]] for k in (
+                "walls_standing_rate", "full_hp_rate", "breach_r3_rate", "ram_owned_rate", "bombard_r3_rate",
+                "melee_r3_mean", "melee_r2_mean", "ranged_r3_mean", "melee_dist_min_mean", "melee_dist_mean_mean",
+                "ai_r3_mean", "force_ratio_r3_mean", "turns_left_mean", "horizon_short_rate")}
+            ob[f"{a}->{b}"] = row
+    return out
+
+
+def format_contact_tables(res: Mapping[str, Any]) -> str:
+    """Markdown: start physics per stage / band, baselines (win, $h$, S37 split, S35 causes, tactics), win rate by
+    stratum for the last stage and the minimum condition."""
+    bands = list(res["bands"])
+    stages = list(res["stages"])
+    lines = [("| 단계·대역 | 시작 | 성벽 없음/고대/중세 | 성벽 서 있음 | 만피 | 공성추 보유·3칸 | 공성탑 3칸 | 투석기 3칸 | "
+              "근접 3칸 / 2칸 / 전체 | 원거리 3칸 / 전체 | 근접 최소·평균 거리 | AI 수비 2칸 / 3칸 | 3칸 병력비 | "
+              "근접 < 수비 | 시작 턴 · 남은 턴 | 지평 부족 |"),
+             "|---|---:|---|---:|---:|---|---:|---:|---|---|---|---|---:|---:|---|---:|"]
+    for lab in stages:
+        for band in bands:
+            p = res["bands"][band][lab]["physics"]
+            wc = p["wall_class"]
+            lines.append(
+                f"| {lab} {band} | {p['starts']} | {_pct(wc['none'])} / {_pct(wc['ancient'])} / {_pct(wc['medieval'])} | "
+                f"{_pct(p['walls_standing_rate'])} | {_pct(p['full_hp_rate'])} | {_pct(p['ram_owned_rate'])} · "
+                f"{_pct(p['ram_r3_rate'])} | {_pct(p['tower_r3_rate'])} | {_pct(p['bombard_r3_rate'])} | "
+                f"{_num(p['melee_r3_mean'])} / {_num(p['melee_r2_mean'])} / {_num(p['melee_total_mean'])} | "
+                f"{_num(p['ranged_r3_mean'])} / {_num(p['ranged_total_mean'])} | "
+                f"{_num(p['melee_dist_min_mean'])} · {_num(p['melee_dist_mean_mean'])} | "
+                f"{_num(p['ai_r2_mean'])} / {_num(p['ai_r3_mean'])} | {_num(p['force_ratio_r3_mean'])} | "
+                f"{_pct(p['melee_lt_ai_rate'])} | {_num(p['start_turn_mean'])} · {_num(p['turns_left_mean'])} | "
+                f"{_pct(p['horizon_short_rate'])} |")
+    lines += ["", "| 단계·대역·정책 | 정복률 | $h_s$ | S37 `1`/`2`/`12`/`3`/`0` | ①계 · ②계 | S35 " +
+              " / ".join(f"`{k.split('_')[0]}`" for k in FAIL_CAUSES) + " | 80턴 지평 | MOVE_AWAY | 4..8 이동 중 C | "
+              "pingpong | 원거리 ATK |",
+              "|---|---:|---:|---|---|---|---:|---:|---:|---:|---:|"]
+    for lab in stages:
+        for band in bands:
+            for pol, s in res["bands"][band][lab]["policies"].items():
+                sp, s35, tc = s["split"], s["s35"], s["tactics"]
+                lines.append(
+                    f"| {lab} {band} {pol} | {_pct(s['win_rate'])} ({s['won']}/{s['runs']}) | {_num(s['h'])} | "
+                    + " / ".join(str(sp["causes"][k]) for k in ("1_vanguard_burnt", "2_followup_stall", "12_both",
+                                                                "3_contact_no_capture", "0_no_melee"))
+                    + f" | {_pct(sp['flags']['vanguard_burn'])} · {_pct(sp['flags']['followup_fail'])} | "
+                    + " / ".join(str(s35["causes"][k]) for k in FAIL_CAUSES)
+                    + f" | {_pct(s35['horizon_share_of_fails'])} | {_pct(tc['melee_adj']['MOVE_AWAY'])} | "
+                    f"{_pct(tc['march_by_dist']['4..8']['closer_of_moves'])} | {_pct(tc['pingpong_rate'])} | "
+                    f"{_pct(tc['ranged_atk_rate'])} |")
+    last = stages[-1]
+    lines += ["", f"| `{last}` 층 (대역·정책) | " + " | ".join(CONTACT_STRATA) + " |",
+              "|---|" + "---|" * len(CONTACT_STRATA)]
+    for band in bands:
+        for pol, s in res["bands"][band][last]["policies"].items():
+            cells = []
+            for key in CONTACT_STRATA:
+                cells.append("; ".join(f"{v} {_pct(c['win_rate'])} ({c['won']}/{c['runs']})"
+                                       for v, c in s["strata"][key].items()))
+            lines.append(f"| {band} {pol} | " + " | ".join(cells) + " |")
+    lines += ["", f"| `{last}` 결과 구간 (대역·정책) | " + " | ".join(OUTCOME_BINS) + " |",
+              "|---|" + "---|" * len(OUTCOME_BINS)]
+    for band in bands:
+        for pol, s in res["bands"][band][last]["policies"].items():
+            lines.append(f"| {band} {pol} | " + " | ".join(
+                "; ".join(f"{v} {_pct(c['win_rate'])} ({c['won']}/{c['runs']})" for v, c in s["outcome"][k].items())
+                for k in OUTCOME_BINS) + " |")
+    pols = list(res["policies"])
+    lines += ["", "| 대역·구간 | " + " | ".join(f"{p} 정복률 (Fisher $p$)" for p in pols) + " |",
+              "|---|" + "---|" * len(pols)]
+    for band, per in res["compare"].items():
+        for pair, row in per.items():
+            cells = []
+            for pol in pols:
+                c = row["policies"].get(pol)
+                cells.append("—" if c is None else f"{_pct(c['win'][0])} → {_pct(c['win'][1])} ({_num(c['fisher_p'])})")
+            lines.append(f"| {band} {pair} | " + " | ".join(cells) + " |")
+    if "va" in res["bands"]:
+        lines += ["", f"| va `{last}` 시작 | 시드 | 턴 · 남은 턴 | 근접 3칸 / 2칸 · 최소 거리 | 원거리 3칸 | AI 수비 3칸 | "
+                  "공성추 3칸 | " + " | ".join(pols) + " |",
+                  "|---:|---:|---|---|---:|---:|---:|" + "---:|" * len(pols)]
+        for row in res["bands"]["va"][last]["start_table"]:
+            lines.append(f"| {row['start']} | {_num(row['seed'])} | {row['turn']} · {row['turns_left']}"
+                         f"{' ⏳' if row['horizon_short'] else ''} | {row['melee_r3']} / {row['melee_r2']} · "
+                         f"{_num(row['melee_dist_min'])} | {row['ranged_r3']} | {row['ai_r3']} | {row['ram_r3']} | "
+                         + " | ".join("{}/{}".format(*row["wins"][p]) if p in row["wins"] else "—" for p in pols)
+                         + " |")
+    lines += ["", "| 대역·단계 | 시작 | 통과선 | 필요 승리 시작점 | 교사 승리 시작점 | 기준선 합집합 | 교사 여유 |",
+              "|---|---:|---:|---:|---:|---:|---:|"]
+    for band, per in res["min_condition"].items():
+        for lab, mc in per.items():
+            lines.append(f"| {band} {lab} | {mc['starts']} | {mc['theta']} | {mc['need_wins']} | {mc['teacher_won']} | "
+                         f"{mc['union_won']} | {mc['teacher_margin']:+d} |")
+    return "\n".join(lines) + "\n"
+
+
+def _contact_main(args: argparse.Namespace) -> int:
+    diff = args.difficulty or "prince"
+    if diff not in GATE_LADDERS:
+        raise SystemExit(f"--contact-anatomy supports {tuple(GATE_LADDERS)}, got {diff!r}")
+    stages = [x.strip() for x in args.contact_stages.split(",") if x.strip()]
+    known = [lab for lab, _, _ in gate_stages(diff)]
+    bad = [x for x in stages if x not in known]
+    if bad or not stages:
+        raise SystemExit(f"unknown --contact-stages {bad or stages!r} for {diff}; expected some of {known}")
+    res = run_contact_anatomy(stages=stages, n_tr=args.gate_n_tr, n_va=args.gate_n_va, difficulty=diff,
+                              policies=[x.strip() for x in args.gate_policies.split(",") if x.strip()],
+                              random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds, jobs=args.jobs,
+                              keep_runs=args.gate_keep_runs)
+    sys.stdout.write(format_contact_tables(res))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
