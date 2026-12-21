@@ -30,7 +30,8 @@ from sim.snapshot_pool import (
     play_to_siege_ladder,
     siege_contact,
 )
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_CAP = 1_400_003  # conquest line takes an AI capital on T47 (prince, medieval)
 SEED_NONE = 1_400_000  # no capture by T80
@@ -219,8 +220,9 @@ def test_compare_json_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str],
 
 # ---------------------------------------------------------------- ④ deity 90/90 fingerprints
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

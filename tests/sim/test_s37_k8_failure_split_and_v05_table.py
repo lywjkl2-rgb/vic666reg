@@ -51,6 +51,7 @@ from sim.siege_anatomy import (
     v05_recommendations,
 )
 from sim.snapshot_pool import dumps
+from tests.sim.deity_fp import DeityFingerprints
 
 
 def _sha(b: bytes) -> str:
@@ -79,6 +80,7 @@ def _trace(env: Any, snap: Any, cid: int, wrap: bool, policy: str, rep: int = 1)
 
 # ---------------------------------------------------------------- ① failure split: read only, backward compatible
 @pytest.mark.parametrize("policy", ["conquest", "eps50", "random"])
+@pytest.mark.slow
 def test_split_keeps_the_trajectory_and_the_observation(policy: str) -> None:
     pool = _prince_k8()
     snap, cid = pool["snaps"][0], pool["cids"][0]
@@ -125,6 +127,7 @@ def test_split_rollout_extends_tactical_rollout_only_by_split() -> None:
                 assert s["cause"] in SPLIT_CAUSES
 
 
+@pytest.mark.slow
 def test_run_failure_split_is_run_tactical_geometry_plus_split() -> None:
     pool = _prince_k8()
     pols = ("conquest", "eps50")
@@ -216,6 +219,7 @@ def test_v05_table_arithmetic() -> None:
     assert "| gate_h assembly (0.14) | conquest |" in out and "| gate_h k8 (0.47) |" in out
 
 
+@pytest.mark.slow
 def test_v05_bundle_uninstalls_and_keeps_the_state_hash() -> None:
     pool = _prince_k8()
     snap, cid = pool["snaps"][1], pool["cids"][1]
@@ -230,6 +234,7 @@ def test_v05_bundle_uninstalls_and_keeps_the_state_hash() -> None:
         assert _trace(env, snap, cid, False, "eps25", 0) == plain
 
 
+@pytest.mark.slow
 def test_run_v05_gate_table_small_is_deterministic() -> None:
     kw: dict[str, Any] = {"stages": (("prince", "k8"),), "sizes": {"prince": (1, 1)}, "policies": ("conquest",)}
     a = run_v05_gate_table(**kw)
@@ -269,18 +274,15 @@ def test_emperor_budget_synced_and_a36_proposal_overlap() -> None:
 
 # ---------------------------------------------------------------- ③ rules / fingerprints untouched
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_legacy_and_default_bundle_unchanged(stage: str) -> None:
-    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
-    from tests.sim.test_s33_v04_default_bundle import (
-        DEFAULT_FINGERPRINTS,
-        _digest,
-        _keyless_env,
-    )
+@pytest.mark.slow
+def test_deity_fingerprints_legacy_and_default_bundle_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
+    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
+    from tests.sim.test_s33_v04_default_bundle import DEFAULT_FINGERPRINTS
 
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n and digest == want  # legacy: 2 policies x n seeds
-    assert _digest(_keyless_env(stage), n) == DEFAULT_FINGERPRINTS[stage]  # v0.4 default bundle
+    assert deity_fp.bundle(stage) == DEFAULT_FINGERPRINTS[stage]  # v0.4 default bundle
 
 
 # ---------------------------------------------------------------- ④ CLI + CRLF-safe digest
@@ -289,6 +291,7 @@ def _crlf_safe(b: bytes) -> None:
     assert _sha(lf) == _sha(lf.replace(b"\n", b"\r\n"))
 
 
+@pytest.mark.slow
 def test_split_cli_smoke_and_crlf_safe_digest(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out = tmp_path / "split.json"
     assert siege_anatomy.main(["--failure-split", "--tactics-stage", "k8", "--gate-n-tr", "0", "--gate-n-va", "2",
@@ -303,6 +306,7 @@ def test_split_cli_smoke_and_crlf_safe_digest(tmp_path: Path, capsys: pytest.Cap
         siege_anatomy.main(["--failure-split", "--tactics-stage", "k9"])
 
 
+@pytest.mark.slow
 def test_v05_cli_smoke_and_crlf_safe_digest(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out = tmp_path / "v05.json"
     assert siege_anatomy.main(["--v05-gate-table", "--v05-stages", "prince/k8", "--v05-sizes-from-gate-n",

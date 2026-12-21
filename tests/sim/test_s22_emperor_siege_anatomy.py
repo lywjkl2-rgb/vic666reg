@@ -30,7 +30,8 @@ from sim.siege_anatomy import (
     seeds_needed,
 )
 from sim.snapshot_pool import dumps, play_to_capture_countdown, play_to_siege_contact
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_CAP = 1_600_010  # the conquest line takes an AI capital on T42 (emperor, medieval)
 SEED_MED = 1_600_034  # first public assembly (4 units within 2) on T72, behind medieval walls 200/200
@@ -177,6 +178,7 @@ def test_emperor_run_cliff_is_deterministic_and_additive() -> None:
 
 
 # ---------------------------------------------------------------- ③ collection yield (additive)
+@pytest.mark.slow
 def test_yield_stats_are_additive_and_exact() -> None:
     kw = {"difficulty": "emperor", "seed_start": 1_600_008, "max_seeds": 4}
     plain, ptgt = collect_countdown_snapshots(n=5, **kw)
@@ -222,8 +224,9 @@ def test_yield_json_cli(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> No
 
 # ---------------------------------------------------------------- ④ deity 90/90 fingerprints
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

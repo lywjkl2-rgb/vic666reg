@@ -33,7 +33,8 @@ from sim.obs_audit import (
 )
 from sim.random_agent import VICRandomPolicy
 from sim.world import PLAYER
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 BUNDLE_FINGERPRINTS = {  # S29 §4: expected deity 90/90 values of nearest_14_10 + cap_reserve_1 (B) / _2 (C), not in effect
     "ancient": {"B": "c4f8b37074ed2bb6cd5752e8", "C": "c4f8b37074ed2bb6cd5752e8"},  # == S28 nearest (no change)
@@ -176,6 +177,7 @@ def test_step_counter_is_deterministic() -> None:
 
 
 # ---------------------------------------------------------------- audit-only env (expected bundle fingerprints)
+@pytest.mark.slow
 def test_cities_layout_env_changes_only_the_cities_rows() -> None:
     base = Civ6EraEnv({"stage": "medieval", "difficulty": "deity", **LEGACY_OBS_LAYOUTS})
     envs = {lay: CitiesLayoutEnv({"stage": "medieval", "difficulty": "deity"}, cities_layout=lay)
@@ -204,6 +206,7 @@ def test_cities_layout_env_changes_only_the_cities_rows() -> None:
         CitiesLayoutEnv({"stage": "medieval"}, cities_layout="D")
 
 
+@pytest.mark.slow
 def test_bundle_fingerprint_ancient_is_unchanged() -> None:
     n, want = DEITY_FINGERPRINTS["ancient"]
     assert stage_fingerprint("ancient", n, cities_layout="B") == want
@@ -219,8 +222,9 @@ def test_default_layout_is_the_v04_bundle() -> None:
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

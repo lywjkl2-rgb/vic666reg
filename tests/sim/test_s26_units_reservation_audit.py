@@ -31,7 +31,8 @@ from sim.obs_audit import (
     trace_turn_from_snapshot,
 )
 from sim.snapshot_pool import play_to_siege_contact
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_CLEAN = 1_400_003  # prince k=1: 9 own units at the capture
 SEED_FULL = 1_400_006  # prince k=1: 31 own units at the capture, 2 enemies next to the target cut by layout A
@@ -161,8 +162,9 @@ def test_slot_compare_cli(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> 
 
 # ---------------------------------------------------------------- ④ deity 90/90 fingerprints
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

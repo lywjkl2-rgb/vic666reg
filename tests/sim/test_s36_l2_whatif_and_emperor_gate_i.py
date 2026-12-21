@@ -56,6 +56,7 @@ from sim.siege_anatomy import (
 )
 from sim.snapshot_pool import dumps
 from sim.world import PLAYER
+from tests.sim.deity_fp import DeityFingerprints
 
 HOOK_NAMES = {"_units_heal_reset", "_heal_city", "wall_repair_ready"}
 
@@ -96,6 +97,7 @@ def _clean(w: Any) -> None:
 
 # ---------------------------------------------------------------- ① R18 / R16 hooks: no leak
 @pytest.mark.parametrize("policy", ["conquest", "eps50"])
+@pytest.mark.slow
 def test_none_arm_keeps_the_state_hash_trajectory_and_arms_do_not_leak(policy: str) -> None:
     pool = _king_assembly()
     snap, cid = pool["snaps"][0], pool["cids"][0]
@@ -226,6 +228,7 @@ def test_summarize_l2_arm_arithmetic_and_flips() -> None:
     assert "delta" not in summarize_l2_arm(base)
 
 
+@pytest.mark.slow
 def test_run_l2_whatif_is_deterministic_and_jobs_independent() -> None:
     kw: dict[str, Any] = {"scenarios": ("king_assembly", "deity_t80"), "n_tr": 1, "n_va": 0,
                           "relay_policies": ("conquest",), "deity_policies": ("conquest",), "deity_seeds": [0]}
@@ -301,6 +304,7 @@ def test_emperor_n128_pool_offsets_disjoint() -> None:
                 assert gate_pool_seed(diff, band, pool) == gate_pool_seed(diff, band, pool, 32 if band == "tr" else 16)
 
 
+@pytest.mark.slow
 def test_emperor_hp150_pool_matches_rl_relay(tmp_path: Path) -> None:
     from rl.relay import generate, load_pool
     from sim.snapshot_pool import siege_contact
@@ -348,18 +352,15 @@ def test_probe_stages_are_read_only_extras() -> None:
 
 # ---------------------------------------------------------------- ③ rules / fingerprints untouched
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_legacy_and_default_bundle_unchanged(stage: str) -> None:
-    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
-    from tests.sim.test_s33_v04_default_bundle import (
-        DEFAULT_FINGERPRINTS,
-        _digest,
-        _keyless_env,
-    )
+@pytest.mark.slow
+def test_deity_fingerprints_legacy_and_default_bundle_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
+    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
+    from tests.sim.test_s33_v04_default_bundle import DEFAULT_FINGERPRINTS
 
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n and digest == want  # legacy: 2 policies x n seeds
-    assert _digest(_keyless_env(stage), n) == DEFAULT_FINGERPRINTS[stage]  # v0.4 default bundle
+    assert deity_fp.bundle(stage) == DEFAULT_FINGERPRINTS[stage]  # v0.4 default bundle
 
 
 def test_heal_and_wall_repair_constants_stay_v04() -> None:

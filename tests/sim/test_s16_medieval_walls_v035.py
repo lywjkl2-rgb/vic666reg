@@ -26,6 +26,7 @@ from sim.replay_inspector import builtin_policy
 from sim.rules import load_rules
 from sim.snapshot_pool import LADDER_BANDS, play_to_era_relay, play_to_siege_ladder
 from sim.world import PLAYER
+from tests.sim.deity_fp import DeityFingerprints
 from tests.sim.test_rules import _settle_capital
 from tests.sim.test_s03_classical import _cap, _tech
 
@@ -172,8 +173,9 @@ def _stage_digest(stage: str, n: int) -> tuple[str, dict[str, str]]:
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

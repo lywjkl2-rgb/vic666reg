@@ -49,6 +49,7 @@ from sim.siege_anatomy import (
     seeds_needed,
 )
 from sim.snapshot_pool import dumps
+from tests.sim.deity_fp import DeityFingerprints
 
 
 def _sha(b: bytes) -> str:
@@ -164,6 +165,7 @@ def test_filtered_search_is_prefix_consistent(difficulty: str) -> None:
 
 
 # ---------------------------------------------------------------- ② horizon what-if arithmetic
+@pytest.mark.slow
 def test_horizon_split_and_yield_arithmetic() -> None:
     res = _small()
     assert res["schema"] == HORIZON_SCHEMA and res["whatif_stages"] == ["assembly", "contact"]
@@ -284,18 +286,15 @@ def test_horizon_whatif_deterministic_across_jobs_and_validates() -> None:
 
 # ---------------------------------------------------------------- ③ rules / fingerprints untouched
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_legacy_and_default_bundle_unchanged(stage: str) -> None:
-    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
-    from tests.sim.test_s33_v04_default_bundle import (
-        DEFAULT_FINGERPRINTS,
-        _digest,
-        _keyless_env,
-    )
+@pytest.mark.slow
+def test_deity_fingerprints_legacy_and_default_bundle_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
+    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
+    from tests.sim.test_s33_v04_default_bundle import DEFAULT_FINGERPRINTS
 
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n and digest == want  # legacy: 2 policies x n seeds
-    assert _digest(_keyless_env(stage), n) == DEFAULT_FINGERPRINTS[stage]  # v0.4 default bundle
+    assert deity_fp.bundle(stage) == DEFAULT_FINGERPRINTS[stage]  # v0.4 default bundle
 
 
 # ---------------------------------------------------------------- ④ CLI + CRLF-safe digest
@@ -304,6 +303,7 @@ def _crlf_safe(b: bytes) -> None:
     assert _sha(lf) == _sha(lf.replace(b"\n", b"\r\n"))
 
 
+@pytest.mark.slow
 def test_horizon_cli_smoke_and_crlf_safe_digest(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out = tmp_path / "horizon.json"
     assert siege_anatomy.main(["--horizon-whatif", "--contact-stages", "assembly,contact", "--gate-n-tr", "1",

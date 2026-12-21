@@ -24,7 +24,8 @@ from sim.hexgrid import DIRS
 from sim.obs_audit import audit_capture_obs, main, summarize_audit, trace_capture_window
 from sim.snapshot_pool import play_to_capture_countdown
 from sim.world import MK_ATTACK_CITY
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_CLEAN = 1_400_003  # prince: capital taken on T47, 9 own units -> every visible foreign unit listed
 SEED_FULL = 1_400_006  # prince: capital taken on T48 with 31 own units -> the 24 rows hold own units only
@@ -131,8 +132,9 @@ def test_audit_cli(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
 
 # ---------------------------------------------------------------- ⑤ deity 90/90 fingerprints
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

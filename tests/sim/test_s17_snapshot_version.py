@@ -24,7 +24,8 @@ from sim.snapshot_pool import (
     play_to_era_relay,
     snapshot_contract_version,
 )
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 
 def _snap(stage: str = "classical", seed: int = 3, steps: int = 40, difficulty: str = "deity") -> dict[str, Any]:
@@ -165,8 +166,9 @@ def test_pool_contract_versions_and_mixing(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------- deity 90/90 fingerprints
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged_by_tag(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged_by_tag(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want

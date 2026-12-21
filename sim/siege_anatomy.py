@@ -793,7 +793,22 @@ def main(argv: list[str] | None = None) -> int:
                     help="S40: comma list of Gate difficulties (first = the comparison base)")
     ap.add_argument("--horizon-no-measure", action="store_true",
                     help="S40: skip the measured filtered pools (re-filter + yield estimate only)")
+    ap.add_argument("--pool-cache", default=None, metavar="PATH",
+                    help="S41: store the collected Gate pools in PATH (.gz = gzip) and reuse them on the next run "
+                         "(--gate-anatomy, --failure-split, --v05-gate-table, --contact-anatomy, --horizon-whatif, "
+                         "--v05-horizon-table); the output is the same with or without it")
+    ap.add_argument("--v05-max-turn", default="79",
+                    help="S41: --v05-gate-table pool search cap: an int, 'pool:turn,...' (others 79) or 'horizon' "
+                         "(80 - limit + 1 per non-countdown stage)")
+    ap.add_argument("--v05-horizon-table", action="store_true",
+                    help="S41: read-only CONTRACT v0.5 (R16 + R18) x horizon filter (max_turn 80 - limit + 1) pass "
+                         "line table on --v05-horizon-stages of --difficulty (default king), sizes --gate-n-tr / "
+                         "--gate-n-va")
+    ap.add_argument("--v05-horizon-stages", default=",".join(V05_HORIZON_STAGES))
+    ap.add_argument("--v05-horizon-policies", default=",".join(V05_HORIZON_POLICIES))
     args = ap.parse_args(argv)
+    if args.v05_horizon_table:
+        return _v05_horizon_main(args)
     if args.horizon_whatif:
         return _horizon_main(args)
     if args.contact_anatomy:
@@ -2721,13 +2736,15 @@ def run_gate_anatomy(*, difficulty: str = "king", n_tr: int = 64, n_va: int = 32
                      pools: Sequence[str] | None = None, policies: Sequence[str] = GATE_POLICIES,
                      layouts: Sequence[str] = ("legacy", "bundle"), random_repeats: int = 4,
                      max_seeds: int | None = None, jobs: int = 1, keep_runs: bool = False,
-                     extra_limits: Mapping[str, Sequence[int]] | None = None) -> dict[str, Any]:
+                     extra_limits: Mapping[str, Sequence[int]] | None = None,
+                     pool_cache: str | PoolCache | None = None) -> dict[str, Any]:
     """S34: the whole Gate ladder of ``difficulty`` (king = Gate-H, prince = Gate-G) for both seed bands:
     ``{"schema", "difficulty", "tr": {stage: {"limit", "physics", "policies", "yield", "spec"}}, "va": ...,
     "cliff": gate_cliff(...)}``. Work runs in two phases -- collect each (band, pool), then play each
     (band, stage, layout, policy) -- in a process pool when ``jobs > 1``; every unit is deterministic and
     independent, so the result does not depend on ``jobs``. ``extra_limits`` (``{stage: [turns, ...]}``) also plays
-    those relay deadlines (keys ``"conquest@30/legacy"``, ...); ``limit`` and the cliff table stay on the Gate's."""
+    those relay deadlines (keys ``"conquest@30/legacy"``, ...); ``limit`` and the cliff table stay on the Gate's.
+    S41: ``pool_cache`` (a path or :class:`PoolCache`) stores / reuses the collected pools; same result."""
     lad = GATE_LADDERS[difficulty]
     units = [(band, pool, n) for band, n in (("tr", n_tr), ("va", n_va)) if n > 0 for pool in (pools or lad["pools"])]
     ex = None
@@ -2737,7 +2754,7 @@ def run_gate_anatomy(*, difficulty: str = "king", n_tr: int = 64, n_va: int = 32
         ex = ProcessPoolExecutor(max_workers=jobs)
     try:
         cargs = [(difficulty, band, pool, n, max_seeds) for band, pool, n in units]
-        collected = list(ex.map(_collect_unit, *zip(*cargs)) if ex else (_collect_unit(*a) for a in cargs))
+        collected = collect_gate_pools(cargs, ex, pool_cache)
         stage_pools = [(band, label, data) for (band, _p, _n), part in zip(units, collected)
                        for label, data in part.items()]
         lims = {label: _stage_limits(difficulty, label, extra_limits) for _b, label, _d in stage_pools}
@@ -2916,7 +2933,7 @@ def _gate_main(args: argparse.Namespace) -> int:
     res = run_gate_anatomy(difficulty=diff, n_tr=args.gate_n_tr, n_va=args.gate_n_va, pools=pools, policies=pols,
                            layouts=layouts, random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds,
                            jobs=args.jobs, keep_runs=args.gate_keep_runs,
-                           extra_limits=parse_extra_limits(args.gate_extra_limits))
+                           extra_limits=parse_extra_limits(args.gate_extra_limits), pool_cache=args.pool_cache)
     sys.stdout.write(format_gate_tables(res))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
@@ -4406,22 +4423,26 @@ def recommend_threshold(theta: float, teacher_none: float | None, teacher_v05: f
     return float(np.floor(round(theta * teacher_v05 / teacher_none * 100, 6)) / 100)
 
 
-def _v05_collect(difficulty: str, band: str, pool: str, n: int, max_seeds: int | None) -> dict[str, Any]:
-    return collect_gate_pool(difficulty, band, pool, n, max_seeds=max_seeds)
-
-
 def run_v05_gate_table(*, stages: Sequence[tuple[str, str]] = V05_GATE_STAGES,
                        sizes: Mapping[str, tuple[int, int]] | None = None, policies: Sequence[str] = ("conquest",
                                                                                                      "eps25"),
                        random_repeats: int = 4, max_seeds: Mapping[str, int] | None = None, jobs: int = 1,
-                       keep_runs: bool = False) -> dict[str, Any]:
+                       keep_runs: bool = False, max_turn: int | str | Mapping[str, int] = 79,
+                       pool_cache: str | PoolCache | None = None) -> dict[str, Any]:
     """S37: every start of each Gate pool in ``stages`` (both seed bands, legacy env, Gate deadline) per policy under
     :data:`V05_ARMS` (S36 :func:`l2_relay_rollout`), summarised per band and pooled (tr + va) with the Gate pass line
     ``theta`` and the headroom $h = \\mathrm{win} / \\theta$. Deterministic; independent of ``jobs``.
     ``max_seeds`` overrides the Gate budget per difficulty (e.g. ``{"emperor": 4200}``; S36: the old emperor
-    countdown budget 2240 filled only 23 / 32, S38: the default is now the A36 ``max(130 n, 4200)``)."""
+    countdown budget 2240 filled only 23 / 32, S38: the default is now the A36 ``max(130 n, 4200)``).
+
+    S41 (opt-in; the defaults give the S37 result byte for byte): ``max_turn`` is the :func:`collect_gate_pool`
+    search cap -- one int for every pool, ``{pool: turn}`` (missing pools keep 79) or ``"horizon"`` (the CONTRACT
+    v0.5 what-if :func:`horizon_max_turn` of each non-countdown stage: king ``assembly`` 59, ``contact`` 51). Any cap
+    other than 79 is recorded as ``res["max_turn"]`` and ``row["max_turn"]``. ``pool_cache`` stores / reuses the
+    collected pools (a path or :class:`PoolCache`; same result)."""
     sz = {**V05_SIZES, **(sizes or {})}
     ms = dict(max_seeds or {})
+    caps = v05_max_turns(stages, max_turn)
     ex = None
     if jobs > 1:
         from concurrent.futures import ProcessPoolExecutor
@@ -4430,8 +4451,8 @@ def run_v05_gate_table(*, stages: Sequence[tuple[str, str]] = V05_GATE_STAGES,
     try:
         cunits = sorted({(d, band, stage_pool(lab), n) for d, lab in stages
                          for band, n in zip(("tr", "va"), sz[d]) if n > 0})
-        cargs = [(d, band, pool, n, ms.get(d)) for d, band, pool, n in cunits]
-        collected = list(ex.map(_v05_collect, *zip(*cargs)) if ex and cargs else (_v05_collect(*a) for a in cargs))
+        cargs = [(d, band, pool, n, ms.get(d), caps.get((d, pool), 79)) for d, band, pool, n in cunits]
+        collected = collect_gate_pools(cargs, ex, pool_cache)
         pools = {(d, band, pool): part for (d, band, pool, _n), part in zip(cunits, collected)}
         units = [(d, lab, band, pol, arm) for d, lab in stages for band, n in zip(("tr", "va"), sz[d]) if n > 0
                  for pol in policies for arm in V05_ARMS]
@@ -4450,6 +4471,8 @@ def run_v05_gate_table(*, stages: Sequence[tuple[str, str]] = V05_GATE_STAGES,
             row: dict[str, Any] = {"difficulty": d, "gate": GATE_LADDERS[d]["gate"], "stage": lab, "theta": theta,
                                    "limit": gate_stage_limit(d, lab), "probe": is_probe_stage(d, lab), "policy": pol,
                                    "bands": {}}
+            if caps.get((d, stage_pool(lab)), 79) != 79:
+                row["max_turn"] = int(caps[(d, stage_pool(lab))])
             for band in [*bands, "all"]:
                 sel = bands if band == "all" else [band]
                 base = [r for b in sel for r in runs[(d, lab, b, pol, "none")]]
@@ -4470,6 +4493,8 @@ def run_v05_gate_table(*, stages: Sequence[tuple[str, str]] = V05_GATE_STAGES,
                            "yield": {f"{d}/{b}/{p}": {k: v["stats"] for k, v in part.items()}
                                      for (d, b, p), part in pools.items()}}
     res["recommend"] = v05_recommendations(rows)
+    if any(v != 79 for v in caps.values()):
+        res["max_turn"] = {f"{d}/{p}": int(v) for (d, p), v in sorted(caps.items()) if v != 79}
     if keep_runs:
         res["runs"] = {"/".join(u): rs for u, rs in runs.items()}
     return res
@@ -4565,7 +4590,8 @@ def _split_main(args: argparse.Namespace) -> int:
     for band, n in (("tr", args.gate_n_tr), ("va", args.gate_n_va)):
         if n <= 0:
             continue
-        data = collect_gate_pool(diff, band, stage_pool(label), n, max_seeds=args.gate_max_seeds)[label]
+        data = collect_gate_pools([(diff, band, stage_pool(label), n, args.gate_max_seeds)],
+                                  pool_cache=args.pool_cache)[0][label]
         res[band] = run_failure_split(data, label, difficulty=diff, policies=pols, random_repeats=args.gate_repeats,
                                       layout=args.tactics_layout)
     sys.stdout.write(format_tactics_table(res))
@@ -4590,10 +4616,15 @@ def _v05_main(args: argparse.Namespace) -> int:
         if x.strip():
             d, _, v = x.partition(":")
             ms[d.strip()] = int(v)
+    try:
+        cap = parse_max_turn(args.v05_max_turn)
+        v05_max_turns(stages, cap)
+    except ValueError as e:
+        raise SystemExit(f"--v05-max-turn: {e}") from None
     res = run_v05_gate_table(stages=stages, sizes=sizes, policies=[x.strip() for x in args.v05_policies.split(",")
                                                                    if x.strip()],
                              random_repeats=args.gate_repeats, max_seeds=ms, jobs=args.jobs,
-                             keep_runs=args.gate_keep_runs)
+                             keep_runs=args.gate_keep_runs, max_turn=cap, pool_cache=args.pool_cache)
     sys.stdout.write(format_v05_table(res))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
@@ -4907,7 +4938,8 @@ def min_condition(theta: float, n_starts: int, teacher_won: Sequence[int], union
 def run_contact_anatomy(*, stages: Sequence[str] = CONTACT_STAGES, n_tr: int = 128, n_va: int = 32,
                         difficulty: str = "prince", policies: Sequence[str] = TACTICS_POLICIES,
                         random_repeats: int = 4, max_seeds: int | None = None, jobs: int = 1,
-                        keep_runs: bool = False, max_turn: int = 79, with_yield: bool = False) -> dict[str, Any]:
+                        keep_runs: bool = False, max_turn: int = 79, with_yield: bool = False,
+                        pool_cache: str | PoolCache | None = None) -> dict[str, Any]:
     """S39: ``stages`` of the ``difficulty`` Gate ladder (default prince ``k8`` / ``assembly`` / ``contact``; tr
     ``n_tr`` = the ``g20_s128_v32`` training pool, va ``n_va`` = the 32 evaluation starts) for both seed bands and
     pooled (``"all"``): ``{"schema", "difficulty", "stages", "sizes", "bands": {band: {stage: {"limit", "theta",
@@ -4917,7 +4949,8 @@ def run_contact_anatomy(*, stages: Sequence[str] = CONTACT_STAGES, n_tr: int = 1
 
     S40 (opt-in, defaults give the S39 result unchanged): ``max_turn`` is the pool search cap of
     :func:`collect_gate_pool` (the ``horizon`` what-if pools), ``with_yield`` adds ``"yield"`` (:func:`pool_yield`)
-    to every tr / va stage entry."""
+    to every tr / va stage entry. S41: ``pool_cache`` (a path or :class:`PoolCache`) stores / reuses the collected
+    pools; the result is the same."""
     lad = GATE_LADDERS[difficulty]
     th = gate_thresholds(difficulty)
     for lab in stages:
@@ -4933,7 +4966,7 @@ def run_contact_anatomy(*, stages: Sequence[str] = CONTACT_STAGES, n_tr: int = 1
         ex = ProcessPoolExecutor(max_workers=jobs)
     try:
         cargs = [(difficulty, band, pool, n, max_seeds, max_turn) for band, pool, n in cunits]
-        collected = list(ex.map(_collect_unit, *zip(*cargs)) if ex else (_collect_unit(*a) for a in cargs))
+        collected = collect_gate_pools(cargs, ex, pool_cache)
         data = {(band, lab): part[lab] for (band, _p, _n), part in zip(cunits, collected) for lab in part
                 if lab in stages}
         keys = [(band, lab) for band, n in sizes.items() if n > 0 for lab in stages]
@@ -5116,7 +5149,7 @@ def _contact_main(args: argparse.Namespace) -> int:
     res = run_contact_anatomy(stages=stages, n_tr=args.gate_n_tr, n_va=args.gate_n_va, difficulty=diff,
                               policies=[x.strip() for x in args.gate_policies.split(",") if x.strip()],
                               random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds, jobs=args.jobs,
-                              keep_runs=args.gate_keep_runs)
+                              keep_runs=args.gate_keep_runs, pool_cache=args.pool_cache)
     sys.stdout.write(format_contact_tables(res))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
@@ -5284,20 +5317,22 @@ def contact_difficulty_compare(base: Mapping[str, Any], cand: Mapping[str, Any])
 def run_horizon_whatif(*, difficulties: Sequence[str] = HORIZON_DIFFICULTIES, stages: Sequence[str] = CONTACT_STAGES,
                        n_tr: int = 128, n_va: int = 32, policies: Sequence[str] = TACTICS_POLICIES,
                        random_repeats: int = 4, max_seeds: int | None = None, jobs: int = 1, measure: bool = True,
-                       keep_runs: bool = False) -> dict[str, Any]:
+                       keep_runs: bool = False, pool_cache: str | PoolCache | None = None) -> dict[str, Any]:
     """S40: for every difficulty, the S39 :func:`run_contact_anatomy` table of ``stages`` (``"base"``, the Gate pools;
     king = the Gate-H ``contact`` baseline table) and, for its non-countdown stages, the ``horizon`` what-if
     (``"whatif"``: per band the ``gate`` / ``full`` / ``short`` split, the yield and, with ``measure``, the filtered
     pool's own table and the prefix check) plus ``"recommend"`` (pooled tr + va teacher) and the first difficulty vs
     each other one (``"compare"``). ``"filtered"`` holds the filtered pools' :func:`run_contact_anatomy` tables.
-    Deterministic for any ``jobs``; read only."""
+    Deterministic for any ``jobs``; read only. S41: ``pool_cache`` stores / reuses every pool (same result)."""
     for d in difficulties:
         if d not in GATE_LADDERS:
             raise ValueError(f"unknown difficulty {d!r} (expected some of {tuple(GATE_LADDERS)})")
+    cache = open_pool_cache(pool_cache)
     sizes = {"tr": int(n_tr), "va": int(n_va)}
     wstages = [lab for lab in stages if stage_pool(lab) != "cd"]
     kw: dict[str, Any] = {"n_tr": n_tr, "n_va": n_va, "policies": policies, "random_repeats": random_repeats,
-                          "max_seeds": max_seeds, "jobs": jobs, "keep_runs": True, "with_yield": True}
+                          "max_seeds": max_seeds, "jobs": jobs, "keep_runs": True, "with_yield": True,
+                          "pool_cache": cache}
     out: dict[str, Any] = {"schema": HORIZON_SCHEMA, "contact_schema": CONTACT_SCHEMA,
                            "difficulties": list(difficulties), "stages": list(stages), "whatif_stages": wstages,
                            "sizes": sizes, "policies": list(policies), "random_repeats": random_repeats,
@@ -5439,8 +5474,395 @@ def _horizon_main(args: argparse.Namespace) -> int:
     res = run_horizon_whatif(difficulties=diffs, stages=stages, n_tr=args.gate_n_tr, n_va=args.gate_n_va,
                              policies=[x.strip() for x in args.gate_policies.split(",") if x.strip()],
                              random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds, jobs=args.jobs,
-                             measure=not args.horizon_no_measure, keep_runs=args.gate_keep_runs)
+                             measure=not args.horizon_no_measure, keep_runs=args.gate_keep_runs,
+                             pool_cache=args.pool_cache)
     sys.stdout.write(format_horizon_tables(res))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+# ============================================================================================ S41
+# (P2) ``--pool-cache``: the Gate start pools are deterministic functions of (difficulty, band, pool, n, budget,
+#      max_turn) and the simulator code, so the collected ``{label: {"snaps", "cids", "stats", "spec"}}`` parts can be
+#      stored once and reused when only the tables change. The cache never changes a result: the reports are byte
+#      for byte the same without a cache, while it is written and when it is reused
+#      (tests/sim/test_s41_pool_cache_and_v05_horizon.py). It is keyed by the simulator code (CRLF-normalised hash of
+#      the rule / world / env sources and data tables) and the snapshot / contract versions; a file written by other
+#      code is ignored and rewritten.
+# (P0) ``run_v05_horizon_table``: CONTRACT v0.5 rule bundle (R16 + R18, ``l2_v05_bundle``) x the ``horizon`` pool
+#      filter (``max_turn = 80 - limit + 1``) on Gate-H (king) ``assembly`` / ``contact``: the four cells
+#      gate/none (= v0.4), gate/v0.5, horizon/none, horizon/v0.5 per policy and band, with h = win / theta, the S35
+#      ``2b`` / ``1b`` causes, the share of wall-less starts whose failure ends behind newly built walls and the
+#      pass-line recommendation. READ ONLY, like S37 / S40.
+
+POOL_CACHE_SCHEMA = "vic666reg.gate_pool_cache/1"
+# The files a pool depends on (the conquest line, the game, the tables). This module is left out on purpose so that
+# editing a report keeps the cache; after changing a collector here (collect_*_snapshots / collect_gate_pool), delete
+# the cache file.
+POOL_CACHE_SOURCES = ("sim/env.py", "sim/world.py", "sim/rules.py", "sim/mapgen.py", "sim/hexgrid.py",
+                      "sim/snapshot_pool.py", "sim/replay_inspector.py", "sim/random_agent.py",
+                      "bridge/classic_policy.py")
+V05_HORIZON_SCHEMA = "vic666reg.v05_horizon_table/1"
+V05_HORIZON_FILTERS = ("gate", "horizon")  # gate = the v0.4 Gate pools (max_turn 79); horizon = 80 - limit + 1
+V05_HORIZON_STAGES = ("assembly", "contact")
+V05_HORIZON_POLICIES = ("conquest", "eps25", "eps50")
+V05_HORIZON_CAUSES = ("2b_ram_never_adjacent", "1b_breach_insufficient")
+
+
+def _lf_sha256(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def pool_cache_code_digest() -> str:
+    """CRLF-safe digest of the code and tables a Gate pool depends on (:data:`POOL_CACHE_SOURCES` + ``data/*.json``)
+    and the snapshot / contract versions: a cache file is reused only under the same digest."""
+    from pathlib import Path
+
+    from sim import env as _env
+
+    root = Path(__file__).resolve().parents[1]
+    files = [root / f for f in POOL_CACHE_SOURCES] + sorted((root / "data").glob("*.json"))
+    parts = {str(f.relative_to(root)).replace("\\", "/"): _lf_sha256(f.read_bytes()) for f in files if f.exists()}
+    parts["snapshot_version"] = str(getattr(_env, "_SNAPSHOT_VERSION", ""))
+    parts["contract_version"] = str(getattr(_env, "CONTRACT_VERSION", ""))
+    return _lf_sha256(json.dumps(sorted(parts.items())).encode())[:24]
+
+
+def pool_cache_key(difficulty: str, band: str, pool: str, n: int, max_seeds: int | None = None,
+                   max_turn: int = 79) -> str:
+    """The cache key of one :func:`collect_gate_pool` call: everything that decides its starts (the first seed and
+    the budget are resolved, so a default and an explicit equal budget share one entry)."""
+    seed = gate_pool_seed(difficulty, band, pool, n)
+    budget = max_seeds or gate_pool_budget(difficulty, band, pool, n)
+    return f"{difficulty}/{band}/{pool}/n={int(n)}/seed={int(seed)}/budget={int(budget)}/max_turn={int(max_turn)}"
+
+
+class PoolCache:
+    """S41: a JSON (``.gz`` suffix: gzip) file of collected Gate pools. :meth:`get` / :meth:`put` by
+    :func:`pool_cache_key`; :meth:`save` writes atomically (temp file + rename). Snapshots keep their key order
+    (no ``sort_keys``), so a reused snapshot loads into exactly the same state. ``hits`` / ``misses`` count lookups."""
+
+    def __init__(self, path: str | None = None) -> None:
+        self.path = None if path is None else str(path)
+        self.code = pool_cache_code_digest()
+        self.pools: dict[str, Any] = {}
+        self.hits = 0
+        self.misses = 0
+        self.stale = False
+        if self.path is not None:
+            import os
+
+            if os.path.exists(self.path):
+                doc = self._read(self.path)
+                if doc.get("schema") == POOL_CACHE_SCHEMA and doc.get("code") == self.code:
+                    self.pools = dict(doc.get("pools") or {})
+                else:
+                    self.stale = True
+                    sys.stderr.write(f"[pool-cache] {self.path}: written by other simulator code or schema; "
+                                     "ignored and rebuilt\n")
+
+    @staticmethod
+    def _read(path: str) -> dict[str, Any]:
+        import gzip
+
+        opener: Any = gzip.open if path.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        part = self.pools.get(key)
+        if part is None:
+            self.misses += 1
+        else:
+            self.hits += 1
+        return part
+
+    def put(self, key: str, part: Mapping[str, Any]) -> None:
+        self.pools[key] = part
+
+    def save(self) -> None:
+        if self.path is None:
+            return
+        import gzip
+        import os
+
+        doc = {"schema": POOL_CACHE_SCHEMA, "code": self.code, "pools": self.pools}
+        tmp = f"{self.path}.tmp{os.getpid()}"
+        opener: Any = gzip.open if self.path.endswith(".gz") else open
+        with opener(tmp, "wt", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, self.path)
+
+
+def open_pool_cache(pool_cache: str | PoolCache | None) -> PoolCache | None:
+    """``None`` -> no cache; a path -> :class:`PoolCache` on it; a :class:`PoolCache` -> itself."""
+    if pool_cache is None or isinstance(pool_cache, PoolCache):
+        return pool_cache
+    return PoolCache(str(pool_cache))
+
+
+def collect_gate_pools(cargs: Sequence[Sequence[Any]], ex: Any = None,
+                       pool_cache: str | PoolCache | None = None) -> list[dict[str, Any]]:
+    """:func:`collect_gate_pool` for each ``(difficulty, band, pool, n, max_seeds[, max_turn])`` of ``cargs``, in a
+    process pool ``ex`` when given. With ``pool_cache`` only the pools the cache does not hold are collected (each
+    distinct key once); they are then stored and the file saved. Same parts, same order, either way."""
+    cargs = [tuple(a) for a in cargs]
+    cache = open_pool_cache(pool_cache)
+    if cache is None:
+        return list(ex.map(_collect_unit, *zip(*cargs)) if ex and cargs else (_collect_unit(*a) for a in cargs))
+    keys = [pool_cache_key(*a) for a in cargs]
+    found = {k: cache.get(k) for k in dict.fromkeys(keys)}
+    todo = [(k, a) for k, a in dict(zip(keys, cargs)).items() if found[k] is None]
+    if todo:
+        miss = [a for _k, a in todo]
+        got = list(ex.map(_collect_unit, *zip(*miss)) if ex else (_collect_unit(*a) for a in miss))
+        for (k, _a), part in zip(todo, got):
+            cache.put(k, part)
+            found[k] = part
+        cache.save()
+    return [found[k] for k in keys]
+
+
+def v05_max_turns(stages: Sequence[tuple[str, str]], max_turn: int | str | Mapping[str, int] = 79
+                  ) -> dict[tuple[str, str], int]:
+    """``{(difficulty, pool): search cap}`` of :func:`run_v05_gate_table`'s pools: an int for every pool,
+    ``{pool: turn}`` (others 79) or ``"horizon"`` (:func:`horizon_max_turn` of each non-countdown stage's Gate
+    deadline; countdown pools keep 79)."""
+    out: dict[tuple[str, str], int] = {}
+    for d, lab in stages:
+        pool = stage_pool(lab)
+        if isinstance(max_turn, str):
+            if max_turn != "horizon":
+                raise ValueError(f"unknown max_turn {max_turn!r} (an int, {{pool: turn}} or 'horizon')")
+            cap = 79 if pool == "cd" else horizon_max_turn(gate_stage_limit(d, lab))
+        elif isinstance(max_turn, Mapping):
+            cap = int(max_turn.get(pool, 79))
+        else:
+            cap = int(max_turn)
+        if out.get((d, pool), cap) != cap:
+            raise ValueError(f"conflicting max_turn for {d}/{pool}")
+        out[(d, pool)] = cap
+    return out
+
+
+def parse_max_turn(spec: str) -> int | str | dict[str, int]:
+    """CLI ``--v05-max-turn``: ``"79"`` -> 79, ``"horizon"`` -> ``"horizon"``, ``"assembly:59,contact:51"`` ->
+    ``{"assembly": 59, "contact": 51}``."""
+    spec = str(spec).strip()
+    if spec == "horizon":
+        return spec
+    if ":" not in spec:
+        try:
+            return int(spec)
+        except ValueError:
+            raise ValueError(f"expected an int, 'pool:turn,...' or 'horizon', got {spec!r}") from None
+    out: dict[str, int] = {}
+    for part in spec.split(","):
+        if part.strip():
+            pool, _, v = part.partition(":")
+            try:
+                out[pool.strip()] = int(v)
+            except ValueError:
+                raise ValueError(f"bad 'pool:turn' entry {part!r}") from None
+    return out
+
+
+def _turns_left(r: Mapping[str, Any]) -> int:
+    return EPISODE_TURNS - int(r["turn"]) + 1
+
+
+def summarize_v05_cell(runs: Sequence[Mapping[str, Any] | None], theta: float, limit: int,
+                       base: Sequence[Mapping[str, Any] | None] | None = None) -> dict[str, Any]:
+    """One cell (filter x arm x policy x band) of the v0.5 x horizon table: win rate, ``h = win / theta``,
+    the S35 causes of the failures (``2b`` / ``1b`` share), start walls (standing share), the wall-less starts
+    whose failure ends behind walls the AI built after the start (``new_walls``), the starts with fewer than
+    ``limit`` turns before the 80-turn horizon (``short``) and, against ``base`` (the v0.4 Gate cell), the
+    difference and two-sided Fisher p (different pools: unpaired)."""
+    rs = [r for r in runs if r is not None]
+    n = len(rs)
+    won = sum(1 for r in rs if r["won"])
+    fails = [r for r in rs if not r["won"]]
+    causes = Counter(r["cause"] for r in fails)
+    open_fails = [r for r in fails if int(r["wall_hp"]) <= 0]
+    out: dict[str, Any] = {
+        "runs": n, "won": won, "win_rate": _rate(won, n), "h": headroom(_rate(won, n), theta),
+        "fails": len(fails),
+        "causes": {k: int(causes.get(k, 0)) for k in FAIL_CAUSES},
+        **{f"share_{k.split('_')[0]}": _rate(causes.get(k, 0), len(fails)) for k in V05_HORIZON_CAUSES},
+        "walls_standing_start": _rate(sum(1 for r in rs if int(r["wall_hp"]) > 0), n),
+        "walls_up_end_share_of_fails": _rate(sum(1 for r in fails if r["walls_up_end"]), len(fails)),
+        "open_start_fails": len(open_fails),
+        "new_walls": sum(1 for r in open_fails if r["walls_up_end"]),
+        "new_walls_rate": _rate(sum(1 for r in open_fails if r["walls_up_end"]), len(open_fails)),
+        "short": sum(1 for r in rs if _turns_left(r) < limit),
+        "start_turn_mean": _mean([int(r["turn"]) for r in rs]),
+    }
+    if base is not None:
+        bs = [r for r in base if r is not None]
+        bw = sum(1 for r in bs if r["won"])
+        out["delta_vs_v04"] = None if not n or not bs else round(won / n - bw / len(bs), 4)
+        out["fisher_p_vs_v04"] = fisher_exact_two_sided(bw, len(bs), won, n) if n and bs else None
+    return out
+
+
+def _won_starts(runs: Sequence[Mapping[str, Any] | None]) -> list[int]:
+    """Start indices (one run per start: the deterministic teacher) that the runs won."""
+    return [i for i, r in enumerate(runs) if r is not None and r["won"]]
+
+
+def run_v05_horizon_table(*, difficulty: str = "king", stages: Sequence[str] = V05_HORIZON_STAGES,
+                          n_tr: int = 64, n_va: int = 32, policies: Sequence[str] = V05_HORIZON_POLICIES,
+                          random_repeats: int = 4, max_seeds: int | None = None, jobs: int = 1,
+                          pool_cache: str | PoolCache | None = None) -> dict[str, Any]:
+    """S41 P0 (read only): :func:`run_v05_gate_table` of ``stages`` on the Gate pools (``"gate"``, max_turn 79)
+    and on the ``horizon``-filtered pools (``"horizon"``, :func:`horizon_max_turn`), both arms (``none`` = v0.4,
+    ``l2_v05_bundle`` = R16 + R18). ``cells[stage][filter][arm][policy][band]`` = :func:`summarize_v05_cell` (each
+    against the gate / none cell); ``recommend[stage]`` = teacher (``conquest``, tr + va) $h$ per cell, the
+    headroom-keeping pass line of each cell (:func:`horizon_recommend` against gate / none), the rule and filter
+    ratios and their product next to the measured combined rate, and the va 32 need / teacher margin at the v0.4
+    line. Deterministic; independent of ``jobs`` and of ``pool_cache``."""
+    if difficulty not in GATE_LADDERS:
+        raise ValueError(f"unknown difficulty {difficulty!r} (expected some of {tuple(GATE_LADDERS)})")
+    known = [lab for lab, _, _ in gate_stages(difficulty)]
+    for lab in stages:
+        if lab not in known or stage_pool(lab) == "cd":
+            raise ValueError(f"unknown / countdown stage {lab!r} (expected some of "
+                             f"{[x for x in known if stage_pool(x) != 'cd']})")
+    cache = open_pool_cache(pool_cache)
+    st = [(difficulty, lab) for lab in stages]
+    kw: dict[str, Any] = {"stages": st, "sizes": {difficulty: (int(n_tr), int(n_va))}, "policies": tuple(policies),
+                          "random_repeats": random_repeats, "jobs": jobs, "keep_runs": True, "pool_cache": cache,
+                          "max_seeds": None if max_seeds is None else {difficulty: int(max_seeds)}}
+    tabs = {"gate": run_v05_gate_table(max_turn=79, **kw), "horizon": run_v05_gate_table(max_turn="horizon", **kw)}
+    th = gate_thresholds(difficulty)
+    bands = [b for b, n in (("tr", n_tr), ("va", n_va)) if n > 0]
+    out: dict[str, Any] = {
+        "schema": V05_HORIZON_SCHEMA, "v05_schema": V05_SCHEMA, "difficulty": difficulty,
+        "gate": GATE_LADDERS[difficulty]["gate"], "stages": list(stages), "filters": list(V05_HORIZON_FILTERS),
+        "arms": list(V05_ARMS), "policies": list(policies), "sizes": {"tr": int(n_tr), "va": int(n_va)},
+        "random_repeats": random_repeats,
+        "max_turn": {lab: {"gate": 79, "horizon": horizon_max_turn(gate_stage_limit(difficulty, lab))}
+                     for lab in stages},
+        "cells": {}, "recommend": {}, "yield": {f: tabs[f]["yield"] for f in V05_HORIZON_FILTERS}}
+    for lab in stages:
+        limit, theta = gate_stage_limit(difficulty, lab), th[lab]
+
+        def runs_of(f: str, arm: str, pol: str, band: str, lab: str = lab) -> list[Any]:
+            sel = bands if band == "all" else [band]
+            return [r for b in sel for r in tabs[f]["runs"][f"{difficulty}/{lab}/{b}/{pol}/{arm}"]]
+
+        cs: dict[str, Any] = out["cells"].setdefault(lab, {})
+        for f in V05_HORIZON_FILTERS:
+            for arm in V05_ARMS:
+                for pol in policies:
+                    cs.setdefault(f, {}).setdefault(arm, {})[pol] = {
+                        band: summarize_v05_cell(runs_of(f, arm, pol, band), theta, limit,
+                                                 None if (f, arm) == ("gate", "none") else
+                                                 runs_of("gate", "none", pol, band))
+                        for band in [*bands, "all"]}
+        rec: dict[str, Any] = {"theta": theta, "limit": limit, "cells": {}}
+        if "conquest" in policies:
+            t = {(f, arm): cs[f][arm]["conquest"]["all"]["win_rate"] for f in V05_HORIZON_FILTERS for arm in V05_ARMS}
+            t0 = t[("gate", "none")]
+            for (f, arm), w in t.items():
+                rec["cells"][f"{f}/{arm}"] = {"teacher": w, "h": headroom(w, theta),
+                                              **horizon_recommend(theta, t0, w)}
+            r_rules = None if not t0 or t[("gate", "l2_v05_bundle")] is None else t[("gate", "l2_v05_bundle")] / t0
+            r_filter = None if not t0 or t[("horizon", "none")] is None else t[("horizon", "none")] / t0
+            rec["ratio"] = {
+                "rules_gate": None if r_rules is None else round(r_rules, 4),
+                "filter_none": None if r_filter is None else round(r_filter, 4),
+                "rules_horizon": None if not t[("horizon", "none")] or t[("horizon", "l2_v05_bundle")] is None
+                else round(t[("horizon", "l2_v05_bundle")] / t[("horizon", "none")], 4),
+                "product": None if r_rules is None or r_filter is None else round(r_rules * r_filter, 4),
+                "measured": None if not t0 or t[("horizon", "l2_v05_bundle")] is None
+                else round(t[("horizon", "l2_v05_bundle")] / t0, 4)}
+            if "va" in bands:
+                va: dict[str, Any] = {}
+                for f in V05_HORIZON_FILTERS:
+                    for arm in V05_ARMS:
+                        rs = runs_of(f, arm, "conquest", "va")
+                        starts = sum(1 for r in rs if r is not None)
+                        cond = min_condition(theta, starts, _won_starts(rs), _won_starts(rs))
+                        va[f"{f}/{arm}"] = {k: cond[k] for k in ("starts", "need_wins", "teacher_won",
+                                                                 "teacher_margin")}
+                rec["va"] = va
+        out["recommend"][lab] = rec
+    return out
+
+
+def _cell_txt(c: Mapping[str, Any]) -> str:
+    return f"{_pct(c['win_rate'])} ({_num(c['h'])})"
+
+
+def format_v05_horizon_tables(res: Mapping[str, Any]) -> str:
+    """Markdown: per stage, the four cells (gate / horizon x v0.4 / v0.5) per policy (``tr | va | 합산`` win rate and
+    h), the S35 ``2b`` / ``1b`` shares, walls, and the teacher pass-line recommendation."""
+    pols = res["policies"]
+    bands = [b for b in ("tr", "va") if res["sizes"][b] > 0] + ["all"]
+    cells = [(f, arm) for f in V05_HORIZON_FILTERS for arm in V05_ARMS]
+    name = {("gate", "none"): "gate · v0.4", ("gate", "l2_v05_bundle"): "gate · v0.5",
+            ("horizon", "none"): "horizon · v0.4", ("horizon", "l2_v05_bundle"): "horizon · v0.5"}
+    sep = " \\| "
+    head = " | ".join(f"`{p}` ({sep.join(bands)})" for p in pols)
+    lines: list[str] = []
+    for lab in res["stages"]:
+        rec = res["recommend"][lab]
+        mt = res["max_turn"][lab]
+        lines += [(f"### {res['difficulty']} `{lab}` (θ {rec['theta']}, 마감 {rec['limit']}턴, max_turn "
+                   f"{mt['gate']} → {mt['horizon']})"), "",
+                  f"| 셀 | {head} |",
+                  "|---|" + "---|" * len(pols)]
+        for f, arm in cells:
+            row = [sep.join(_cell_txt(res["cells"][lab][f][arm][p][b]) for b in bands) for p in pols]
+            lines.append(f"| {name[(f, arm)]} | " + " | ".join(row) + " |")
+        lines += ["", "| 셀 (합산) | " + " | ".join(f"`{p}` 2b / 1b · Δ (p)" for p in pols)
+                  + " | 시작 성벽 · 성벽 신축 (교사 실패) | 지평 부족 |",
+                  "|---|" + "---|" * (len(pols) + 2)]
+        for f, arm in cells:
+            parts = []
+            for p in pols:
+                c = res["cells"][lab][f][arm][p]["all"]
+                dp = "—" if "delta_vs_v04" not in c else \
+                    f"{100 * (c['delta_vs_v04'] or 0):+.1f}%p ({_num(c['fisher_p_vs_v04'])})"
+                parts.append(f"{_pct(c['share_2b'])} / {_pct(c['share_1b'])} · {dp}")
+            t = res["cells"][lab][f][arm][pols[0]]["all"]
+            lines.append(f"| {name[(f, arm)]} | " + " | ".join(parts)
+                         + f" | {_pct(t['walls_standing_start'])} · {t['new_walls']}/{t['open_start_fails']} "
+                         f"({_pct(t['new_walls_rate'])}) | {t['short']}/{t['runs']} |")
+        if rec["cells"]:
+            lines += ["", "| 셀 | 교사 (합산) | h | θ′ (교사 h 유지) | va 필요 승리 / 교사 승리 (여유) |",
+                      "|---|---|---|---|---|"]
+            for f, arm in cells:
+                k = f"{f}/{arm}"
+                c = rec["cells"][k]
+                v = (rec.get("va") or {}).get(k)
+                vt = "—" if v is None else f"{v['need_wins']} / {v['teacher_won']} ({v['teacher_margin']:+d})"
+                lines.append(f"| {name[(f, arm)]} | {_pct(c['teacher'])} | {_num(c['h'])} | "
+                             f"{_num(c['theta_keep_h'])} | {vt} |")
+            ra = rec["ratio"]
+            lines += ["", (f"규칙 배율 (gate) {_num(ra['rules_gate'])} · 필터 배율 (v0.4) {_num(ra['filter_none'])} · "
+                           f"곱 {_num(ra['product'])} vs 실측 결합 {_num(ra['measured'])} "
+                           f"(필터 풀 위 규칙 배율 {_num(ra['rules_horizon'])})")]
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def _v05_horizon_main(args: argparse.Namespace) -> int:
+    diff = args.difficulty or "king"
+    stages = [x.strip() for x in args.v05_horizon_stages.split(",") if x.strip()]
+    pols = [x.strip() for x in args.v05_horizon_policies.split(",") if x.strip()]
+    try:
+        res = run_v05_horizon_table(difficulty=diff, stages=stages, n_tr=args.gate_n_tr, n_va=args.gate_n_va,
+                                    policies=pols, random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds,
+                                    jobs=args.jobs, pool_cache=args.pool_cache)
+    except ValueError as e:
+        raise SystemExit(f"--v05-horizon-table: {e}") from None
+    sys.stdout.write(format_v05_horizon_tables(res))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)

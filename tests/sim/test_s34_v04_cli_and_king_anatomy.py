@@ -61,6 +61,7 @@ from sim.siege_anatomy import (
     summarize_gate,
 )
 from sim.snapshot_pool import dumps, siege_contact
+from tests.sim.deity_fp import DeityFingerprints
 
 BUNDLE_ARGS = ["--obs-units-layout", "nearest_14_10", "--obs-cities-layout", "cap_reserve_1"]
 # sha256[:24] of the pre-S34 (main 3e0825e) CLI outputs for the argv below: the default must stay byte-identical.
@@ -242,6 +243,7 @@ def _contact_pool() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("pool", ["hp150", "assembly", "contact"])
+@pytest.mark.slow
 def test_king_contact_pools_match_rl_relay(tmp_path: Path, pool: str) -> None:
     from rl.relay import generate, load_pool
 
@@ -263,6 +265,7 @@ def test_king_contact_pools_match_rl_relay(tmp_path: Path, pool: str) -> None:
     assert mine["spec"]["seed_start"] == gate_pool_seed("king", "tr", pool) == mine["stats"]["seed_start"]
 
 
+@pytest.mark.slow
 def test_king_countdown_pool_matches_rl_relay(tmp_path: Path) -> None:
     from rl.relay import generate, load_pool
 
@@ -457,14 +460,11 @@ def test_gate_anatomy_cli_smoke(tmp_path: Path, capsys: pytest.CaptureFixture[st
 
 
 # ---------------------------------------------------------------- invariants: rules / fingerprints untouched
-def test_default_and_legacy_fingerprints_unchanged() -> None:
-    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
-    from tests.sim.test_s33_v04_default_bundle import (
-        DEFAULT_FINGERPRINTS,
-        _digest,
-        _keyless_env,
-    )
+@pytest.mark.slow
+def test_default_and_legacy_fingerprints_unchanged(deity_fp: DeityFingerprints) -> None:
+    from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
+    from tests.sim.test_s33_v04_default_bundle import DEFAULT_FINGERPRINTS
 
-    n, want = DEITY_FINGERPRINTS["ancient"]
-    assert _stage_digest("ancient", n)[0] == want
-    assert _digest(_keyless_env("ancient"), n) == DEFAULT_FINGERPRINTS["ancient"]
+    _n, want = DEITY_FINGERPRINTS["ancient"]
+    assert deity_fp.legacy("ancient")[0] == want
+    assert deity_fp.bundle("ancient") == DEFAULT_FINGERPRINTS["ancient"]

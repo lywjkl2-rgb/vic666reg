@@ -37,7 +37,8 @@ from sim.obs_audit import (
 )
 from sim.random_agent import VICRandomPolicy
 from sim.snapshot_pool import dumps
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 # deity 90/90 digests of a key-less env (= S29 §4 expected bundle values, S30 BUNDLE_FINGERPRINTS)
 DEFAULT_FINGERPRINTS = {
@@ -107,19 +108,21 @@ def test_keyless_env_is_the_bundle_and_keeps_both_keys(stage: str) -> None:
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_keyless_deity_fingerprints_are_the_bundle_values(stage: str) -> None:
-    n, _legacy = DEITY_FINGERPRINTS[stage]
-    assert _digest(_keyless_env(stage), n) == DEFAULT_FINGERPRINTS[stage]
+@pytest.mark.slow
+def test_keyless_deity_fingerprints_are_the_bundle_values(stage: str, deity_fp: DeityFingerprints) -> None:
+    assert deity_fp.bundle(stage) == DEFAULT_FINGERPRINTS[stage]
 
 
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_explicit_legacy_keeps_the_pre_v04_fingerprints(stage: str) -> None:
+@pytest.mark.slow
+def test_explicit_legacy_keeps_the_pre_v04_fingerprints(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
     assert want.startswith(LEGACY_FINGERPRINTS[stage])
     assert _digest(Civ6EraEnv({"stage": stage, **LEGACY_OBS_LAYOUTS}), n) == want
-    assert _stage_digest(stage, n)[0] == want  # the shared helper names "legacy" explicitly
+    assert deity_fp.legacy(stage)[0] == want  # the shared helper names "legacy" explicitly (S41: session fixture)
 
 
+@pytest.mark.slow
 def test_stage_fingerprint_names_both_layouts() -> None:
     n, want = DEITY_FINGERPRINTS["ancient"]
     assert stage_fingerprint("ancient", n) == want  # default arguments: legacy + legacy
@@ -142,6 +145,7 @@ def test_explicit_legacy_is_kept_in_config(value: str) -> None:
     assert (mixed.obs_units_layout, mixed.obs_cities_layout) == ("legacy", "cap_reserve_1")
 
 
+@pytest.mark.slow
 def test_default_and_legacy_share_the_game_and_differ_only_in_units_and_cities() -> None:
     a = Civ6EraEnv({"stage": "medieval", "difficulty": "deity", **LEGACY_OBS_LAYOUTS})
     b = Civ6EraEnv({"stage": "medieval", "difficulty": "deity"})

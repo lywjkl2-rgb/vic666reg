@@ -27,7 +27,8 @@ from sim.obs_audit import (
 )
 from sim.random_agent import VICRandomPolicy
 from sim.snapshot_pool import dumps, play_to_capture_countdown
-from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS, _stage_digest
+from tests.sim.deity_fp import DeityFingerprints
+from tests.sim.test_s16_medieval_walls_v035 import DEITY_FINGERPRINTS
 
 SEED_K1 = 1_400_006  # prince: capital taken on T48 with 31 own units (k=1 snapshot on T47)
 NEAREST_FINGERPRINTS = {  # expected v0.4 values if nearest_14_10 became the default (S28 §3, not in effect)
@@ -102,6 +103,7 @@ def test_cities_cut_scan_is_deterministic_and_counts_known_capitals_only() -> No
 
 
 # ---------------------------------------------------------------- ③ v0.4 checklist
+@pytest.mark.slow
 def test_stage_fingerprint_reproduces_legacy_and_records_nearest_ancient() -> None:
     n, want = DEITY_FINGERPRINTS["ancient"]
     assert stage_fingerprint("ancient", n) == want
@@ -119,8 +121,9 @@ def test_baseline_scores_are_deterministic() -> None:
 
 # ---------------------------------------------------------------- ④ deity 90/90 fingerprints (default legacy)
 @pytest.mark.parametrize("stage", ["ancient", "classical", "medieval"])
-def test_deity_fingerprints_unchanged(stage: str) -> None:
+@pytest.mark.slow
+def test_deity_fingerprints_unchanged(stage: str, deity_fp: DeityFingerprints) -> None:
     n, want = DEITY_FINGERPRINTS[stage]
-    digest, out = _stage_digest(stage, n)
+    digest, out = deity_fp.legacy(stage)
     assert len(out) == 2 * n
     assert digest == want
