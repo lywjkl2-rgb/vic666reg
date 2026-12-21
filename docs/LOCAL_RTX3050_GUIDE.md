@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #113 (A35)` · `PR #114 (S36)` · `H41` 검증 기준 (`CONTRACT v0.4` · 27차 `GPU-25` 실측 반영 · 28차 `GPU-26` 실행 준비 · 2026-12-21)  
+> **최신화 기준**: `PR #116 (A36)` · `PR #117 (S37)` · `H42` 검증 기준 (`CONTRACT v0.4` · 28차 `GPU-26A k8·assembly 최초 돌파` 반영 · 29차 `GPU-27A/B` 실행 준비 · 2026-12-21)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~27차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~28차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -21,10 +21,11 @@
 | **25차** | **Gate-G 128/32 `v2` + `A33` (`--no-bootstrap-on-truncation --entropy-coef 0.005 --sil-coef 0.05`)** | `82.0 MiB` | `~2500 MiB` | **`Vto +0.44→+0.014` · `FORTIFY 51.5%→3.5%` 완치!** `pool 0` `171/962 (17.8%)`, `best=0.3125(35회)→0.28125(70회)`. 단 낮아진 `V`가 unclipped SIL `PASS`를 `34.4%`로 팽창 | ❌ 실패 (`sil=0` A/B 검증으로 이행) |
 | **26차** | **Gate-G 128/32 `v2` + `A33` (`--no-bootstrap-on-truncation --entropy-coef 0.005 --sil-coef 0`)** | **`82.0 MiB`** (예산 3.2%) | **`2453.77 MiB`** (`worker_torch=false`) | **`pool 0` 역대 최고 `201/1029 (19.53%, 지속 137승, u41-50 25.2%)`**, `RANGED ATK 89.6%`, `PASS 15.3%`, `FORT 6.4%`, `Vto +0.0053`. 그러나 `best=0.21875`. **`H39` 공간 해부로 진짜 구조 병목 확정**: `v2`가 `MELEE ADJ ATK_CAP 48~67%`(`MOVE_AWAY 27~44%`), `dist 4..8 CLOSER 31~35%`(무작위 수준), `pingpong 23~32%`, `a1 31% vs a5 4%` 고정 방향 편향에 갇힘! | ❌ 실패 (**`v2` 공간-행동 병목 확정 → 36단계 `A34 --arch v3`!**) |
 | **27차** | **Gate-G 128/32 `v3` (`a34_r27_v3`, `--entropy-coef 0.005 --sil-coef 0.02 --sil-max-adv 0.3`)** | **`56.0 MiB`** (예산 2.2%) | **`2410.39 MiB`** (`worker_torch=false`) | **`k1 1.000`(5회)·`k2 0.906`(5회)·`k4 0.5625`(5회) 최속 돌파!** `MOVE_AWAY 0.0%`, `MELEE_ADJ ATK 100.0%`, 원거리 `100.0%`, `a1..a6 15~19%` 편향 완치. 단 **`k8` 최고 `conquest 0.250 / fitness 0.21875`**, `pool 0` `24/790 (3.04%)`, `sil_pending_dropped_steps` 누적 `259` → `H41` 원인 확정: ① 조기 통과 초고엔트로피 진입(`maxP 0.258`), ② 40엔티티 혼합 풀링 희석(`dist 4..8 C 32.2%`, `pingpong 47.8%`) | ✅ 통과 (`k1~k4`) / ❌ 실패 (`k8` → 38단계 `A36 --arch v4`) |
+| **28차** | **Gate-G 128/32 `v3` (`a34_r28_v3_lowent`, `--entropy-coef 0.001 --sil-coef 0 --lr 3e-4`)** | **`56.0 MiB`** (예산 2.2%) | **`2449.8 MiB`** (`worker_torch=false`) | **사상 최초 `k8 (0.40625, 50회)`·`assembly (0.3125, 5회)` 돌파!** (`k1 0.969`·`k2 0.906`·`k4 0.719`, `r28_asm`: `k8 40.6%` + 원거리 `90.2%`). `contact` 최고 **`0.15625 (5/32, u40)`** — `u=1..2 KL=0.031 (kls=1.00)` 충격으로 원거리 `90.2→20.0%` 붕괴, 1판 차 미달 | ✅ 통과 (`k1~assembly`) / ❌ 실패 (`contact` → `GPU-27A`) |
 
 ---
 
-## 1. [재부팅 후 처음부터 실행 · 28차 `GPU-26` (선택 A 빠른 검증 / 선택 B `A36 --arch v4` 본 돌파)]
+## 1. [재부팅 후 처음부터 실행 · 29차 `GPU-27A` (최단 완주) & `GPU-27B` (`--arch v4` 대조)]
 
 ### Step 1. CMD 열기 → 저장소 경로 이동 → 최신 `main` 확인
 ```bat
@@ -46,42 +47,43 @@ ollama stop vic-docs
 nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 ```
 
-### Step 3. 28차 `GPU-26` 실행 (`H41` 실측 기반 2안)
-- **왜 `v3`에서 `k8`이 정체됐는가? (`H41` 실측 근거)**:
-  - `v3`는 `k1(1.000)·k2(0.906)·k4(0.5625)`를 각 5회만에 통과하며 근접·포격·점령·방향 편향을 완치(`MOVE_AWAY 0.0%`, `MELEE_ADJ ATK 100.0%`, `a1..a6 15~19%`)했으나, ① **`k4` 조기 통과 시 `maxP=0.258` (`H=1.672`)** 초고엔트로피 진입으로 `k8` `pool 0`이 `3.04% (24/790)`로 고갈됐고, ② **`cities+units` 40개 단일 풀링 희석**으로 `dist 4..8 closer_of_moves 32.2%`, `pingpong 47.8%`에 정체됐습니다.
+### Step 3. 29차 `GPU-27A` (`contact` 재개 · 최단 완주) & `GPU-27B` (`--arch v4` 대조)
+- **왜 `r28_asm`에서 `contact`만 재개하는가? (`H42` 실측 근거)**:
+  - `GPU-26A`에서 **`r28_asm`**은 `k8 40.6%`와 **원거리 `90.2%`**(교사 `90.3%`)를 온전히 보유했으나, `contact` 진입 직후 `lr=3e-4` + `critic_warmup=0` + `sil=0`으로 `u=1..2 KL=0.031 (kls=1.00)` 충격 → 원거리 `20.0%` 붕괴로 `5/32 (0.15625)`에 멈췄습니다.
+  - 아래 두 명령 모두 `H42`에서 `--dry-run` 종료 코드 `0`을 확인했습니다 (`--start-from-step` 플래그 사용!).
 
-#### [선택 A · 빠른 검증 (PR #113 `A35` 병합 직후 즉시 실행 가능 · 현 `--arch v3`)]
-- 엔트로피 기아 해소(`--entropy-coef 0.001 --sil-coef 0 --lr 3e-4`) 단독 효과를 먼저 확인합니다 (`H41`에서 `--dry-run` 6단계 정상 통과 확인).
+#### [29차 `GPU-27A` · 최단 `Gate-G` 완주 도전 (즉시 실행 가능 · 현 `v3`)]
 ```bat
-rem [선택 A · 빠른 검증] 28차 GPU-26A (현 v3 · 저엔트로피 단독 검증, 사전 확인 시 끝에 --dry-run 추가)
+rem [29차 GPU-27A] r28_asm에서 KL 충격 없이 contact만 재개 (사전 확인 시 끝에 --dry-run 추가)
 .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
-  --arch v3 --run-tag a34_r28_v3_lowent --steps 512 --updates 70 ^
-  --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
-  --no-bootstrap-on-truncation --entropy-coef 0.001 ^
-  --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
-  --sil-max-per-seed 4 --sil-coef 0 ^
-  --shaping-coef 0.05 --weight-decay 0.0001 --lr 3e-4 --lr-max 3e-4 ^
-  --eval-policy greedy --stop-on-gate-pass
-```
-
-#### [선택 B · 본 돌파 (권장 · `A36` 병합 후 실행 · `--arch v4` + `--min-stage-updates 15`)]
-- `A36` 병합 직후 `cities`/`units` 분리 집약(`--arch v4`)과 조기 통과 방지(`--min-stage-updates 15`)를 적용해 실행합니다 (`A36` 제출 시 `--dry-run` 재확인 필수).
-```bat
-rem [선택 B · 본 돌파 권장] 28차 GPU-26B (A36 병합 후 실행 · 사전 확인 시 끝에 --dry-run 추가)
-.venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
-  --arch v4 --run-tag a36_r28_v4 --steps 512 --updates 70 --min-stage-updates 15 ^
-  --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
-  --no-bootstrap-on-truncation --entropy-coef 0.001 ^
+  --arch v3 --run-tag a34_r29_v3_cnt ^
+  --start-from-step g20_s128_v32_contact ^
+  --init-weights runs/g20_s128_v32_assembly_a34_r28_v3_lowent/best_ppo.pt ^
+  --steps 512 --updates 70 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
+  --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.001 ^
   --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
   --sil-max-per-seed 4 --sil-coef 0.02 --sil-max-adv 0.3 ^
-  --shaping-coef 0.05 --weight-decay 0.0001 --lr 3e-4 --lr-max 3e-4 ^
+  --shaping-coef 0.05 --weight-decay 0.0001 --lr 5e-5 --lr-max 8e-5 ^
   --eval-policy greedy --stop-on-gate-pass
 ```
 
-> **실행 후 1차 게이트 확인 포인트 (`H42` 감사 예정)**:
-> - 공식 `deity` A/B는 `k8 0.40` 돌파 전까지 보류합니다.
-> - `rl.tactical_eval` 기준: **`dist 4..8 closer_of_moves ≥ 45%`** (`v3` `32.2%`), **`pingpong ≤ 35%`** (`v3` `47.8%`), **`k8 pool 0` 롤아웃 정복률 `≥ 15%`** (`v3` `3.04%`).
-> - `eval.local_llm_draft log-summary` 출력은 로컬 LLM 특성상 오기재(예: `56 MiB 제한 초과`)가 발생할 수 있으므로 원본 `train.jsonl`과 반드시 대조하세요.
+#### [29차 `GPU-27B` · `A36` 병합 후 `--arch v4` 대조 검증]
+```bat
+rem [29차 GPU-27B] A36 병합 후 v4 실기 대조 (사전 확인 시 끝에 --dry-run 추가)
+.venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
+  --arch v4 --run-tag a36_r29_v4 --min-stage-updates 15 --steps 512 --updates 70 ^
+  --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
+  --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.001 ^
+  --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
+  --sil-max-per-seed 4 --sil-coef 0.02 --sil-max-adv 0.3 ^
+  --shaping-coef 0.05 --weight-decay 0.0001 --lr 2e-4 --lr-max 2e-4 ^
+  --eval-policy greedy --stop-on-gate-pass
+```
+
+> **실행 후 확인 포인트 (`H43` 감사 예정)**:
+> - `GPU-27A` 또는 `GPU-27B`에서 `contact ≥ 0.1875 (6/32)` 완주 즉시 아래 §2의 공식 `deity` T1 30시드 A/B로 진입!
+> - `v4` vs `v3` 비교 지표: `k8` `dist 4..8 closer_of_moves` (`v3` `37.6%`), `pingpong` (`v3` `41.9%`), `A37` `split` (①선봉소모 vs ②후속미합류), `va_contact` 정복률.
+> - `eval.local_llm_draft log-summary` 출력은 반드시 원본 `train.jsonl`과 대조하세요.
 
 ---
 
