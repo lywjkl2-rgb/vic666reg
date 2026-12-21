@@ -41,12 +41,14 @@ from sim.siege_anatomy import (
     gate_cliff,
     gate_pool_budget,
     gate_pool_seed,
+    gate_pool_stride,
     gate_stage_limit,
     gate_stages,
     gate_thresholds,
     is_probe_stage,
     l2_episode,
     l2_relay_rollout,
+    pool_seed_ranges,
     relay_env,
     relay_rollout,
     run_l2_whatif,
@@ -243,7 +245,7 @@ def _arg(args: list[str], key: str) -> str | None:
     return args[args.index(key) + 1] if key in args else None
 
 
-@pytest.mark.parametrize(("n_tr", "n_va"), [(32, 16), (64, 32)])
+@pytest.mark.parametrize(("n_tr", "n_va"), [(32, 16), (64, 32), (128, 32)])
 def test_emperor_ladder_matches_rl_run_gate_gate_i(n_tr: int, n_va: int) -> None:
     from rl import run_gate
 
@@ -264,7 +266,7 @@ def test_emperor_ladder_matches_rl_run_gate_gate_i(n_tr: int, n_va: int) -> None
         assert lad["band_pools"][band] == lad["pools"][:len(pools)]  # tr is a prefix: same seed offsets
         for s, pool in zip(pools, lad["band_pools"][band]):
             a = s["args"]
-            assert int(_arg(a, "--seed-start")) == gate_pool_seed("emperor", band, pool)
+            assert int(_arg(a, "--seed-start")) == gate_pool_seed("emperor", band, pool, n)
             assert int(_arg(a, "--size")) == n
             assert int(_arg(a, "--max-seeds")) == gate_pool_budget("emperor", band, pool, n)
             assert _arg(a, "--difficulty") == "emperor"
@@ -274,9 +276,29 @@ def test_emperor_ladder_matches_rl_run_gate_gate_i(n_tr: int, n_va: int) -> None
             mu, md, hp = GATE_POOL_FLAGS[pool]
             assert (int(_arg(a, "--min-units") or 2), int(_arg(a, "--max-dist") or 3)) == (mu, md)
             assert (None if _arg(a, "--max-known-hp") is None else float(_arg(a, "--max-known-hp"))) == hp
-    assert gate_pool_budget("emperor", "tr", "cd", 32) == 2240 and gate_pool_budget("emperor", "va", "cd", 16) == 2100
-    assert gate_pool_budget("emperor", "va", "contact", 16) == 800 and gate_pool_budget("emperor", "tr", "hp150", 64) \
-        == 1600
+    # S38: A36 budgets (countdown max(130 n, 4200), other pools max(30 n, 1000)) and dynamic pool spacing.
+    assert gate_pool_budget("emperor", "tr", "cd", 32) == 4200 and gate_pool_budget("emperor", "va", "cd", 16) == 4200
+    assert gate_pool_budget("emperor", "va", "contact", 16) == 1000 and gate_pool_budget("emperor", "tr", "hp150", 64) \
+        == 1920
+    assert gate_pool_budget("emperor", "tr", "cd", 64) == 8320 and gate_pool_budget("emperor", "tr", "cd", 128) == 16640
+    assert gate_pool_seed("emperor", "tr", "hp150", n_tr) == 6_100_000 + max(10_000, 130 * n_tr)
+
+
+def test_emperor_n128_pool_offsets_disjoint() -> None:
+    """S38: at n = 128 the A36 stride keeps every pool range disjoint (tr cd [6100000, 6116640), hp150
+    [6116640, 6120480)) and inside its band; default sizes keep the fixed 10000 offsets."""
+    tr = pool_seed_ranges("emperor", "tr", 128)
+    assert [(x["pool"], x["start"], x["end"]) for x in tr] == [("cd", 6_100_000, 6_116_640),
+                                                                ("hp150", 6_116_640, 6_120_480)]
+    assert gate_pool_stride("emperor", "tr", 128) == 16_640
+    for band, n in (("tr", 128), ("va", 32), ("va", 128), ("tr", 32), ("va", 16)):
+        rng = pool_seed_ranges("emperor", band, n)
+        assert not any(x["overlaps_next"] or x["overlaps_va"] for x in rng)
+        assert [x["start"] for x in rng] == [gate_pool_seed("emperor", band, x["pool"], n) for x in rng]
+    for diff in GATE_LADDERS:
+        for band in ("tr", "va"):
+            for pool in GATE_LADDERS[diff]["pools"]:
+                assert gate_pool_seed(diff, band, pool) == gate_pool_seed(diff, band, pool, 32 if band == "tr" else 16)
 
 
 def test_emperor_hp150_pool_matches_rl_relay(tmp_path: Path) -> None:
