@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #125 (A39)` · `PR #127 (S40)` · `H45` 검증 기준 (`CONTRACT v0.4` · 30차 `GPU-28B` `v5` 공간 압승 & `γ` 스텝 할인 악용 확정 · 31차 `GPU-29` 실행 준비 · 2026-12-21)  
+> **최신화 기준**: `PR #129 (A40)` · `PR #130 (S41)` · `H46` 검증 기준 (`CONTRACT v0.4` · 31차 `GPU-29B` `FORTIFY` 완치 & `gae_lambda` 잔존 감쇠 규명 · 32차 `GPU-30` 실행 준비 · 2026-12-21)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~30차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~31차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -23,11 +23,12 @@
 | **27차** | **Gate-G 128/32 `v3` (`a34_r27_v3`, `--entropy-coef 0.005 --sil-coef 0.02 --sil-max-adv 0.3`)** | **`56.0 MiB`** (예산 2.2%) | **`2410.39 MiB`** (`worker_torch=false`) | **`k1 1.000`(5회)·`k2 0.906`(5회)·`k4 0.5625`(5회) 최속 돌파!** `MOVE_AWAY 0.0%`, `MELEE_ADJ ATK 100.0%`, 원거리 `100.0%`, `a1..a6 15~19%` 편향 완치. 단 **`k8` 최고 `conquest 0.250 / fitness 0.21875`**, `pool 0` `24/790 (3.04%)`, `sil_pending_dropped_steps` 누적 `259` → `H41` 원인 확정: ① 조기 통과 초고엔트로피 진입(`maxP 0.258`), ② 40엔티티 혼합 풀링 희석(`dist 4..8 C 32.2%`, `pingpong 47.8%`) | ✅ 통과 (`k1~k4`) / ❌ 실패 (`k8` → 38단계 `A36 --arch v4`) |
 | **28차** | **Gate-G 128/32 `v3` (`a34_r28_v3_lowent`, `--entropy-coef 0.001 --sil-coef 0 --lr 3e-4`)** | **`56.0 MiB`** (예산 2.2%) | **`2449.8 MiB`** (`worker_torch=false`) | **사상 최초 `k8 (0.40625, 50회)`·`assembly (0.3125, 5회)` 돌파!** (`k1 0.969`·`k2 0.906`·`k4 0.719`, `r28_asm`: `k8 40.6%` + 원거리 `90.2%`). `contact` 최고 **`0.15625 (5/32, u40)`** — `u=1..2 KL=0.031 (kls=1.00)` 충격으로 원거리 `90.2→20.0%` 붕괴, 1판 차 미달 | ✅ 통과 (`k1~assembly`) / ❌ 실패 (`contact` → `GPU-27A`) |
 | **29차** | **`27A` `v3` `contact` (`cw=3`, `lr=5e-5/8e-5`, `sil=0.02`) & `27B` `v4` `Gate-G` (`min_upd=15`, `cw=3`, `sil=0.02`)** | **`60.0 MiB`** (예산 2.3%) | **`2470~2502 MiB`** (`worker_torch=false`) | **`27A`**: `cw=3` 방어로 `u10` 역대 최고 **`k8 43.8% (14/32)` + 원거리 `88.1%`**, 단 `sil=0.02`로 `contact 0.094→0.000` 붕괴! **`27B`**: `v4` 분리 집약 성공(`행군 ≥9 44.4%`, `pingpong 39.1%`), 단 `v4._summary` 활성 슬롯 0 제거로 원거리 `12.6~20.7%` 붕괴(`k8 0.125`) | ❌ 실패 (`sil=0` 확정 · `A38 --arch v5` 설계) |
-| **30차** | **`28A` `v3` `contact` (`r29_cnt best`, `cw=3`, `sil=0`, `lr=8e-5/1e-4`) & `28B` `v5` `Gate-G` (`min_upd=15`, `latest`, `cw=3`, `sil=0`, `lr=2e-4`)** | **`60.0 MiB`** (예산 2.3%) | **`2453~2483 MiB`** (`worker_torch=false`) | **`28A`**: `k8` 역대 최고 `53.1%`/`50.0%`, `contact 0.125` (`v3` `≥9 33.0%`). **`28B` (`v5`)**: **`assembly 0.375`(역대 최고)** · `원거리 97.6~100%` · `≥9 [C] 64.5~66.9%` · `pingpong 31.9%` · 합집합 `7/32` 승! 단 **`γ=0.999` 스텝 할인 악용**으로 `PASS+FORT 75.6~86.1%` 폭증(`contact 0.125`, `pool_conq[0]=66`) | ❌ 실패 (`A40 --gamma-mode turn` → `GPU-29`) |
+| **30차** | **`28A` `v3` `contact` (`r29_cnt best`, `cw=3`, `sil=0`, `lr=8e-5/1e-4`) & `28B` `v5` `Gate-G` (`min_upd=15`, `latest`, `cw=3`, `sil=0`, `lr=2e-4`)** | **`60.0 MiB`** (예산 2.3%) | **`2453~2483 MiB`** (`worker_torch=false`) | **`28A`**: `k8` 역대 최고 `53.1%`/`50.0%`, `contact 0.125` (`v3` `≥9 33.0%`). **`28B` (`v5`)**: **`assembly 0.375`(역대 최고)** · `원거리 97.6~100%` · `≥9 [C] 64.5~66.9%` · `pingpong 31.9%` · 합집합 `7/32` 승! 단 **`γ=0.999` 스텝 할인 악용**으로 `PASS+FORT 75.6~86.1%` 폭증(`contact 0.125`, `pool_conq[0]=66`) | ❌ 실패 (`A40 --gamma-mode turn` → `GPU-29B`) |
+| **31차** | **`GPU-29B` `v5` (`a40_r31_v5_turn`, `gamma-mode=turn`, `gamma=0.98`, `sil=0`, `min_upd=0`, `ent=0.002`, `best`, `lr=1e-4/1.5e-4`)** | **`60.0 MiB`** (예산 2.3%) | **`2495.1 MiB`** (`worker_torch=false`) | **`FORTIFY 33.3%→0.2%` 완치** · `k1 0.969`(10회) · `k2 0.969`(5회) · `k4 0.844`(5회). 단 **`gae_lambda=0.995` 결정 단위 잔존 감쇠**(`0.995^450=0.105`) + `k1..k4` 20회 조기 진입(`r31_k4` 원거리 `65%`)·`ent=0.002` 6분할 `argmax` 함정으로 **`k8 0.375`** (`u10`, 1판 차) 정지 (`PASS 53~68%`) | ❌ 실패 (`A41 --gae-lambda-mode turn` → `GPU-30`) |
 
 ---
 
-## 1. [재부팅 후 처음부터 실행 · 31차 `GPU-29` (`A40` 병합 후 `v5 + --gamma-mode turn`)]
+## 1. [재부팅 후 처음부터 실행 · 32차 `GPU-30` (`A41` 병합 후 `v5 + γ·λ turn`)]
 
 ### Step 1. CMD 열기 → 저장소 경로 이동 → 최신 `main` 확인
 ```bat
@@ -49,29 +50,28 @@ ollama stop vic-docs
 nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 ```
 
-### Step 3. 31차 `GPU-29` (`A40` 병합 후 `--arch v5 --gamma-mode turn --gamma 0.98 --sil-coef 0`)
-- **왜 `--gamma-mode turn` + `--handover-weights best`인가? (`H45` 실측 근거)**:
-  - `GPU-28B` (`v5`)가 **`원거리 ATK 97.6~100%` · `4..8 [C] 60.1~62.8%` · `≥9 [C] 64.5~66.9%` · `pingpong 31.9%`**로 4대 전술 공간 지표 전부 교사(`conquest`)를 능가했고, 체크포인트 합집합 승리도 **`7/32`**로 이미 통과선(6곳)을 넘었습니다.
-  - 실패 원인은 단 하나, **`γ=0.999` 결정 스텝 할인 악용**(`PASS+FORT 75.6~86.1%`, `k1..k4`에서 `min_stage_updates=15`·`latest` 승계가 이를 고착)이었습니다. `turn` 할인 + `best` 승계 + `lr 1e-4/1.5e-4`로 이 병목만 제거합니다.
+### Step 3. 32차 `GPU-30` (`A41` 병합 후 `--arch v5 --gamma-mode turn --gae-lambda-mode turn`)
+- **왜 `gae-lambda-mode turn` + `min_stage_updates 15` + `entropy-coef 0.001`인가? (`H46` 실측 근거)**:
+  - `GPU-29B`에서 `gamma-mode turn`만으로 **`FORTIFY 33.3% → 0.2%`** 악용은 완치되었습니다.
+  - 남은 원인은 ① **`gae_lambda=0.995` 결정 스텝 단위 감쇠**(`contact` 1,100스텝 신호 99.6% 소실 → 턴 경계 적용으로 29배 복원), ② **`min_stage_updates=0, ent=0.002` 조기 진입·6분할 `argmax` 함정**(`r31_k4` 원거리 `65.0%` vs `r30_k4_best` `98.8%` / 제로샷 `k8 40.6%`)이었습니다.
 
-#### [31차 `GPU-29` · `A40` 병합 직후 실행 (`A40` `--dry-run` 확인 필수!)]
+#### [32차 `GPU-30` · `A41` 병합 직후 실행 (`A41` `--dry-run` 확인 필수!)]
 ```bat
-rem [31차 GPU-29] A40 병합 후 v5 + turn 단위 할인(PASS/FORT 할인 악용 근절!) 실기 검증
+rem [32차 GPU-30] A41 병합 후 v5 + γ·λ turn 단위 적용 + min_upd=15 + ent=0.001 실기 검증
 .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
-  --arch v5 --gamma-mode turn --gamma 0.98 --run-tag a40_r31_v5_turn ^
-  --handover-weights best --steps 512 --updates 70 ^
-  --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
-  --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 ^
+  --arch v5 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
+  --run-tag a41_r32_v5_turn_glam --handover-weights best --min-stage-updates 15 ^
+  --steps 512 --updates 70 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
+  --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.001 ^
   --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
-  --sil-max-per-seed 4 --sil-coef 0 ^
-  --shaping-coef 0.05 --weight-decay 0.0001 --lr 1e-4 --lr-max 1.5e-4 ^
-  --eval-policy greedy --stop-on-gate-pass
+  --sil-max-per-seed 4 --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 ^
+  --lr 1.5e-4 --lr-max 1.5e-4 --eval-policy greedy --stop-on-gate-pass
 ```
 
-> **실행 후 확인 포인트 (`H46` 감사 예정)**:
-> - `contact ≥ 0.1875 (6/32)` 완주 즉시 아래 §2의 공식 `deity` T1 30시드 A/B 실행!
-> - `GPU-29` 검증 지표: **`PASS+FORT ≤ 20%`** (`75~86%` 마비 완치), **`원거리 ATK ≥ 90%`**, **`≥9 [C] ≥ 50%`**, **`contact front_peak ≥ 4.0`**, **`full(19) ≥ 4/19`**.
-> - *(완료 보관)* `GPU-28A` (`a34_r30_v3_nosil_cw`, `k8 53.1%` / `contact 0.125`, [H44.md](submissions/H44.md)) · `GPU-28B` (`a38_r30_v5`, `assembly 0.375` / `contact 0.125`, [H45.md](submissions/H45.md)).
+> **실행 후 확인 포인트 (`H47` 감사 예정)**:
+> - `k8` 진입 `p0 ≥ 15%`, `k8 ≥ 0.40`, `contact ≥ 0.1875 (6/32)` 완주 즉시 아래 §2의 공식 `deity` T1 30시드 A/B 실행!
+> - `GPU-30` 검증 지표: **`PASS+FORT ≤ 20%`**, **`원거리 ATK ≥ 90%`**, **`≥9 [C] ≥ 50%`**, **`contact front_peak ≥ 4.0`**, **`full(19) ≥ 4/19`**.
+> - *(완료 보관)* `GPU-28A` ([H44.md](submissions/H44.md)) · `GPU-28B` ([H45.md](submissions/H45.md)) · `GPU-29B` (`a40_r31_v5_turn`, `FORTIFY 0.2%` / `k8 0.375`, [H46.md](submissions/H46.md)).
 
 ---
 
