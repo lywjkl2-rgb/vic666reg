@@ -68,8 +68,8 @@ def countdown_target(snap):
     raise ValueError("Cannot reproduce countdown capture")
 
 
-def greedy_shard(pipe, config, limit):
-    """Run S35 in Torch-free workers. Only public observations go to inference."""
+def greedy_shard(pipe, config, limit, contact=False):
+    """Run diagnostics in Torch-free workers. Only public observations go to inference."""
     import sys
 
     from sim.env import Civ6EraEnv
@@ -82,21 +82,27 @@ def greedy_shard(pipe, config, limit):
         if "torch" in sys.modules:
             raise RuntimeError("Torch imported by tactical worker")
         env = Civ6EraEnv(config)
+        rollout = siege.contact_rollout if contact else siege.split_rollout
         try:
             while (pair := pipe.recv()) is not None:
-                snap, cid = pair
-                row = siege.split_rollout(env, snap, act, cid, limit)
+                index, (snap, cid) = pair
+                row = rollout(env, snap, act, cid, limit)
                 if row is None:
                     raise ValueError("Invalid Gate start")
-                pipe.send((row["won"], row["tactics"], row["split"]))
+                if "torch" in sys.modules:
+                    raise RuntimeError("Torch imported during tactical rollout")
+                if contact:
+                    pipe.send((index, {**row, "start": index, "rep": 0}))
+                else:
+                    pipe.send((index, (row["won"], row["tactics"], row["split"])))
         except EOFError:
             return
         except Exception as exc:  # noqa: BLE001 - propagate simulator failures
             pipe.send(exc)
 
 
-def batched_tactics(agent, pairs, difficulty, limit, jobs):
-    """Batch the same split_rollout calls across independent starts."""
+def batched_runs(agent, pairs, difficulty, limit, jobs, *, contact=False):
+    """Batch public observations, restoring pool order after dynamic scheduling."""
     from contextlib import ExitStack
 
     import torch
@@ -113,15 +119,15 @@ def batched_tactics(agent, pairs, difficulty, limit, jobs):
         "obs_cities_layout": agent.obs_cities_layout,
     }
     ctx = mp.get_context("spawn")
-    pending = iter(pairs)
+    pending = enumerate(pairs)
     pipes = []
-    rows = []
+    rows = [None] * len(pairs)
     with ExitStack() as cleanup, torch.inference_mode():
         for _ in range(min(len(pairs), jobs)):
             parent, child = ctx.Pipe()
             proc = ctx.Process(
                 target=greedy_shard,
-                args=(child, config, limit),
+                args=(child, config, limit, contact),
                 daemon=True,
             )
             proc.start()
@@ -135,16 +141,18 @@ def batched_tactics(agent, pairs, difficulty, limit, jobs):
             for pipe in pipes:
                 # Assign the next start to whichever simulator finishes first.
                 msg = pipe.recv()
-                if isinstance(msg, tuple):
-                    rows.append(msg)
+                while isinstance(msg, tuple):
+                    index, rows_item = msg
+                    rows[index] = rows_item
                     pair = next(pending, None)
                     pipe.send(pair)
                     if pair is None:
-                        continue
+                        break
                     msg = pipe.recv()
-                if isinstance(msg, Exception):
-                    raise msg
-                batch[pipe] = msg
+                else:
+                    if isinstance(msg, Exception):
+                        raise msg
+                    batch[pipe] = msg
             pipes = list(batch)
             if pipes:
                 logits = agent.forward(
@@ -152,6 +160,11 @@ def batched_tactics(agent, pairs, difficulty, limit, jobs):
                 )[0]
                 for pipe, action in zip(pipes, logits.argmax(-1).tolist(), strict=True):
                     pipe.send(action)
+    return rows
+
+
+def batched_tactics(agent, pairs, difficulty, limit, jobs):
+    rows = batched_runs(agent, pairs, difficulty, limit, jobs)
     won = sum(int(win) for win, _, _ in rows)
     return {
         "runs": len(rows),
@@ -205,7 +218,16 @@ def serial_tactics(pool, stage, **kwargs):
 
 
 def evaluate(
-    pool, difficulty, stage, checkpoints, baselines, mode, device, failures, jobs=1
+    pool,
+    difficulty,
+    stage,
+    checkpoints,
+    baselines,
+    mode,
+    device,
+    failures,
+    jobs=1,
+    contact_anatomy=False,
 ):
     if (
         not pool["snaps"]
@@ -214,7 +236,13 @@ def evaluate(
     ):
         raise ValueError("Expected nonempty pool with a target for each start")
     args = {"difficulty": difficulty, "policies": baselines}
-    if jobs > 1:
+    if contact_anatomy:
+        if failures or (jobs > 1 and mode != "greedy"):
+            raise ValueError("Incompatible contact diagnostics")
+        result = contact_report(
+            pool, stage, difficulty, checkpoints, baselines, mode, device, jobs
+        )
+    elif jobs > 1:
         # S35 baselines run independently while the parent loads PPO and
         # batches public observations. Keep at most six simulator workers.
         with ProcessPoolExecutor(1, mp_context=mp.get_context("spawn")) as executor:
@@ -237,13 +265,73 @@ def evaluate(
             jobs,
             result.get("failures"),
         )
-    result["policies"].update(rows)
+    if not contact_anatomy:
+        result["policies"].update(rows)
     result["baseline_layout"] = result.pop("layout")
     result["eval_policy"] = mode
     result["official"] = False
     if forbidden_keys_in(result):
         raise ValueError("Forbidden keys in diagnostics")
     return result
+
+
+def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device, jobs):
+    from .ppo import PPO
+
+    # S39 computes contact_start_physics once per start. Keep it out of the
+    # worker payload and pair every policy with the same ordered snapshots.
+    data = siege.contact_stage_runs(
+        pool, stage, difficulty=difficulty, policies=baselines
+    )
+    starts, runs, limit = data["starts"], data["runs"], data["limit"]
+    if len(starts) != len(pool["snaps"]):
+        raise ValueError("Invalid contact start")
+    pairs = list(zip(pool["snaps"], pool["cids"], strict=True))
+    seeds = [snap["seed"] for snap, _ in pairs]
+    agent = PPO(device=device)
+    metadata = {}
+    for name, path in checkpoints.items():
+        agent.restore(path, weights_only=True)
+        agent.model.eval()
+        metadata[name] = {
+            "arch": agent.arch,
+            "obs_units_layout": agent.obs_units_layout,
+            "obs_cities_layout": agent.obs_cities_layout,
+        }
+        if jobs > 1:
+            runs[name] = batched_runs(
+                agent, pairs, difficulty, limit, jobs, contact=True
+            )
+        else:
+            env = siege.relay_env("legacy", difficulty=difficulty)
+            factory = policy_factory(agent, mode, seeds)
+            runs[name] = []
+            for i, (snap, cid) in enumerate(pairs):
+                row = siege.contact_rollout(env, snap, factory(env, 0), cid, limit)
+                if row is None:
+                    raise ValueError("Invalid contact rollout")
+                runs[name].append({**row, "start": i, "rep": 0})
+
+    theta = siege.gate_thresholds(difficulty)[stage]
+    policies = {}
+    for name, records in runs.items():
+        if len({r["start"] for r in records}) != len(starts):
+            raise ValueError(f"Incomplete contact evaluation for {name}")
+        summary = siege.summarize_contact(starts, records, theta)
+        summary.update(metadata.get(name, {}))
+        summary["front_peak"] = float(
+            np.mean([r["split"]["front_peak"] for r in records])
+        )
+        policies[name] = summary
+    return {
+        "schema": "contact_anatomy",
+        "stage": stage,
+        "difficulty": difficulty,
+        "layout": "legacy",
+        "limit": limit,
+        "policies": policies,
+        "start_table": siege.start_table(starts, runs, seeds),
+    }
 
 
 def checkpoint_rows(
@@ -298,9 +386,57 @@ def checkpoint_rows(
     return rows
 
 
+def contact_markdown(result, pct):
+    lines = [
+        f"### {result['difficulty']} {result['stage']} · S39 (official=false)",
+        "",
+        "| policy | won | win_rate | h | full | short | front_peak | ranged ATK | ≥9 closer | ① | ② | won_starts |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for name, row in result["policies"].items():
+        horizon = row["strata"]["horizon"]
+        counts = [
+            f"{cell['won']}/{cell['runs']}" if cell else "—"
+            for cell in (row, horizon.get("full"), horizon.get("short"))
+        ]
+        flags = row["split"]["flags"]
+        tactics = row["tactics"]
+        lines.append(
+            f"| {name} | {counts[0]} | {pct(row['win_rate'])} | {row['h']} | "
+            f"{counts[1]} | {counts[2]} | {row['front_peak']:.2f} | "
+            f"{pct(tactics['ranged_atk_rate'])} | {pct(tactics['march_by_dist']['>=9']['closer_of_moves'])} | "
+            f"{pct(flags['vanguard_burn'])} | {pct(flags['followup_fail'])} | {row['won_starts']} |"
+        )
+    lines.extend(["", "#### start_table", ""])
+    keys = [k for k in result["start_table"][0] if k != "wins"]
+    columns = [*keys, *result["policies"]]
+    lines.extend(["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)])
+    for start in result["start_table"]:
+        values = [str(start[k]) for k in keys]
+        values.extend(f"{w}/{n}" for w, n in start["wins"].values())
+        lines.append("| " + " | ".join(values) + " |")
+    for name, row in result["policies"].items():
+        lines.extend(
+            [
+                "",
+                f"<details><summary>{name} · S39</summary>",
+                "",
+                "```json",
+                json.dumps(row, ensure_ascii=False, indent=2),
+                "```",
+                "",
+                "</details>",
+            ]
+        )
+    return "\n".join(lines)
+
+
 def markdown(result):
     def pct(x):
         return "—" if x is None else f"{x:.1%}"
+
+    if "start_table" in result:
+        return contact_markdown(result, pct)
 
     lines = [
         "| policy | melee_adj.MOVE_AWAY | dist 4..8 closer_of_moves |",
@@ -339,6 +475,11 @@ def main(argv=None):
     )
     parser.add_argument("--assembly-failures", action="store_true")
     parser.add_argument(
+        "--contact-anatomy",
+        action="store_true",
+        help="Report S39 start physics, tactics and failure strata",
+    )
+    parser.add_argument(
         "--eval-policy", choices=("greedy", "stochastic"), default="greedy"
     )
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
@@ -351,6 +492,8 @@ def main(argv=None):
     )
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
+    if args.contact_anatomy and args.assembly_failures:
+        parser.error("--contact-anatomy already includes S35 failure diagnostics")
     if args.jobs > 1 and (args.eval_policy != "greedy" or args.assembly_failures):
         parser.error("--jobs > 1 supports greedy geometry only")
     diff, stage = args.difficulty, args.stage
@@ -396,6 +539,7 @@ def main(argv=None):
         device,
         args.assembly_failures,
         args.jobs,
+        contact_anatomy=args.contact_anatomy,
     )
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
