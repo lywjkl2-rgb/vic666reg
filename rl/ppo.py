@@ -73,6 +73,7 @@ def gae(
     lam=0.95,
     *,
     gammas=None,
+    lambdas=None,
     truncated=None,
     final_values=None,
     bootstrap_on_truncation=False,
@@ -88,6 +89,10 @@ def gae(
         gammas = torch.as_tensor(gammas, dtype=values.dtype, device=values.device)
         if gammas.shape != values.shape:
             raise ValueError("gammas must match values")
+    if lambdas is not None:
+        lambdas = torch.as_tensor(lambdas, dtype=values.dtype, device=values.device)
+        if lambdas.shape != values.shape:
+            raise ValueError("lambdas must match values")
     adv = torch.empty_like(values)
     carry = 0.0
     for t in reversed(range(len(values))):
@@ -97,7 +102,8 @@ def gae(
             next_v = torch.where(truncated[t] & ~terminated[t], final_values[t], next_v)
         discount = gamma if gammas is None else gammas[t]
         delta = rewards[t] + discount * next_v - values[t]
-        carry = delta + discount * lam * (~boundary) * carry
+        trace = lam if lambdas is None else lambdas[t]
+        carry = delta + discount * trace * (~boundary) * carry
         adv[t] = carry
         last = values[t]
     return adv, adv + values
@@ -234,6 +240,8 @@ class PPO:
         self.entropy_coef_override = None
         self.gamma_mode = "step"
         self.gamma = None
+        self.gae_lambda_mode = "step"
+        self.gae_lambda = None
         self.sil_max_per_episode = 64
         self.weight_decay = weight_decay
         self._build(arch)
@@ -280,6 +288,8 @@ class PPO:
                 "sil_eviction": self.sil_eviction,
                 "gamma_mode": self.gamma_mode,
                 "gamma": self.gamma,
+                "gae_lambda_mode": self.gae_lambda_mode,
+                "gae_lambda": self.gae_lambda,
                 "entropy_coef_override": self.entropy_coef_override,
                 "sil_max_per_episode": self.sil_max_per_episode,
                 "obs_units_layout": self.obs_units_layout,
@@ -308,6 +318,8 @@ class PPO:
             return
         self.gamma_mode = data.get("gamma_mode", "step")
         self.gamma = data.get("gamma")
+        self.gae_lambda_mode = data.get("gae_lambda_mode", "step")
+        self.gae_lambda = data.get("gae_lambda")
         self.sil_eviction = data.get("sil_eviction", "score")
         self.entropy_coef_override = data.get("entropy_coef_override")
         self.sil_max_per_episode = data.get("sil_max_per_episode", 64)
@@ -326,7 +338,7 @@ class PPO:
         progress=0.0,
         bootstrap_on_truncation=False,
         gamma=None,
-        gae_lambda=0.95,
+        gae_lambda=None,
         draw_penalty=-0.25,
         sil=None,
         shaping_coef=0.0,
@@ -336,6 +348,8 @@ class PPO:
 
         if gamma is None:
             gamma = self.gamma if self.gamma is not None else 0.99
+        if gae_lambda is None:
+            gae_lambda = self.gae_lambda if self.gae_lambda is not None else 0.95
         forward = self.forward
         if self.rollout_model is not None:
             # Freeze one synchronized copy for this entire rollout, including GAE bootstrap.
@@ -346,6 +360,11 @@ class PPO:
         discounts = (
             np.empty((steps, len(obs["global"])), dtype=np.float32)
             if self.gamma_mode == "turn"
+            else None
+        )
+        lambdas = (
+            np.empty((steps, len(obs["global"])), dtype=np.float32)
+            if self.gae_lambda_mode == "turn"
             else None
         )
         rows = []
@@ -389,6 +408,8 @@ class PPO:
             if discounts is not None:
                 gammas = turn_discounts(previous_obs, obs, done, gamma)
                 discounts[t] = gammas
+            if lambdas is not None:
+                lambdas[t] = turn_discounts(previous_obs, obs, done, gae_lambda)
             if sil is not None:
                 # Shaping never changes which episodes qualify for positive replay.
                 sil.observe(
@@ -490,6 +511,7 @@ class PPO:
             gamma=gamma,
             lam=gae_lambda,
             gammas=discounts,
+            lambdas=lambdas,
             truncated=truncs,
             final_values=finals,
             bootstrap_on_truncation=bootstrap_on_truncation,
@@ -851,6 +873,8 @@ def train(
     sil_max_adv=None,
     min_stage_updates=0,
     gamma_mode="step",
+    gae_lambda_mode="step",
+    handover_weights=None,
 ):
     import torch
 
@@ -914,6 +938,8 @@ def train(
         raise ValueError("invalid rollout or evaluation size")
     if gamma_mode not in ("step", "turn"):
         raise ValueError("Unknown gamma_mode")
+    if gae_lambda_mode not in ("step", "turn"):
+        raise ValueError("Unknown gae_lambda_mode")
     if not (0 <= gamma <= 1 and 0 <= gae_lambda <= 1):
         raise ValueError("gamma and gae_lambda must be in [0,1]")
     if target_kl is not None and (target_kl <= 0 or not np.isfinite(target_kl)):
@@ -957,6 +983,13 @@ def train(
             or previous.get("gamma", gamma) != gamma
         ):
             raise ValueError("Resume requires matching gamma_mode and gamma in log")
+        if (
+            previous.get("gae_lambda_mode", "step") != gae_lambda_mode
+            or previous.get("gae_lambda", gae_lambda) != gae_lambda
+        ):
+            raise ValueError(
+                "Resume requires matching gae_lambda_mode and gae_lambda in log"
+            )
         validate_resume_objective(
             previous, stage, mode, bootstrap_on_truncation, entropy_coef
         )
@@ -1051,6 +1084,13 @@ def train(
             raise ValueError(
                 "Resume requires matching gamma_mode and gamma in checkpoint"
             )
+        if agent.gae_lambda_mode != gae_lambda_mode or agent.gae_lambda not in (
+            None,
+            gae_lambda,
+        ):
+            raise ValueError(
+                "Resume requires matching gae_lambda_mode and gae_lambda in checkpoint"
+            )
         if agent.entropy_coef_override != entropy_coef:
             raise ValueError(
                 "Resume requires matching entropy_coef_override in checkpoint"
@@ -1069,6 +1109,8 @@ def train(
     elif path.exists() or (out / "train.jsonl").exists():
         raise FileExistsError("Use --resume or another --out")
     agent.sil_eviction = sil_eviction
+    agent.gae_lambda_mode = gae_lambda_mode
+    agent.gae_lambda = gae_lambda
     agent.gamma_mode = gamma_mode
     agent.gamma = gamma
     agent.entropy_coef_override = entropy_coef
@@ -1237,6 +1279,14 @@ def train(
                         raise ValueError(
                             "Rollback requires matching gamma_mode and gamma"
                         )
+                    if (
+                        agent.gae_lambda_mode != gae_lambda_mode
+                        or agent.gae_lambda not in (None, gae_lambda)
+                    ):
+                        raise ValueError(
+                            "Rollback requires matching gae_lambda_mode and gae_lambda"
+                        )
+                    agent.gae_lambda = gae_lambda
                     agent.gamma = gamma
                     agent.iteration = iteration
             eval_seconds = perf_counter() - start if evaluated else 0.0
@@ -1351,6 +1401,8 @@ def train(
                 entropy_coef_override=entropy_coef,
                 gamma=gamma,
                 gamma_mode=gamma_mode,
+                gae_lambda_mode=gae_lambda_mode,
+                handover_weights=handover_weights,
                 gae_lambda=gae_lambda,
                 lr=lr,
                 target_kl=target_kl,
@@ -1525,6 +1577,12 @@ if __name__ == "__main__":
     parser.add_argument("--init-weights", type=Path)
     parser.add_argument("--gamma-mode", choices=("step", "turn"), default="step")
     parser.add_argument("--gamma", type=float, default=0.999)
+    parser.add_argument("--gae-lambda-mode", choices=("step", "turn"), default="step")
+    parser.add_argument(
+        "--handover-weights",
+        choices=("best", "latest"),
+        help="Gate handover policy for logging. --init-weights selects the actual checkpoint.",
+    )
     parser.add_argument("--gae-lambda", type=float, default=0.995)
     parser.add_argument(
         "--max-score-drop",
