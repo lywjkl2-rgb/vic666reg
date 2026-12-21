@@ -51,7 +51,7 @@ def test_tactics(pool, checkpoints, tmp_path, capsys, monkeypatch):
     out = tmp_path / "report.json"
     original = pool.read_bytes()
     seen = []
-    rollout = siege.tactical_rollout
+    rollout = siege.split_rollout
 
     def checked(env, snap, policy_fn, city_id, limit):
         env.load_snapshot(snap)
@@ -72,7 +72,7 @@ def test_tactics(pool, checkpoints, tmp_path, capsys, monkeypatch):
         assert env.state_hash() == expected
         return result
 
-    monkeypatch.setattr(siege, "tactical_rollout", checked)
+    monkeypatch.setattr(siege, "split_rollout", checked)
     tactical_eval.main(
         [
             "--stage",
@@ -193,7 +193,6 @@ def test_batched_geometry_matches_serial(pool, checkpoints):
         policies=(),
         extra={"v2": tactical_eval.policy_factory(agent, "greedy", seeds)},
     )
-    assert (
-        tactical_eval.batched_tactics(agent, pairs, "prince", expected["limit"], 2)
-        == expected["policies"]["v2"]
-    )
+    actual = tactical_eval.batched_tactics(agent, pairs, "prince", expected["limit"], 2)
+    assert actual.pop("split")["runs"] == len(pairs)
+    assert actual == expected["policies"]["v2"]
