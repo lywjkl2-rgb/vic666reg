@@ -714,7 +714,22 @@ def tag_outputs(steps, tag):
         redirects[original] = tagged
 
 
-def start_at(steps, name, init_weights=None):
+def use_latest_weights(steps):
+    """Redirect only checkpoint links between PPO steps in this plan."""
+    outputs = set()
+    for step in steps:
+        if step["module"] != "ppo":
+            continue
+        args = step["args"]
+        if "--init-weights" in args:
+            idx = args.index("--init-weights") + 1
+            source = Path(args[idx])
+            if source.parent in outputs and source.name == "best_ppo.pt":
+                args[idx] = source.with_name("latest.pt").as_posix()
+        outputs.add(Path(option(args, "--out")))
+
+
+def start_at(steps, name, init_weights=None, checkpoint="best_ppo.pt"):
     matches = [
         i
         for i, step in enumerate(steps)
@@ -727,7 +742,7 @@ def start_at(steps, name, init_weights=None):
     current = steps[index]
     prior = next((s for s in reversed(steps[:index]) if s["module"] == "ppo"), None)
     if current["module"] == "ppo" and prior:
-        expected = init_weights or Path(option(prior["args"], "--out")) / "best_ppo.pt"
+        expected = init_weights or Path(option(prior["args"], "--out")) / checkpoint
         if not expected.is_file():
             raise ValueError(
                 f"--start-from-step {name} requires previous checkpoint {expected}"
@@ -765,7 +780,13 @@ def main(argv=None):
         choices=("stochastic", "greedy"),
         help="Override PPO validation only",
     )
-    parser.add_argument("--arch", choices=("v1", "v2", "v3", "v4"))
+    parser.add_argument("--arch", choices=("v1", "v2", "v3", "v4", "v5"))
+    parser.add_argument(
+        "--handover-weights",
+        choices=("best", "latest"),
+        default="best",
+        help="Checkpoint for inter-stage PPO initialization only (default: best).",
+    )
     parser.add_argument("--steps", type=int, help="Override PPO rollout length")
     parser.add_argument(
         "--obs-cities-layout",
@@ -882,8 +903,11 @@ def main(argv=None):
         parser.error("Expected steps with module relay or ppo and an args list")
     if opts.run_tag is not None:
         tag_outputs(steps, opts.run_tag)
+    if opts.handover_weights == "latest":
+        use_latest_weights(steps)
     if opts.start_from_step is not None:
-        steps = start_at(steps, opts.start_from_step, opts.init_weights)
+        checkpoint = "latest.pt" if opts.handover_weights == "latest" else "best_ppo.pt"
+        steps = start_at(steps, opts.start_from_step, opts.init_weights, checkpoint)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if opts.dry_run:
         execute(steps, opts, print, stamp)
