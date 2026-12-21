@@ -85,10 +85,10 @@ def greedy_shard(pipe, config, limit):
         try:
             while (pair := pipe.recv()) is not None:
                 snap, cid = pair
-                row = siege.tactical_rollout(env, snap, act, cid, limit)
+                row = siege.split_rollout(env, snap, act, cid, limit)
                 if row is None:
                     raise ValueError("Invalid Gate start")
-                pipe.send((row["won"], row["tactics"]))
+                pipe.send((row["won"], row["tactics"], row["split"]))
         except EOFError:
             return
         except Exception as exc:  # noqa: BLE001 - propagate simulator failures
@@ -96,7 +96,7 @@ def greedy_shard(pipe, config, limit):
 
 
 def batched_tactics(agent, pairs, difficulty, limit, jobs):
-    """Batch the same tactical_rollout calls across independent starts."""
+    """Batch the same split_rollout calls across independent starts."""
     from contextlib import ExitStack
 
     import torch
@@ -152,12 +152,13 @@ def batched_tactics(agent, pairs, difficulty, limit, jobs):
                 )[0]
                 for pipe, action in zip(pipes, logits.argmax(-1).tolist(), strict=True):
                     pipe.send(action)
-    won = sum(int(win) for win, _ in rows)
+    won = sum(int(win) for win, _, _ in rows)
     return {
         "runs": len(rows),
         "won": won,
         "win_rate": round(won / len(rows), 4) if rows else None,
-        **siege.summarize_tactics([counts for _, counts in rows]),
+        **siege.summarize_tactics([counts for _, counts, _ in rows]),
+        "split": siege.summarize_split([{"split": split} for _, _, split in rows]),
     }
 
 
@@ -194,6 +195,15 @@ def policy_factory(agent, mode, seeds):
     return factory
 
 
+def serial_tactics(pool, stage, **kwargs):
+    """Keep the S35 output contract, adding only the pooled S37 diagnostics."""
+    result = siege.run_failure_split(pool, stage, **kwargs)
+    result["schema"] = result.pop("tactics_schema")
+    for row in result["policies"].values():
+        del row["failed_starts"]
+    return result
+
+
 def evaluate(
     pool, difficulty, stage, checkpoints, baselines, mode, device, failures, jobs=1
 ):
@@ -208,13 +218,13 @@ def evaluate(
         # S35 baselines run independently while the parent loads PPO and
         # batches public observations. Keep at most six simulator workers.
         with ProcessPoolExecutor(1, mp_context=mp.get_context("spawn")) as executor:
-            baseline = executor.submit(siege.run_tactical_geometry, pool, stage, **args)
+            baseline = executor.submit(serial_tactics, pool, stage, **args)
             rows = checkpoint_rows(
                 checkpoints, pool, difficulty, stage, device, mode, jobs
             )
             result = baseline.result()
     else:
-        result = siege.run_tactical_geometry(pool, stage, **args)
+        result = serial_tactics(pool, stage, **args)
         if failures:
             result["failures"] = siege.run_assembly_failures(pool, stage, **args)
         rows = checkpoint_rows(
@@ -258,7 +268,7 @@ def checkpoint_rows(
         if jobs > 1:
             row = batched_tactics(agent, pairs, difficulty, limit, jobs)
         else:
-            run = siege.run_tactical_geometry(
+            run = serial_tactics(
                 pool,
                 stage,
                 difficulty=difficulty,
@@ -302,6 +312,13 @@ def markdown(result):
         lines.append(f"| {name} | {pct(away)} | {pct(closer)} |")
     label = result["stage"]
     lines.extend(["", siege.format_tactics_table({label: result})])
+    lines.extend(
+        [
+            "### 실패 분해 · ① 선봉 소모 / ② 후속 미합류 / ③ 접촉 유지·함락 실패",
+            "",
+            siege.format_split_table({label: result}),
+        ]
+    )
     if "failures" in result:
         lines.append(siege.format_failure_table({label: result["failures"]}))
     return "\n".join(lines)
