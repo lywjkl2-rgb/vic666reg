@@ -308,6 +308,13 @@ class SplitSpatialEntityPolicy(SpatialEntityPolicy):
         )
 
 
+class HybridSpatialEntityPolicy(SplitSpatialEntityPolicy):
+    """Keep v3's active slots alongside v4's split directional context."""
+
+    arch = "v5"
+    _summary = staticmethod(SpatialEntityPolicy._summary)
+
+
 def build_policy(arch: str = "v1") -> nn.Module:
     if arch == "v1":
         return Policy()
@@ -317,4 +324,6 @@ def build_policy(arch: str = "v1") -> nn.Module:
         return SpatialEntityPolicy()
     if arch == "v4":
         return SplitSpatialEntityPolicy()
+    if arch == "v5":
+        return HybridSpatialEntityPolicy()
     raise ValueError(f"Unknown policy architecture: {arch!r}")
