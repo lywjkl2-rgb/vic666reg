@@ -785,7 +785,17 @@ def main(argv: list[str] | None = None) -> int:
                          "minimum condition) next to k8 and assembly; sizes from --gate-n-tr / --gate-n-va")
     ap.add_argument("--contact-stages", default=",".join(CONTACT_STAGES),
                     help="S39: comma list of Gate stages (default k8,assembly,contact)")
+    ap.add_argument("--horizon-whatif", action="store_true",
+                    help="S40: read-only Gate-H (king) contact table next to prince (S39 tables per difficulty) and "
+                         "the CONTRACT v0.5 horizon filter what-if (turn <= 80 - limit + 1) on the assembly / "
+                         "contact pools: gate / full / short split, seed yield, measured filtered pools, pass line")
+    ap.add_argument("--horizon-difficulties", default=",".join(HORIZON_DIFFICULTIES),
+                    help="S40: comma list of Gate difficulties (first = the comparison base)")
+    ap.add_argument("--horizon-no-measure", action="store_true",
+                    help="S40: skip the measured filtered pools (re-filter + yield estimate only)")
     args = ap.parse_args(argv)
+    if args.horizon_whatif:
+        return _horizon_main(args)
     if args.contact_anatomy:
         return _contact_main(args)
     if args.v05_gate_table:
@@ -2483,11 +2493,15 @@ def gate_pool_budget(difficulty: str, band: str, pool: str, n: int) -> int:
 
 
 def collect_gate_pool(difficulty: str, band: str, pool: str, n: int, *,
-                      max_seeds: int | None = None) -> dict[str, Any]:
+                      max_seeds: int | None = None, max_turn: int = 79) -> dict[str, Any]:
     """Starts of one Gate pool, built as ``rl.relay`` builds them for ``rl/run_gate.py`` (conquest line, medieval,
     ``max_turn = 79``, legacy env, sequential seed search). Returns ``{label: {"snaps", "cids", "stats", "spec"}}``:
     ``k1`` .. ``k8`` for ``"cd"`` (``cids`` = the captured capital), else one label whose ``cids`` is the remembered
-    capital that made the start a contact start."""
+    capital that made the start a contact start.
+
+    S40: ``max_turn`` (default 79 = the Gate pools, unchanged) is the read-only ``horizon`` what-if knob of a contact
+    pool: the search takes each seed's first contact at turn <= ``max_turn``, so ``max_turn = 80 - limit + 1`` keeps
+    exactly the starts with ``turns_left >= limit`` (``spec["max_turn"]`` is recorded only when it is not 79)."""
     from sim.snapshot_pool import siege_contact
 
     seed = gate_pool_seed(difficulty, band, pool, n)
@@ -2495,16 +2509,17 @@ def collect_gate_pool(difficulty: str, band: str, pool: str, n: int, *,
     if pool == "cd":
         st: dict[str, Any] = {}
         snaps, cids = collect_countdown_snapshots(difficulty=difficulty, n=n, seed_start=seed, max_seeds=budget,
-                                                  ks=COUNTDOWN_KS, stats=st)
+                                                  ks=COUNTDOWN_KS, max_turn=max_turn, stats=st)
         return {lab: {"snaps": snaps[lab], "cids": cids[lab], "stats": st[lab],
-                      "spec": {"pool": "cd", "seed_start": seed, "budget": budget, "capture": st["capture"]}}
+                      "spec": {"pool": "cd", "seed_start": seed, "budget": budget, "capture": st["capture"],
+                               **({} if max_turn == 79 else {"max_turn": int(max_turn)})}}
                 for lab in snaps}
     min_units, max_dist, hp = GATE_POOL_FLAGS[pool]
     point = None if hp is None else int(hp)
     st = {}
     label = cliff_label(point)
     snaps = collect_cliff_snapshots(difficulty=difficulty, n=n, seed_start=seed, max_seeds=budget, points=(point,),
-                                    min_units=min_units, max_dist=max_dist, stats=st)[label]
+                                    max_turn=max_turn, min_units=min_units, max_dist=max_dist, stats=st)[label]
     env = relay_env(difficulty=difficulty)
     cids: list[int | None] = []
     for snap in snaps:
@@ -2513,7 +2528,8 @@ def collect_gate_pool(difficulty: str, band: str, pool: str, n: int, *,
         cids.append(None if hit is None else int(hit["city_id"]))
     return {pool: {"snaps": snaps, "cids": cids, "stats": st[label],
                    "spec": {"pool": pool, "seed_start": seed, "budget": budget, "min_units": min_units,
-                            "max_dist": max_dist, "max_known_hp": hp}}}
+                            "max_dist": max_dist, "max_known_hp": hp,
+                            **({} if max_turn == 79 else {"max_turn": int(max_turn)})}}}
 
 
 def gate_start_state(w: World, city_id: int) -> dict[str, Any] | None:
@@ -2696,8 +2712,9 @@ def parse_extra_limits(spec: str | None) -> dict[str, list[int]]:
     return out
 
 
-def _collect_unit(difficulty: str, band: str, pool: str, n: int, max_seeds: int | None) -> dict[str, Any]:
-    return collect_gate_pool(difficulty, band, pool, n, max_seeds=max_seeds)
+def _collect_unit(difficulty: str, band: str, pool: str, n: int, max_seeds: int | None, max_turn: int = 79
+                  ) -> dict[str, Any]:
+    return collect_gate_pool(difficulty, band, pool, n, max_seeds=max_seeds, max_turn=max_turn)
 
 
 def run_gate_anatomy(*, difficulty: str = "king", n_tr: int = 64, n_va: int = 32,
@@ -4890,13 +4907,17 @@ def min_condition(theta: float, n_starts: int, teacher_won: Sequence[int], union
 def run_contact_anatomy(*, stages: Sequence[str] = CONTACT_STAGES, n_tr: int = 128, n_va: int = 32,
                         difficulty: str = "prince", policies: Sequence[str] = TACTICS_POLICIES,
                         random_repeats: int = 4, max_seeds: int | None = None, jobs: int = 1,
-                        keep_runs: bool = False) -> dict[str, Any]:
+                        keep_runs: bool = False, max_turn: int = 79, with_yield: bool = False) -> dict[str, Any]:
     """S39: ``stages`` of the ``difficulty`` Gate ladder (default prince ``k8`` / ``assembly`` / ``contact``; tr
     ``n_tr`` = the ``g20_s128_v32`` training pool, va ``n_va`` = the 32 evaluation starts) for both seed bands and
     pooled (``"all"``): ``{"schema", "difficulty", "stages", "sizes", "bands": {band: {stage: {"limit", "theta",
     "spec", "physics", "policies": {name: summarize_contact}}}}, "compare", "min_condition"}``. Collection and play
     run in a process pool when ``jobs > 1``; every unit is deterministic, so the result does not depend on
-    ``jobs``."""
+    ``jobs``.
+
+    S40 (opt-in, defaults give the S39 result unchanged): ``max_turn`` is the pool search cap of
+    :func:`collect_gate_pool` (the ``horizon`` what-if pools), ``with_yield`` adds ``"yield"`` (:func:`pool_yield`)
+    to every tr / va stage entry."""
     lad = GATE_LADDERS[difficulty]
     th = gate_thresholds(difficulty)
     for lab in stages:
@@ -4911,7 +4932,7 @@ def run_contact_anatomy(*, stages: Sequence[str] = CONTACT_STAGES, n_tr: int = 1
 
         ex = ProcessPoolExecutor(max_workers=jobs)
     try:
-        cargs = [(difficulty, band, pool, n, max_seeds) for band, pool, n in cunits]
+        cargs = [(difficulty, band, pool, n, max_seeds, max_turn) for band, pool, n in cunits]
         collected = list(ex.map(_collect_unit, *zip(*cargs)) if ex else (_collect_unit(*a) for a in cargs))
         data = {(band, lab): part[lab] for (band, _p, _n), part in zip(cunits, collected) for lab in part
                 if lab in stages}
@@ -4955,6 +4976,8 @@ def run_contact_anatomy(*, stages: Sequence[str] = CONTACT_STAGES, n_tr: int = 1
                        "spec": None if band == "all" else data[(band, lab)]["spec"],
                        "policies": {pol: summarize_contact(m["starts"], rs, th[lab]) for pol, rs in m["runs"].items()},
                        "start_table": start_table(m["starts"], m["runs"], m["seeds"])}
+            if with_yield and band != "all":
+                ob[lab]["yield"] = pool_yield(data[(band, lab)])
             if keep_runs:
                 ob[lab]["starts"] = m["starts"]
                 ob[lab]["runs"] = m["runs"]
@@ -5095,6 +5118,329 @@ def _contact_main(args: argparse.Namespace) -> int:
                               random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds, jobs=args.jobs,
                               keep_runs=args.gate_keep_runs)
     sys.stdout.write(format_contact_tables(res))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    return 0
+
+
+# ============================================================================================ S40
+# Read-only Gate-H (king) ``contact`` baseline table next to Gate-G (prince), and the CONTRACT v0.5 ``horizon`` filter
+# what-if: keep only the starts with ``turn <= 80 - limit + 1`` (``turns_left >= limit``) in the ``assembly`` /
+# ``contact`` pools of both difficulties.
+#   (a) re-filter: the Gate pool's starts and baseline runs split into ``full`` (passes the filter) and ``short``;
+#   (b) yield: full-horizon hits per seed over the seeds the Gate pool tried, and the seeds a filtered pool of the same
+#       size needs (mean and 95 %) against the Gate budget;
+#   (c) measured: the filtered pool itself, searched as ``rl.relay`` would with ``max_turn = 80 - limit + 1`` and the
+#       Gate budget, under the same baselines.
+# The pool search takes each seed's FIRST contact, and the conquest line is deterministic, so the filtered search is
+# prefix-consistent: its pool starts with exactly the full-horizon starts of the Gate pool (same seeds, same
+# snapshots, same runs), and (a) is the head of (c) (checked per band in ``prefix``). Nothing here changes a pool, a
+# rule, ``rl.relay`` or the contract; the pass line in ``recommend`` is a proposal for the H* review. DIAGNOSTIC ONLY,
+# as S39 (true wall / city HP, AI units and the player's whole army are read for the developer report only).
+
+HORIZON_SCHEMA = "vic666reg.horizon_whatif/1"
+HORIZON_DIFFICULTIES = ("prince", "king")
+HORIZON_SUBSETS = ("gate", "full", "short")
+# Physics keys of the prince -> king comparison (contact_physics; wall classes are added separately).
+DIFF_PHYSICS_KEYS = ("walls_standing_rate", "wall_hp_mean", "full_hp_rate", "ram_owned_rate", "ram_r3_rate",
+                     "breach_r3_rate", "tower_r3_rate", "bombard_r3_rate", "melee_r3_mean", "melee_r2_mean",
+                     "melee_total_mean", "ranged_r3_mean", "melee_dist_min_mean", "melee_dist_mean_mean",
+                     "ai_r3_mean", "force_ratio_r3_mean", "melee_lt_ai_rate", "start_turn_mean", "turns_left_mean",
+                     "horizon_short_rate")
+
+
+def horizon_max_turn(limit: int) -> int:
+    """Last start turn that leaves ``turns_left = 80 - t + 1 >= limit``: ``80 - limit + 1``."""
+    return EPISODE_TURNS - int(limit) + 1
+
+
+def pool_yield(pool: Mapping[str, Any]) -> dict[str, Any]:
+    """Search yield of one collected pool: seeds tried until ``n`` starts (or the budget), hits, the turn of every hit
+    (pool order = seed order) and the last seed that gave a start."""
+    st = pool.get("stats") or {}
+    spec = pool.get("spec") or {}
+    hit = list(st.get("hit_seeds") or [])
+    return {"seed_start": spec.get("seed_start"), "budget": spec.get("budget"), "max_turn": spec.get("max_turn", 79),
+            "seeds_tried": st.get("seeds_tried"), "hits": len(pool["snaps"]), "yield": st.get("yield"),
+            "hit_turns": [int(s["turn"]) for s in pool["snaps"]], "last_seed": hit[-1] if hit else None}
+
+
+def _subset(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequence[Mapping[str, Any]]],
+            keep: Sequence[int]) -> tuple[list[Mapping[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """``starts[keep]`` and the runs on them, start indices renumbered to the subset."""
+    idx = {int(old): new for new, old in enumerate(keep)}
+    return ([starts[i] for i in keep],
+            {pol: [{**r, "start": idx[int(r["start"])]} for r in rs if int(r["start"]) in idx]
+             for pol, rs in runs.items()})
+
+
+def horizon_split(starts: Sequence[Mapping[str, Any]], runs: Mapping[str, Sequence[Mapping[str, Any]]],
+                  theta: float, limit: int) -> dict[str, Any]:
+    """One Gate stage / band split by the horizon filter: ``"gate"`` (every start), ``"full"`` (``turns_left >=
+    limit``, kept by the filter) and ``"short"`` (dropped), each with its start physics and
+    :func:`summarize_contact` per policy."""
+    keep = {"gate": list(range(len(starts))),
+            "full": [i for i, s in enumerate(starts) if int(s["turns_left"]) >= int(limit)],
+            "short": [i for i, s in enumerate(starts) if int(s["turns_left"]) < int(limit)]}
+    out: dict[str, Any] = {}
+    for name in HORIZON_SUBSETS:
+        ss, rr = _subset(starts, runs, keep[name])
+        out[name] = {"starts": len(ss), "start_index": keep[name], "physics": contact_physics(ss) if ss else None,
+                     "policies": {pol: summarize_contact(ss, rs, theta) for pol, rs in rr.items()}}
+    return out
+
+
+def horizon_yield(y: Mapping[str, Any], limit: int, n: int) -> dict[str, Any]:
+    """Yield of the horizon filter on the seeds a Gate pool tried (:func:`pool_yield`): full-horizon hits per seed,
+    the seeds a filtered pool of ``n`` starts needs (mean ``ceil(n / yield)`` and the 95 % :func:`seeds_needed`) and
+    whether that fits the Gate budget."""
+    from math import ceil
+
+    cap = horizon_max_turn(limit)
+    tried = y["seeds_tried"]
+    full = sum(1 for t in y["hit_turns"] if t <= cap)
+    rate = _rate(full, tried)
+    mean_need = None if not full else ceil(round(n * tried / full, 9))
+    need95 = seeds_needed(None if not tried else full / tried, n)
+    return {"limit": int(limit), "max_turn": cap, "n": int(n), "seeds_tried": tried, "hits": y["hits"],
+            "yield_gate": _rate(y["hits"], tried), "full_hits": full, "pass_rate": _rate(full, y["hits"]),
+            "yield_full": rate, "seeds_mean": mean_need, "seeds_95": need95, "budget": y["budget"],
+            "fits_budget": None if need95 is None else bool(need95 <= int(y["budget"]))}
+
+
+def horizon_recommend(theta: float, teacher_gate: float | None, teacher_full: float | None) -> dict[str, Any]:
+    """Pass line that keeps the teacher's Gate headroom on the filtered pool: ``theta * full / gate`` floored to
+    0.01 (either direction; S37 :func:`recommend_threshold` only lowers), with the va 32 wins each line asks for."""
+    from math import ceil, floor
+
+    keep = float(theta) if not teacher_gate or teacher_full is None else \
+        floor(round(theta * teacher_full / teacher_gate * 100, 6)) / 100
+    return {"theta": float(theta), "teacher_gate": teacher_gate, "teacher_full": teacher_full,
+            "h_gate": headroom(teacher_gate, theta), "h_full": headroom(teacher_full, theta),
+            "theta_keep_h": keep, "h_full_keep": headroom(teacher_full, keep) if keep else None,
+            "need_va32": ceil(round(theta * 32, 9)), "need_va32_keep_h": ceil(round(keep * 32, 9))}
+
+
+def _strip_runs(res: Mapping[str, Any]) -> dict[str, Any]:
+    """A :func:`run_contact_anatomy` result without the per-run records (``starts`` / ``runs``)."""
+    out = dict(res)
+    out["bands"] = {b: {lab: {k: v for k, v in e.items() if k not in ("starts", "runs")} for lab, e in per.items()}
+                    for b, per in res["bands"].items()}
+    return out
+
+
+def _seeds_of(entry: Mapping[str, Any]) -> list[int | None]:
+    return [row["seed"] for row in entry["start_table"]]
+
+
+def horizon_prefix(base: Mapping[str, Any], meas: Mapping[str, Any], full: Sequence[int]) -> dict[str, Any]:
+    """Prefix consistency of one tr / va band: the filtered pool's first starts are the Gate pool's full-horizon
+    starts (same seeds) and every policy's runs on them are the same (won, turns played, decisions)."""
+    bseeds = [_seeds_of(base)[i] for i in full]
+    mseeds = _seeds_of(meas)
+    seeds_ok = mseeds[:len(bseeds)] == bseeds
+    runs_ok = True
+    for pol, rs in base["runs"].items():
+        mine = {(int(r["start"]), int(r["rep"])): (bool(r["won"]), r["turns_played"], r["decisions"]) for r in rs
+                if int(r["start"]) in full}
+        pos = {i: k for k, i in enumerate(full)}
+        theirs = {(int(r["start"]), int(r["rep"])): (bool(r["won"]), r["turns_played"], r["decisions"])
+                  for r in meas["runs"].get(pol, []) if int(r["start"]) < len(full)}
+        runs_ok &= {(pos[s], rep): v for (s, rep), v in mine.items()} == theirs
+    return {"shared": len(bseeds), "measured": len(mseeds), "seeds_match": bool(seeds_ok),
+            "runs_match": bool(runs_ok)}
+
+
+def contact_difficulty_compare(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any]:
+    """Two :func:`run_contact_anatomy` results (e.g. prince Gate-G vs king Gate-H) stage by stage and band by band:
+    wall classes and :data:`DIFF_PHYSICS_KEYS` as ``[base, cand]``, and every shared policy's win rate / headroom
+    with the two-sided Fisher $p$ (``base`` vs ``cand``)."""
+    out: dict[str, Any] = {}
+    for band, per in cand["bands"].items():
+        if band not in base["bands"]:
+            continue
+        ob = out[band] = {}
+        for lab, pc in per.items():
+            pb = base["bands"][band].get(lab)
+            if pb is None:
+                continue
+            phys = {f"wall_{c}": [pb["physics"]["wall_class"][c], pc["physics"]["wall_class"][c]]
+                    for c in WALL_CLASSES}
+            phys.update({k: [pb["physics"][k], pc["physics"][k]] for k in DIFF_PHYSICS_KEYS})
+            pols = {}
+            for pol, y in pc["policies"].items():
+                x = pb["policies"].get(pol)
+                if x is None:
+                    continue
+                pols[pol] = {"win": [x["win_rate"], y["win_rate"]], "h": [x["h"], y["h"]],
+                             "fisher_p": None if not x["runs"] or not y["runs"] else float(
+                                 f"{fisher_exact_two_sided(x['won'], x['runs'], y['won'], y['runs']):.3g}")}
+            ob[lab] = {"limit": [pb["limit"], pc["limit"]], "theta": [pb["theta"], pc["theta"]],
+                       "physics": phys, "policies": pols}
+    return out
+
+
+def run_horizon_whatif(*, difficulties: Sequence[str] = HORIZON_DIFFICULTIES, stages: Sequence[str] = CONTACT_STAGES,
+                       n_tr: int = 128, n_va: int = 32, policies: Sequence[str] = TACTICS_POLICIES,
+                       random_repeats: int = 4, max_seeds: int | None = None, jobs: int = 1, measure: bool = True,
+                       keep_runs: bool = False) -> dict[str, Any]:
+    """S40: for every difficulty, the S39 :func:`run_contact_anatomy` table of ``stages`` (``"base"``, the Gate pools;
+    king = the Gate-H ``contact`` baseline table) and, for its non-countdown stages, the ``horizon`` what-if
+    (``"whatif"``: per band the ``gate`` / ``full`` / ``short`` split, the yield and, with ``measure``, the filtered
+    pool's own table and the prefix check) plus ``"recommend"`` (pooled tr + va teacher) and the first difficulty vs
+    each other one (``"compare"``). ``"filtered"`` holds the filtered pools' :func:`run_contact_anatomy` tables.
+    Deterministic for any ``jobs``; read only."""
+    for d in difficulties:
+        if d not in GATE_LADDERS:
+            raise ValueError(f"unknown difficulty {d!r} (expected some of {tuple(GATE_LADDERS)})")
+    sizes = {"tr": int(n_tr), "va": int(n_va)}
+    wstages = [lab for lab in stages if stage_pool(lab) != "cd"]
+    kw: dict[str, Any] = {"n_tr": n_tr, "n_va": n_va, "policies": policies, "random_repeats": random_repeats,
+                          "max_seeds": max_seeds, "jobs": jobs, "keep_runs": True, "with_yield": True}
+    out: dict[str, Any] = {"schema": HORIZON_SCHEMA, "contact_schema": CONTACT_SCHEMA,
+                           "difficulties": list(difficulties), "stages": list(stages), "whatif_stages": wstages,
+                           "sizes": sizes, "policies": list(policies), "random_repeats": random_repeats,
+                           "measure": bool(measure), "base": {}, "filtered": {}, "whatif": {}, "recommend": {}}
+    for d in difficulties:
+        base = run_contact_anatomy(stages=stages, difficulty=d, **kw)
+        th = gate_thresholds(d)
+        wd: dict[str, Any] = out["whatif"].setdefault(d, {})
+        for lab in wstages:
+            limit = gate_stage_limit(d, lab)
+            cap = horizon_max_turn(limit)
+            meas = None
+            if measure:
+                meas = run_contact_anatomy(stages=(lab,), difficulty=d, max_turn=cap, **kw)
+                out["filtered"].setdefault(d, {})[lab] = meas if keep_runs else _strip_runs(meas)
+            rows: dict[str, Any] = {}
+            for band, per in base["bands"].items():
+                e = per[lab]
+                row: dict[str, Any] = {"limit": limit, "max_turn": cap, "theta": th[lab],
+                                       "split": horizon_split(e["starts"], e["runs"], th[lab], limit)}
+                if band != "all":
+                    row["yield"] = horizon_yield(e["yield"], limit, sizes[band])
+                if meas is not None:
+                    me = meas["bands"][band][lab]
+                    row["measured"] = {"starts": me["physics"]["starts"], "physics": me["physics"],
+                                       "policies": me["policies"], "yield": me.get("yield"),
+                                       "short_starts": sum(1 for s in me["starts"] if int(s["turns_left"]) < limit)}
+                    if band != "all":
+                        row["prefix"] = horizon_prefix(e, me, row["split"]["full"]["start_index"])
+                rows[band] = row
+            wd[lab] = rows
+            al = rows.get("all") or rows[next(iter(rows))]
+            t_gate = al["split"]["gate"]["policies"].get("conquest", {}).get("win_rate")
+            t_full = (al["measured"] if meas is not None else al["split"]["full"])["policies"].get(
+                "conquest", {}).get("win_rate")
+            out["recommend"].setdefault(d, {})[lab] = {
+                **horizon_recommend(th[lab], t_gate, t_full),
+                "teacher_full_subset": al["split"]["full"]["policies"].get("conquest", {}).get("win_rate"),
+                "source": "measured" if meas is not None else "full_subset"}
+        out["base"][d] = base if keep_runs else _strip_runs(base)
+    first = difficulties[0] if difficulties else None
+    out["compare"] = {f"{first}->{d}": contact_difficulty_compare(out["base"][first], out["base"][d])
+                      for d in difficulties[1:]}
+    return out
+
+
+def format_horizon_tables(res: Mapping[str, Any]) -> str:
+    """Markdown: per difficulty the S39 contact tables (``base``), the prince -> king comparison, the horizon
+    what-if yield / rate tables and the pass-line proposal."""
+    lines: list[str] = []
+    for d in res["difficulties"]:
+        lines += [f"### {d} (Gate {GATE_LADDERS[d]['gate']})", "", format_contact_tables(res["base"][d])]
+    pols = list(res["policies"])
+    for pair, per in res["compare"].items():
+        lines += [f"### {pair}", "",
+                  "| 단계·대역 | 성벽 없음/고대/중세 (후) | 성벽 서 있음 | 성벽 HP | 만피 | 공성추 보유·3칸 | 근접 3칸 / 2칸 | "
+                  "AI 수비 3칸 | 3칸 병력비 | 근접 < 수비 | 지평 부족 | " + " | ".join(pols) + " |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|" + "---|" * len(pols)]
+        for band, stages in per.items():
+            for lab, row in stages.items():
+                p = row["physics"]
+
+                def two(k: str, fmt: Callable[[Any], str] = _pct, _p: Mapping[str, Any] = p) -> str:
+                    return f"{fmt(_p[k][0])} → {fmt(_p[k][1])}"
+
+                walls = " / ".join(f"{_pct(p[f'wall_{c}'][1])}" for c in WALL_CLASSES)
+                cells = []
+                for pol in pols:
+                    c = row["policies"].get(pol)
+                    cells.append("—" if c is None else
+                                 f"{_pct(c['win'][0])} → {_pct(c['win'][1])} ({_num(c['fisher_p'])})")
+                lines.append(f"| {lab} {band} | {walls} | {two('walls_standing_rate')} | "
+                             f"{two('wall_hp_mean', _num)} | {two('full_hp_rate')} | {two('ram_owned_rate')} · "
+                             f"{_pct(p['ram_r3_rate'][1])} | {two('melee_r3_mean', _num)} / "
+                             f"{_num(p['melee_r2_mean'][1])} | {two('ai_r3_mean', _num)} | "
+                             f"{two('force_ratio_r3_mean', _num)} | {two('melee_lt_ai_rate')} | "
+                             f"{two('horizon_short_rate')} | " + " | ".join(cells) + " |")
+        lines.append("")
+    lines += ["### horizon what-if (수율)", "",
+              ("| 난이도·단계·대역 | 마감 · max_turn | 시도 시드 | 시작 gate → full (통과율) | 수율 gate / full | "
+               "n 확보 시드 평균 / 95% | 예산 | 예산 안 | 실측 필터 풀 시작 (시도 시드) | 접두 일치 |"),
+              "|---|---|---:|---|---|---|---:|---|---|---|"]
+    for d, per in res["whatif"].items():
+        for lab, rows in per.items():
+            for band, row in rows.items():
+                if "yield" not in row:
+                    continue
+                y = row["yield"]
+                m = row.get("measured")
+                pre = row.get("prefix")
+                lines.append(
+                    f"| {d} {lab} {band} | {row['limit']} · {row['max_turn']} | {y['seeds_tried']} | "
+                    f"{y['hits']} → {y['full_hits']} ({_pct(y['pass_rate'])}) | {_pct(y['yield_gate'])} / "
+                    f"{_pct(y['yield_full'])} | {_num(y['seeds_mean'])} / {_num(y['seeds_95'])} | {y['budget']} | "
+                    f"{'✅' if y['fits_budget'] else '❌'} | "
+                    + ("—" if m is None else f"{m['starts']} ({_num((m['yield'] or {}).get('seeds_tried'))})")
+                    + " | " + ("—" if pre is None else
+                               f"{pre['shared']} 시드 {'✅' if pre['seeds_match'] and pre['runs_match'] else '❌'}")
+                    + " |")
+    lines += ["", "### horizon what-if (정복률 · $h_s$: gate / full 부분 / short 부분 / 실측 필터 풀)", "",
+              "| 난이도·단계·대역 | 시작 gate / full / short / 실측 | " + " | ".join(pols) + " |",
+              "|---|---|" + "---|" * len(pols)]
+    for d, per in res["whatif"].items():
+        for lab, rows in per.items():
+            for band, row in rows.items():
+                sp, m = row["split"], row.get("measured")
+                cells = []
+                for pol in pols:
+                    parts = []
+                    for s in [sp[k]["policies"].get(pol) for k in HORIZON_SUBSETS] + [
+                            None if m is None else m["policies"].get(pol)]:
+                        parts.append("—" if s is None else f"{_pct(s['win_rate'])} ({_num(s['h'])})")
+                    cells.append(" / ".join(parts))
+                lines.append(f"| {d} {lab} {band} | {sp['gate']['starts']} / {sp['full']['starts']} / "
+                             f"{sp['short']['starts']} / {'—' if m is None else m['starts']} | "
+                             + " | ".join(cells) + " |")
+    lines += ["", "### 통과선 (교사 tr+va 기준)", "",
+              ("| 난이도·단계 | θ | 교사 gate · full 부분 · 필터 풀 | $h$ gate → 필터 | θ ($h$ 유지) | "
+               "va 32 필요 승리 θ / θ′ |"), "|---|---:|---|---|---:|---|"]
+    for d, per in res["recommend"].items():
+        for lab, r in per.items():
+            lines.append(f"| {d} {lab} | {r['theta']} | {_pct(r['teacher_gate'])} · {_pct(r['teacher_full_subset'])} · "
+                         f"{_pct(r['teacher_full'])} | {_num(r['h_gate'])} → {_num(r['h_full'])} | "
+                         f"{r['theta_keep_h']} | {r['need_va32']} / {r['need_va32_keep_h']} |")
+    return "\n".join(lines) + "\n"
+
+
+def _horizon_main(args: argparse.Namespace) -> int:
+    diffs = [x.strip().lower() for x in args.horizon_difficulties.split(",") if x.strip()]
+    bad = [d for d in diffs if d not in GATE_LADDERS]
+    if bad or not diffs:
+        raise SystemExit(f"--horizon-whatif supports {tuple(GATE_LADDERS)}, got {bad or diffs!r}")
+    stages = [x.strip() for x in args.contact_stages.split(",") if x.strip()]
+    for d in diffs:
+        known = [lab for lab, _, _ in gate_stages(d)]
+        miss = [x for x in stages if x not in known]
+        if miss or not stages:
+            raise SystemExit(f"unknown --contact-stages {miss or stages!r} for {d}; expected some of {known}")
+    res = run_horizon_whatif(difficulties=diffs, stages=stages, n_tr=args.gate_n_tr, n_va=args.gate_n_va,
+                             policies=[x.strip() for x in args.gate_policies.split(",") if x.strip()],
+                             random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds, jobs=args.jobs,
+                             measure=not args.horizon_no_measure, keep_runs=args.gate_keep_runs)
+    sys.stdout.write(format_horizon_tables(res))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
