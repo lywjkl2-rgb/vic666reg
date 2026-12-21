@@ -31,3 +31,16 @@
 3. **`[41단계 병렬 · A39 ∥ S40]`**:
    - [docs/PROMPTS_PHASE41.md](PROMPTS_PHASE41.md) 섹션 1(`A39` · 새 Codex)과 섹션 2(`S40` · 새 Claude)를 병렬 착수합니다.
    - `GPU-28B` 완주(`contact ≥ 0.1875`) 즉시 공식 `deity` T1 30시드 A/B 실행 후 `Gate-H (king)` + `CONTRACT v0.5` (`R16+R18`, `H assembly 0.14→0.12`, `I hp150 0.17→0.15`, `horizon` 필터) 일괄 심의로 이행합니다.
+
+---
+
+## 3. L1 실행 규칙 변경 (Phase 42~ · Fast-Track `P1~P5`, 2026-12-21)
+
+- **배경**: `S38`/`S39` 기준 `tests/sim tests/eval` 1코어 실행이 **27분 31~36초**(vs `S34~S36 -n 4` **5~8분**), `siege_anatomy` 재실행이 **약 23분** 걸리는 계산 대기 병목을 줄이기 위한 절차 개선 (`CONTRACT v0.4`·규칙·보상·마스크·`state_hash()`·`deity 90/90` 변경 없음 → `AGENTS.md` §4.6 Fast-Track 적용).
+- **노트북 실측 근거**: `tests/sim/test_s33_v04_default_bundle.py` (19 passed, 124.58s) 단일 워커 피크 RSS = **`69.2 MiB` (약 0.07 GB)** → `-n 2` ≈ `140~200 MiB` (~5%), `-n 4` ≈ `280~400 MiB` (~10%, RAM 4.0 GB 예산 내). 반면 `tests/rl`은 PyTorch/CUDA 포함(단일 `v5` 프로파일 `1.72 GB`)이라 `-n 4` 비권장.
+- **확정 규칙 ([PROMPTS_PHASE42.md](PROMPTS_PHASE42.md) §0 선반영)**:
+  - **P1 (`pytest-xdist` · 문서 안내만 유지)**: `tests/sim tests/eval`은 **클라우드 `-n 4`**, **노트북 로컬 `-n 2`**(미설치 시 1코어 폴백). `tests/rl`은 **1코어(직렬) 기본**. 별도 `requirements-dev.txt` 생성이나 `rl/requirements.txt` 수정 없이 문서 안내만 유지 *(사용자 확정)*.
+  - **P2 (`--pool-cache`)**: `S41`에서 `sim/siege_anatomy.py --pool-cache <path>` 추가(캐시 유무에 따른 JSON 바이트 동일 L1 검증, 표 수정 시 재사용 필수).
+  - **P3 (`@pytest.mark.slow` 2단계 L1)**: 작업 중 `-m "not slow"` + 관련 파일만, 제출 직전에만 전체 1회. `conftest.py`의 `pytest_configure`에 `slow` 마커 등록.
+  - **P4 (`deity 90/90` `session` fixture)**: `S41` 선택 권장(`tests/sim/conftest.py`, 26+개 파일 중복 제거; `xdist -n 4` 시 워커당 1회·최대 4회 실행).
+  - **P5 (예상 시간·권장 `--jobs`)**: Phase 42부터 모든 본 지시에 1줄 명시, 70분+ 수집은 분할 또는 표본 상한 지정.
