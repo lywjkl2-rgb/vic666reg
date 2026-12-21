@@ -58,6 +58,12 @@ def tensors(obs, device):
     return {k: torch.as_tensor(v, device=device) for k, v in obs.items()}
 
 
+def turn_discounts(obs, next_obs, done, gamma):
+    """Public normalized turn increases within episodes. Auto-reset always ends a turn."""
+    advanced = next_obs["global"][:, 0] > obs["global"][:, 0]
+    return np.where(done | advanced, gamma, 1.0)
+
+
 def gae(
     rewards,
     values,
@@ -66,6 +72,7 @@ def gae(
     gamma=0.99,
     lam=0.95,
     *,
+    gammas=None,
     truncated=None,
     final_values=None,
     bootstrap_on_truncation=False,
@@ -77,6 +84,10 @@ def gae(
         truncated = torch.zeros_like(terminated)
     if bootstrap_on_truncation and final_values is None and truncated.any():
         raise ValueError("Time limits require pre-reset values")
+    if gammas is not None:
+        gammas = torch.as_tensor(gammas, dtype=values.dtype, device=values.device)
+        if gammas.shape != values.shape:
+            raise ValueError("gammas must match values")
     adv = torch.empty_like(values)
     carry = 0.0
     for t in reversed(range(len(values))):
@@ -84,8 +95,9 @@ def gae(
         next_v = last.masked_fill(boundary, 0)
         if bootstrap_on_truncation and final_values is not None:
             next_v = torch.where(truncated[t] & ~terminated[t], final_values[t], next_v)
-        delta = rewards[t] + gamma * next_v - values[t]
-        carry = delta + gamma * lam * (~boundary) * carry
+        discount = gamma if gammas is None else gammas[t]
+        delta = rewards[t] + discount * next_v - values[t]
+        carry = delta + discount * lam * (~boundary) * carry
         adv[t] = carry
         last = values[t]
     return adv, adv + values
@@ -220,6 +232,8 @@ class PPO:
         self.obs_cities_layout = validate_cities_layout(obs_cities_layout)
         self.sil_eviction = "score"
         self.entropy_coef_override = None
+        self.gamma_mode = "step"
+        self.gamma = None
         self.sil_max_per_episode = 64
         self.weight_decay = weight_decay
         self._build(arch)
@@ -264,6 +278,8 @@ class PPO:
             {
                 "arch": self.arch,
                 "sil_eviction": self.sil_eviction,
+                "gamma_mode": self.gamma_mode,
+                "gamma": self.gamma,
                 "entropy_coef_override": self.entropy_coef_override,
                 "sil_max_per_episode": self.sil_max_per_episode,
                 "obs_units_layout": self.obs_units_layout,
@@ -290,6 +306,8 @@ class PPO:
         self.model.load_state_dict(data["model"])
         if weights_only:
             return
+        self.gamma_mode = data.get("gamma_mode", "step")
+        self.gamma = data.get("gamma")
         self.sil_eviction = data.get("sil_eviction", "score")
         self.entropy_coef_override = data.get("entropy_coef_override")
         self.sil_max_per_episode = data.get("sil_max_per_episode", 64)
@@ -307,7 +325,7 @@ class PPO:
         mode="stage1_neutral_end",
         progress=0.0,
         bootstrap_on_truncation=False,
-        gamma=0.99,
+        gamma=None,
         gae_lambda=0.95,
         draw_penalty=-0.25,
         sil=None,
@@ -316,6 +334,8 @@ class PPO:
         import torch
         from torch.distributions import Categorical
 
+        if gamma is None:
+            gamma = self.gamma if self.gamma is not None else 0.99
         forward = self.forward
         if self.rollout_model is not None:
             # Freeze one synchronized copy for this entire rollout, including GAE bootstrap.
@@ -323,6 +343,11 @@ class PPO:
             forward = self.rollout_model
         steps = rollout_steps(getattr(env, "stage", "ancient"), steps)
         buffer = {k: np.empty((steps, *v.shape), v.dtype) for k, v in obs.items()}
+        discounts = (
+            np.empty((steps, len(obs["global"])), dtype=np.float32)
+            if self.gamma_mode == "turn"
+            else None
+        )
         rows = []
         scores = []
         finished = []
@@ -360,6 +385,10 @@ class PPO:
                         :, 0
                     ].cpu()
             done = term | trunc
+            gammas = None
+            if discounts is not None:
+                gammas = turn_discounts(previous_obs, obs, done, gamma)
+                discounts[t] = gammas
             if sil is not None:
                 # Shaping never changes which episodes qualify for positive replay.
                 sil.observe(
@@ -368,6 +397,7 @@ class PPO:
                     rewards,
                     done,
                     gamma,
+                    gammas=gammas,
                     seeds=[i.get("relay_source_seed") for i in infos],
                     pool_keys=[
                         "fresh"
@@ -406,6 +436,7 @@ class PPO:
                     gamma,
                     shaping_coef,
                     terminated=term,
+                    gammas=gammas,
                 )
             rows.append(
                 (
@@ -458,6 +489,7 @@ class PPO:
             last,
             gamma=gamma,
             lam=gae_lambda,
+            gammas=discounts,
             truncated=truncs,
             final_values=finals,
             bootstrap_on_truncation=bootstrap_on_truncation,
@@ -818,6 +850,7 @@ def train(
     critic_warmup_updates=0,
     sil_max_adv=None,
     min_stage_updates=0,
+    gamma_mode="step",
 ):
     import torch
 
@@ -879,6 +912,8 @@ def train(
         or eval_seeds > 100000
     ):
         raise ValueError("invalid rollout or evaluation size")
+    if gamma_mode not in ("step", "turn"):
+        raise ValueError("Unknown gamma_mode")
     if not (0 <= gamma <= 1 and 0 <= gae_lambda <= 1):
         raise ValueError("gamma and gae_lambda must be in [0,1]")
     if target_kl is not None and (target_kl <= 0 or not np.isfinite(target_kl)):
@@ -917,6 +952,11 @@ def train(
                 if previous.get("evaluated", True):
                     last_evaluation = previous
                 kl_stops += int(previous.get("kl_stopped", False))
+        if (
+            previous.get("gamma_mode", "step") != gamma_mode
+            or previous.get("gamma", gamma) != gamma
+        ):
+            raise ValueError("Resume requires matching gamma_mode and gamma in log")
         validate_resume_objective(
             previous, stage, mode, bootstrap_on_truncation, entropy_coef
         )
@@ -1007,6 +1047,10 @@ def train(
         if best_score is None:
             best_score = -float("inf")
         agent.restore(out / "latest.pt")
+        if agent.gamma_mode != gamma_mode or agent.gamma not in (None, gamma):
+            raise ValueError(
+                "Resume requires matching gamma_mode and gamma in checkpoint"
+            )
         if agent.entropy_coef_override != entropy_coef:
             raise ValueError(
                 "Resume requires matching entropy_coef_override in checkpoint"
@@ -1025,6 +1069,8 @@ def train(
     elif path.exists() or (out / "train.jsonl").exists():
         raise FileExistsError("Use --resume or another --out")
     agent.sil_eviction = sil_eviction
+    agent.gamma_mode = gamma_mode
+    agent.gamma = gamma
     agent.entropy_coef_override = entropy_coef
     agent.sil_max_per_episode = sil_max_per_episode
     if init_weights:
@@ -1184,6 +1230,14 @@ def train(
                 if rollback:
                     iteration = agent.iteration
                     agent.restore(out / "best_ppo.pt")
+                    if agent.gamma_mode != gamma_mode or agent.gamma not in (
+                        None,
+                        gamma,
+                    ):
+                        raise ValueError(
+                            "Rollback requires matching gamma_mode and gamma"
+                        )
+                    agent.gamma = gamma
                     agent.iteration = iteration
             eval_seconds = perf_counter() - start if evaluated else 0.0
             kl_stops += int(agent.kl_stopped)
@@ -1296,6 +1350,7 @@ def train(
                 entropy_coef=entropy,
                 entropy_coef_override=entropy_coef,
                 gamma=gamma,
+                gamma_mode=gamma_mode,
                 gae_lambda=gae_lambda,
                 lr=lr,
                 target_kl=target_kl,
@@ -1468,6 +1523,7 @@ if __name__ == "__main__":
         help="Default legacy for new runs, otherwise inherited from the checkpoint. nearest_14_10 requires S27.",
     )
     parser.add_argument("--init-weights", type=Path)
+    parser.add_argument("--gamma-mode", choices=("step", "turn"), default="step")
     parser.add_argument("--gamma", type=float, default=0.999)
     parser.add_argument("--gae-lambda", type=float, default=0.995)
     parser.add_argument(

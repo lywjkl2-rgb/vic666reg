@@ -74,7 +74,7 @@ def validate_resume_objective(previous, stage, mode, bootstrap, entropy_coef):
 
 
 def shaping_rewards(
-    obs, next_obs, infos, done, bootstrap, gamma, coef, terminated=None
+    obs, next_obs, infos, done, bootstrap, gamma, coef, terminated=None, *, gammas=None
 ):
     """Only absorbing states have zero potential. Legacy callers signal cuts via bootstrap."""
     import numpy as np
@@ -99,5 +99,6 @@ def shaping_rewards(
             )
             if future is None:
                 continue
-        result[i] = coef * (gamma * (-future / 200.0) + current / 200.0)
+        discount = gamma if gammas is None else gammas[i]
+        result[i] = coef * (discount * (-future / 200.0) + current / 200.0)
     return result

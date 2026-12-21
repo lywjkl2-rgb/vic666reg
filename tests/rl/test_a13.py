@@ -162,6 +162,7 @@ def test_contact_training_and_resume(tmp_path, monkeypatch):
     assert rows[1]["sil_best_return"] is None
 
 
+@pytest.mark.slow
 def test_real_ladder(tmp_path):
     previous = None
     for level in DIFFICULTIES:

@@ -19,6 +19,7 @@ def test_real_survival_fitness():
     assert bd.shape == (4,)
 
 
+@pytest.mark.slow
 def test_real_train_and_cli_resume(tmp_path):
     train(factory=Civ6EraEnv, updates=1, out=tmp_path, eval_seeds=2)
     subprocess.run(
