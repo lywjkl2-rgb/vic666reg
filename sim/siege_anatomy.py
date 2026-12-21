@@ -806,7 +806,15 @@ def main(argv: list[str] | None = None) -> int:
                          "--gate-n-va")
     ap.add_argument("--v05-horizon-stages", default=",".join(V05_HORIZON_STAGES))
     ap.add_argument("--v05-horizon-policies", default=",".join(V05_HORIZON_POLICIES))
+    ap.add_argument("--v05-wall-strata", action="store_true",
+                    help="S42: with --v05-horizon-table, add the start-wall strata (wall_standing / wall_open) games, "
+                         "wins and win rate per cell (opt-in; without it the report is the S41 one)")
+    ap.add_argument("--render-from", default=None, metavar="JSON",
+                    help="S42: read-only re-render of the Markdown tables of a saved --json report (.gz ok) without "
+                         "collecting or playing; schemas: " + ", ".join(RENDER_SCHEMAS) + ". Other options are ignored")
     args = ap.parse_args(argv)
+    if args.render_from is not None:
+        return _render_main(args)
     if args.v05_horizon_table:
         return _v05_horizon_main(args)
     if args.horizon_whatif:
@@ -5676,12 +5684,14 @@ def _turns_left(r: Mapping[str, Any]) -> int:
 
 
 def summarize_v05_cell(runs: Sequence[Mapping[str, Any] | None], theta: float, limit: int,
-                       base: Sequence[Mapping[str, Any] | None] | None = None) -> dict[str, Any]:
+                       base: Sequence[Mapping[str, Any] | None] | None = None, *,
+                       wall_strata: bool = False) -> dict[str, Any]:
     """One cell (filter x arm x policy x band) of the v0.5 x horizon table: win rate, ``h = win / theta``,
     the S35 causes of the failures (``2b`` / ``1b`` share), start walls (standing share), the wall-less starts
     whose failure ends behind walls the AI built after the start (``new_walls``), the starts with fewer than
     ``limit`` turns before the 80-turn horizon (``short``) and, against ``base`` (the v0.4 Gate cell), the
-    difference and two-sided Fisher p (different pools: unpaired)."""
+    difference and two-sided Fisher p (different pools: unpaired). S42 (opt-in): ``wall_strata`` adds
+    ``"wall_strata"`` (:func:`wall_strata_cell`); every other key and value is the same as without it."""
     rs = [r for r in runs if r is not None]
     n = len(rs)
     won = sum(1 for r in rs if r["won"])
@@ -5706,6 +5716,8 @@ def summarize_v05_cell(runs: Sequence[Mapping[str, Any] | None], theta: float, l
         bw = sum(1 for r in bs if r["won"])
         out["delta_vs_v04"] = None if not n or not bs else round(won / n - bw / len(bs), 4)
         out["fisher_p_vs_v04"] = fisher_exact_two_sided(bw, len(bs), won, n) if n and bs else None
+    if wall_strata:
+        out["wall_strata"] = wall_strata_cell(rs, theta)
     return out
 
 
@@ -5717,14 +5729,17 @@ def _won_starts(runs: Sequence[Mapping[str, Any] | None]) -> list[int]:
 def run_v05_horizon_table(*, difficulty: str = "king", stages: Sequence[str] = V05_HORIZON_STAGES,
                           n_tr: int = 64, n_va: int = 32, policies: Sequence[str] = V05_HORIZON_POLICIES,
                           random_repeats: int = 4, max_seeds: int | None = None, jobs: int = 1,
-                          pool_cache: str | PoolCache | None = None) -> dict[str, Any]:
+                          pool_cache: str | PoolCache | None = None, wall_strata: bool = False) -> dict[str, Any]:
     """S41 P0 (read only): :func:`run_v05_gate_table` of ``stages`` on the Gate pools (``"gate"``, max_turn 79)
     and on the ``horizon``-filtered pools (``"horizon"``, :func:`horizon_max_turn`), both arms (``none`` = v0.4,
     ``l2_v05_bundle`` = R16 + R18). ``cells[stage][filter][arm][policy][band]`` = :func:`summarize_v05_cell` (each
     against the gate / none cell); ``recommend[stage]`` = teacher (``conquest``, tr + va) $h$ per cell, the
     headroom-keeping pass line of each cell (:func:`horizon_recommend` against gate / none), the rule and filter
     ratios and their product next to the measured combined rate, and the va 32 need / teacher margin at the v0.4
-    line. Deterministic; independent of ``jobs`` and of ``pool_cache``."""
+    line. Deterministic; independent of ``jobs`` and of ``pool_cache``.
+
+    S42 (opt-in; the default gives the S41 result byte for byte): ``wall_strata`` adds ``"wall_strata": true`` and
+    every cell's start-wall strata (:func:`wall_strata_cell`); no other key or value changes."""
     if difficulty not in GATE_LADDERS:
         raise ValueError(f"unknown difficulty {difficulty!r} (expected some of {tuple(GATE_LADDERS)})")
     known = [lab for lab, _, _ in gate_stages(difficulty)]
@@ -5748,6 +5763,8 @@ def run_v05_horizon_table(*, difficulty: str = "king", stages: Sequence[str] = V
         "max_turn": {lab: {"gate": 79, "horizon": horizon_max_turn(gate_stage_limit(difficulty, lab))}
                      for lab in stages},
         "cells": {}, "recommend": {}, "yield": {f: tabs[f]["yield"] for f in V05_HORIZON_FILTERS}}
+    if wall_strata:
+        out["wall_strata"] = True
     for lab in stages:
         limit, theta = gate_stage_limit(difficulty, lab), th[lab]
 
@@ -5762,7 +5779,7 @@ def run_v05_horizon_table(*, difficulty: str = "king", stages: Sequence[str] = V
                     cs.setdefault(f, {}).setdefault(arm, {})[pol] = {
                         band: summarize_v05_cell(runs_of(f, arm, pol, band), theta, limit,
                                                  None if (f, arm) == ("gate", "none") else
-                                                 runs_of("gate", "none", pol, band))
+                                                 runs_of("gate", "none", pol, band), wall_strata=wall_strata)
                         for band in [*bands, "all"]}
         rec: dict[str, Any] = {"theta": theta, "limit": limit, "cells": {}}
         if "conquest" in policies:
@@ -5848,6 +5865,8 @@ def format_v05_horizon_tables(res: Mapping[str, Any]) -> str:
             lines += ["", (f"규칙 배율 (gate) {_num(ra['rules_gate'])} · 필터 배율 (v0.4) {_num(ra['filter_none'])} · "
                            f"곱 {_num(ra['product'])} vs 실측 결합 {_num(ra['measured'])} "
                            f"(필터 풀 위 규칙 배율 {_num(ra['rules_horizon'])})")]
+        if res.get("wall_strata"):
+            lines += ["", *format_v05_wall_strata(res, lab)]
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -5859,7 +5878,7 @@ def _v05_horizon_main(args: argparse.Namespace) -> int:
     try:
         res = run_v05_horizon_table(difficulty=diff, stages=stages, n_tr=args.gate_n_tr, n_va=args.gate_n_va,
                                     policies=pols, random_repeats=args.gate_repeats, max_seeds=args.gate_max_seeds,
-                                    jobs=args.jobs, pool_cache=args.pool_cache)
+                                    jobs=args.jobs, pool_cache=args.pool_cache, wall_strata=args.v05_wall_strata)
     except ValueError as e:
         raise SystemExit(f"--v05-horizon-table: {e}") from None
     sys.stdout.write(format_v05_horizon_tables(res))
@@ -5868,6 +5887,189 @@ def _v05_horizon_main(args: argparse.Namespace) -> int:
             json.dump(res, fh, ensure_ascii=False, indent=1, sort_keys=True)
     return 0
 
+
+# ============================================================================================ S42
+# (P1a) ``--render-from <json>``: re-print the Markdown tables of a saved ``--json`` report without collecting a pool
+#       or playing a run (read only, well under a second). The reports are written with ``sort_keys=True``, which
+#       loses the insertion order the table loops follow, so each supported schema has a canonicaliser that rebuilds
+#       that order from the report's own lists (stages, policies, layouts, difficulties) and the fixed ladders /
+#       bins of this module; the rendered text is then byte for byte the CLI's own stdout
+#       (tests/sim/test_s42_render_from_and_wall_strata.py). Anything else (no / unknown schema, a list, broken JSON,
+#       a report missing a key the table needs) is refused with a ``SystemExit`` naming the problem.
+# (P1b) ``wall_strata`` (opt-in, ``--v05-wall-strata``): the S41 v0.5 x horizon cells split by the start wall state
+#       (``wall_standing`` = wall HP > 0 at the start, ``wall_open`` = no wall or a breached one), games / wins / win
+#       rate / h per stratum and the two-sided Fisher p between them. Off, the S41 report is unchanged byte for byte.
+#       DIAGNOSTIC ONLY, as S41 (true wall HP is read for the developer report, never an obs / reward / mask input).
+
+WALL_STRATA = ("wall_standing", "wall_open")
+RENDER_SCHEMAS = (V05_HORIZON_SCHEMA, V05_SCHEMA, GATE_ANATOMY_SCHEMA, HORIZON_SCHEMA, CONTACT_SCHEMA)
+
+
+def wall_stratum(r: Mapping[str, Any]) -> str:
+    """``wall_standing`` when the run started with the target's walls up (wall HP > 0), else ``wall_open``."""
+    return "wall_standing" if int(r["wall_hp"]) > 0 else "wall_open"
+
+
+def wall_strata_cell(runs: Sequence[Mapping[str, Any] | None], theta: float) -> dict[str, Any]:
+    """Games, wins, win rate and ``h = win / theta`` of ``runs`` per :data:`WALL_STRATA` (the two add up to the
+    cell), plus the standing share and the two-sided Fisher p of standing vs open (unpaired)."""
+    rs = [r for r in runs if r is not None]
+    out: dict[str, Any] = {}
+    for key in WALL_STRATA:
+        mine = [r for r in rs if wall_stratum(r) == key]
+        won = sum(1 for r in mine if r["won"])
+        out[key] = {"runs": len(mine), "won": won, "win_rate": _rate(won, len(mine)),
+                    "h": headroom(_rate(won, len(mine)), theta)}
+    a, b = out["wall_standing"], out["wall_open"]
+    out["standing_share"] = _rate(a["runs"], len(rs))
+    out["fisher_p"] = fisher_exact_two_sided(a["won"], a["runs"], b["won"], b["runs"]) if a["runs"] and b["runs"] \
+        else None
+    return out
+
+
+def _strat_txt(c: Mapping[str, Any]) -> str:
+    return f"{_pct(c['win_rate'])} ({c['won']}/{c['runs']})"
+
+
+def format_v05_wall_strata(res: Mapping[str, Any], lab: str) -> list[str]:
+    """Markdown lines (S42): per cell and policy the pooled (tr + va) win rate with the start walls standing / open,
+    their difference and Fisher p, the standing share and the per-band split."""
+    pols = res["policies"]
+    bands = [b for b in ("tr", "va") if res["sizes"][b] > 0]
+    name = {("gate", "none"): "gate · v0.4", ("gate", "l2_v05_bundle"): "gate · v0.5",
+            ("horizon", "none"): "horizon · v0.4", ("horizon", "l2_v05_bundle"): "horizon · v0.5"}
+    lines = ["| 셀 · 정책 (합산) | 성벽 서 있음 | 성벽 열림 | 서 있음 − 열림 (Fisher p) | 서 있음 비중 | "
+             + " | ".join(f"{b} 서 있음 / 열림" for b in bands) + " |",
+             "|---|---|---|---|---:|" + "---|" * len(bands)]
+    for f in V05_HORIZON_FILTERS:
+        for arm in V05_ARMS:
+            for p in pols:
+                per = res["cells"][lab][f][arm][p]
+                ws = per["all"]["wall_strata"]
+                a, b = ws["wall_standing"], ws["wall_open"]
+                diff = "—" if a["win_rate"] is None or b["win_rate"] is None else \
+                    f"{100 * (a['win_rate'] - b['win_rate']):+.1f}%p ({_num(ws['fisher_p'])})"
+                lines.append(f"| {name[(f, arm)]} `{p}` | {_strat_txt(a)} | {_strat_txt(b)} | {diff} | "
+                             f"{_pct(ws['standing_share'])} | "
+                             + " | ".join(f"{_strat_txt(per[bd]['wall_strata']['wall_standing'])} / "
+                                          f"{_strat_txt(per[bd]['wall_strata']['wall_open'])}" for bd in bands)
+                             + " |")
+    return lines
+
+
+def _ordered(d: Mapping[str, Any], keys: Sequence[str]) -> dict[str, Any]:
+    """``d`` with ``keys`` (those present) first in that order, then its other keys in their current order."""
+    out = {k: d[k] for k in keys if k in d}
+    out.update((k, v) for k, v in d.items() if k not in out)
+    return out
+
+
+def _canon_gate(res: dict[str, Any]) -> dict[str, Any]:
+    """Insertion order of :func:`run_gate_anatomy`: stages in ladder order, policy keys ``name@limit/layout`` by
+    (Gate limit, then the extra limits ascending) x layouts x policies, cliff keys band x layout x policy."""
+    pols, lays = list(res["policies"]), list(res["layouts"])
+    order = [lab for lab, _, _ in gate_stages(res["difficulty"])]
+
+    def rank(key: str, limit: int) -> tuple[int, int, int, int]:
+        head, _, lay = key.rpartition("/")
+        name, _, lim = head.rpartition("@")
+        return (int(lim) != int(limit), int(lim), lays.index(lay), pols.index(name))
+
+    for band in ("tr", "va"):
+        if band in res:
+            res[band] = _ordered(res[band], order)
+            for d in res[band].values():
+                d["policies"] = dict(sorted(d["policies"].items(), key=lambda kv, _l=d["limit"]: rank(kv[0], _l)))
+    res["cliff"] = _ordered(res["cliff"], [f"{b}/{lay}/{n}" for b in ("tr", "va") for lay in lays for n in pols])
+    return res
+
+
+def _canon_contact(res: dict[str, Any]) -> dict[str, Any]:
+    """Insertion order of :func:`run_contact_anatomy`: bands tr / va / all, stages and policies as listed, outcome
+    bins in :data:`OUTCOME_BINS` order, stage pairs in ladder order (the strata are already sorted)."""
+    stages, pols = list(res["stages"]), list(res["policies"])
+    border = ["tr", "va", "all"]
+    res["bands"] = _ordered(res["bands"], border)
+    for band, per in res["bands"].items():
+        res["bands"][band] = per = _ordered(per, stages)
+        for e in per.values():
+            e["policies"] = _ordered(e["policies"], pols)
+            for s in e["policies"].values():
+                s["outcome"] = {k: _ordered(s["outcome"][k], [b[0] for b in OUTCOME_BINS[k]]) for k in OUTCOME_BINS}
+    res["compare"] = {band: _ordered(per, [f"{a}->{b}" for a, b in pairwise(stages)])
+                      for band, per in _ordered(res["compare"], border).items()}
+    res["min_condition"] = {band: _ordered(per, stages)
+                            for band, per in _ordered(res["min_condition"], border).items()}
+    return res
+
+
+def _canon_horizon(res: dict[str, Any]) -> dict[str, Any]:
+    """Insertion order of :func:`run_horizon_whatif`: difficulties / what-if stages as listed, bands tr / va / all,
+    the S39 contact reports in :func:`_canon_contact` order and the first -> other difficulty comparisons."""
+    diffs, stages, wst = list(res["difficulties"]), list(res["stages"]), list(res["whatif_stages"])
+    border = ["tr", "va", "all"]
+    res["base"] = {d: _canon_contact(b) for d, b in _ordered(res["base"], diffs).items()}
+    res["filtered"] = {d: {lab: _canon_contact(m) for lab, m in _ordered(per, wst).items()}
+                       for d, per in _ordered(res["filtered"], diffs).items()}
+    res["whatif"] = {d: {lab: _ordered(rows, border) for lab, rows in _ordered(per, wst).items()}
+                     for d, per in _ordered(res["whatif"], diffs).items()}
+    res["recommend"] = {d: _ordered(per, wst) for d, per in _ordered(res["recommend"], diffs).items()}
+    first = diffs[0] if diffs else None
+    res["compare"] = {pair: {band: _ordered(per, stages) for band, per in _ordered(c, border).items()}
+                      for pair, c in _ordered(res["compare"], [f"{first}->{d}" for d in diffs[1:]]).items()}
+    return res
+
+
+RENDERERS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], Callable[[Mapping[str, Any]], str]]] = {
+    V05_HORIZON_SCHEMA: (lambda r: r, format_v05_horizon_tables),  # every table loop follows a list of the report
+    V05_SCHEMA: (lambda r: r, format_v05_table),  # rows are a list
+    GATE_ANATOMY_SCHEMA: (_canon_gate, format_gate_tables),
+    HORIZON_SCHEMA: (_canon_horizon, format_horizon_tables),
+    CONTACT_SCHEMA: (_canon_contact, format_contact_tables),
+}
+
+
+def load_report(path: str) -> dict[str, Any]:
+    """Read a ``--json`` report (``.gz`` suffix: gzip). ``SystemExit`` when the file cannot be read, is not JSON or
+    is not a report of :data:`RENDER_SCHEMAS`."""
+    import gzip
+
+    try:
+        if str(path).endswith(".gz"):
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                res = json.load(fh)
+        else:
+            with open(path, encoding="utf-8") as fh:
+                res = json.load(fh)
+    except (ValueError, EOFError, gzip.BadGzipFile) as e:  # JSONDecodeError / UnicodeDecodeError are ValueErrors
+        raise SystemExit(f"--render-from: {path} is not a JSON report ({type(e).__name__}: {e})") from None
+    except OSError as e:
+        raise SystemExit(f"--render-from: cannot read {path}: {e}") from None
+    schema = res.get("schema") if isinstance(res, dict) else None
+    if schema not in RENDERERS:
+        got = repr(schema) if isinstance(res, dict) else f"a JSON {type(res).__name__}"
+        raise SystemExit(f"--render-from: unsupported report {got} in {path}; supported schemas: "
+                         + ", ".join(RENDER_SCHEMAS))
+    return res
+
+
+def render_report(res: Mapping[str, Any]) -> str:
+    """The Markdown the CLI printed for report ``res`` (a :func:`load_report` result or the in-memory one).
+    ``SystemExit`` for an unsupported schema or a damaged report (a key / value the tables need is missing)."""
+    schema = res.get("schema") if isinstance(res, Mapping) else None
+    if schema not in RENDERERS:
+        raise SystemExit(f"--render-from: unsupported report schema {schema!r}; supported schemas: "
+                         + ", ".join(RENDER_SCHEMAS))
+    canon, fmt = RENDERERS[schema]
+    try:
+        return fmt(canon(json.loads(json.dumps(res))))
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+        raise SystemExit(f"--render-from: damaged {schema} report ({type(e).__name__}: {e})") from None
+
+
+def _render_main(args: argparse.Namespace) -> int:
+    sys.stdout.write(render_report(load_report(args.render_from)))
+    return 0
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())
