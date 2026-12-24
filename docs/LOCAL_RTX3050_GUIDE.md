@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #147 (A46)` · `PR #148 (S46)` · `H52` 검증 기준 (`CONTRACT v0.4` · 37차 `GPU-35` 원거리 붕괴 차단 & `v7` 공유 간섭/`PASS` 반등 규명 · 38차 `GPU-36` `A47` 대기 · 2026-12-25)  
+> **최신화 기준**: `PR #150 (A47)` · `PR #151 (S47 병합 권장)` · `H53` 검증 기준 (`CONTRACT v0.4` · 38차 `GPU-36` `v8+mean-l2` 구성요소 적중 & `v7→v8` 무손실 등가 실증 · 39차 `GPU-37` `A48` 대기 · 2026-12-25)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~37차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~38차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -31,10 +31,11 @@
 | **35차** | **`GPU-33` `v7` (`a44_r35_v7_l2`, `logit-l2=0.001`, `eval-at-start`, `lr=5e-5/1e-4`, `ent=0.002`)** | **`72.0 MiB`** (예산 2.8%) | **`2490.8 MiB`** (`worker_torch=false`) | **`logit-l2` 드리프트 완치 실증!** `k8` `M +0.022→+0.365`, `maxR-maxM -0.174→+0.273`, **`RNG 5.1%→76.1%`**, **`≥9 [C] 30.9%→41.0%`**, `PASS+FORT 0.0~0.3%`. 단 `k1→k4` 저학습+`u0` 단락 인계(`r35_k2_best==r35_k4_best==r35_k8_best`, `iter=0`, `p0 3/733`)로 `k8 best 0.1875 @ u0` | ❌ 실패 (`r34_k4_best` 출발 `GPU-34`) |
 | **36차** | **`GPU-34` `v7` (`a44_r36_v7_l2_from_r34k4`, `r34_k4_best` 출발 `k8`, `logit-l2=0.0005`, `eval-at-start`, `lr=5e-5/1e-4`)** | **`72.0 MiB`** (예산 2.8%) | **`2479.9 MiB`** (`worker_torch=false`) | **`k8 (0.40625 @ u15)` · `assembly (0.250 @ u5)` 단 25회 동시 돌파!** `r36_cnt_best`: `P+F 6.2%`, `RNG 98.4%`, `2..3 [C] 51.2%`. 단 `asm` 조기 종료(`4..8/≥9 [C] 31.5/28.1%`) + `l2=0.0005` 중후반 재상승(`RNG 98.4→14.2%`)으로 `contact best 0.125 @ u20` | ✅ 돌파 (`k8`·`asm`) / ❌ 실패 (`contact` → `GPU-35`) |
 | **37차** | **`GPU-35` `v7` (`a44_r37_v7_asm40_l2`, `r36_k8_best` 출발 `asm40 → contact`, `logit-l2=0.001`)** | **`72.0 MiB`** (예산 2.8%) | **`2471.2 MiB`** (`worker_torch=false`) | **`asm 0.3125 @ u15`**, **110회 원거리 붕괴 차단(`u70 RNG 84.2%`, `pp 33.0%`, 신규 `[0, 2]`)**. 단 `v7` `self.context` 공유 간섭(`4..8/≥9 [C] 37~38%`) + `mean(z²)` 마진 수축(`PASS 36.1%`)으로 `contact best 0.125 @ u70` | ✅ 돌파 (`asm`) / ❌ 실패 (`A47 v8 + mean-l2 → GPU-36`) |
+| **38차** | **`GPU-36` `v8` (`a47_r38_v8_ml2`, 풀체인 `ml2=0.01`, `l2=0.0`, `lr 1e-4/1.5e-4`)** | **`76.0 MiB`** (예산 3.0%) | **`2488 MiB`** (`worker_torch=false`) | **`PASS+FORT 0.0~0.1%` 완전 박멸**, **`r38_k8_last` `≥9 [C] 24.8→38.0%`, `pp 54.4→37.4%`, `RNG 96.1%`**. 단 `ranged_context` 콜드스타트 + `k2 u0` 단락 + `l2=0` 분산 팽창(`R +3.57`)으로 `k8 best 0.219 @ u5` | ❌ 실패 (`A48 v7→v8 무손실 업그레이드 → GPU-37`) |
 
 ---
 
-## 1. [재부팅 후 처음부터 실행 · 38차 `GPU-36` (`A47` 병합 후 `--arch v8 --logit-mean-l2-coef 0.01` + 자동 업로드)]
+## 1. [재부팅 후 처음부터 실행 · 39차 `GPU-37` (`A48` 병합 후 `r36_k8_best(v7)→v8` + `ml2=0.01` + `l2=0.0002` + 자동 업로드)]
 
 ### Step 1. CMD 열기 → 저장소 경로 이동 → 최신 `main` 확인
 ```bat
@@ -56,30 +57,31 @@ ollama stop vic-docs
 nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 ```
 
-### Step 3. 38차 `GPU-36` (`A47` 병합 직후 `--arch v8 --logit-mean-l2-coef 0.01 --eval-at-start`)
-- **왜 `v8` + `mean-logit-l2`인가? (`H52` 실측 근거)**:
-  - `GPU-35`에서 `logit-l2=0.001`이 110회 원거리 붕괴를 완전히 차단(`u70 RNG 84.2%`, `pingpong 33.0%`)했으나, ① `v7` `self.context` 공유 간섭(`4..8/≥9 [C] 37~38%`)과 ② `mean(z²)` 마진 수축(`PASS 36.1%`)이 남았습니다.
-  - **`v8`**은 원거리 전용 `self.ranged_context`(`+896` params)를 분리하고, **`--logit-mean-l2-coef`**는 상태별 평균 제곱 `mean_legal(z)²`만 억제해 **`M−P`/`R−M` 마진을 전혀 수축시키지 않습니다.**
+### Step 3. 39차 `GPU-37` (`A48` 병합 직후 `r36_k8_best(v7) → v8` + `ml2=0.01` + `l2=0.0002`)
+- **왜 `v7→v8` + `ml2=0.01` + 약한 `l2=0.0002`인가? (`H53` 실측 근거)**:
+  - `GPU-36`에서 `ml2=0.01`(`PASS+FORT 0.0~0.1%`)과 `v8`(`≥9 [C] 38.0%`, `pp 37.4%`, `RNG 96.1%`)의 가설은 모두 적중했으나, `ranged_context` 콜드스타트 + `k2 u0` 단락 + `l2=0` 분산 팽창(`R +3.57`)이 `k8`을 막았습니다.
+  - `r36_k8_best`(`v7`, `k8 40.6%`, `RNG 89.3%`) → `v8` 무손실 업그레이드(`max_diff=0.000e+00`)에 **`ml2=0.01` + `l2=0.0002` + `lr 5e-5/1e-4`**를 조합해 3가지 병목을 동시 차단합니다.
 
-#### [38차 `GPU-36` · `A47` 병합 직후 실행 (`A47` `--dry-run` 확인 필수!)]
+#### [39차 `GPU-37` · `A48` 병합 직후 실행 (`A48` `--dry-run` 확인 필수!)]
 ```bat
-rem [38차 GPU-36 + 자동 업로드] A47 병합 후 v8(분리 ranged_context) + mean_legal(z)^2 정규화 + ckpt-latest 자동 동기화
-.venv\Scripts\python.exe -m eval.sync_ckpts run-and-push --run-tag a47_r38_v8_ml2 -- ^
+rem [39차 GPU-37 + 자동 업로드] A48 병합 후 r36_k8_best(v7)->v8 무손실 업그레이드 + assembly(min_upd=25)->contact + ckpt-latest 자동 동기화
+.venv\Scripts\python.exe -m eval.sync_ckpts run-and-push --run-tag a48_r39_v8_ml2_l2 -- ^
   .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
+  --from-stage assembly --init-weights runs/g20_s128_v32_k8_a44_r36_v7_l2_from_r34k4/best_ppo.pt ^
   --arch v8 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
-  --run-tag a47_r38_v8_ml2 --handover-weights best --min-stage-updates 10 ^
+  --run-tag a48_r39_v8_ml2_l2 --handover-weights best --min-stage-updates 25 ^
   --steps 512 --updates 70 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
   --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 ^
-  --logit-mean-l2-coef 0.01 --eval-at-start ^
+  --logit-mean-l2-coef 0.01 --logit-l2-coef 0.0002 --eval-at-start ^
   --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
   --sil-max-per-seed 4 --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 ^
-  --lr 1e-4 --lr-max 1.5e-4 --eval-policy greedy --stop-on-gate-pass
+  --lr 5e-5 --lr-max 1e-4 --eval-policy greedy --stop-on-gate-pass
 ```
 *(이미 끝난 테스트의 최신 체크포인트만 바로 올릴 때: `.venv\Scripts\python.exe -m eval.sync_ckpts push`)*
 
-> **실행 후 확인 포인트 (`H53` 감사 예정)**:
-> - 핵심 지표: **`4..8/≥9 [C] ≥ 45%`**, **`RNG ≥ 80%`**, **`후방 PASS+FORT ≤ 15%`**, **`contact ≥ 0.1875 (6/32)`**.
-> - *(완료 보관)* `GPU-32` ([H49.md](submissions/H49.md)) · `GPU-33` ([H50.md](submissions/H50.md)) · `GPU-34` ([H51.md](submissions/H51.md)) · `GPU-35` (`asm 0.3125`, 원거리 붕괴 차단 / `v7` 공유 간섭 & `PASS` 반등 규명, [H52.md](submissions/H52.md)).
+> **실행 후 확인 포인트 (`H54` 감사 예정)**:
+> - 핵심 지표: **`u0 RNG ≈ 89%` 유지**, **`4..8/≥9 [C] ≥ 45%`**, **`PASS+FORT ≤ 10%`**, **`contact ≥ 0.1875 (6/32)`**.
+> - *(완료 보관)* `GPU-32` ([H49.md](submissions/H49.md)) · `GPU-33` ([H50.md](submissions/H50.md)) · `GPU-34` ([H51.md](submissions/H51.md)) · `GPU-35` ([H52.md](submissions/H52.md)) · `GPU-36` (`v8+ml2` 구성요소 적중 / `v7→v8` 등가 실증, [H53.md](submissions/H53.md)).
 
 ---
 

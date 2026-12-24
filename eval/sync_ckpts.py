@@ -525,6 +525,18 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
         "--output",
         str(out_json),
     ]
+    for flag in (
+        "ai_noncapital_walls",
+        "continue_after_capital",
+        "conquest_edge_fixes",
+        "rome_capture_effects",
+    ):
+        if getattr(args, flag, False):
+            eval_cmd.append("--" + flag.replace("_", "-"))
+    if getattr(args, "victory_capitals", None) is not None:
+        eval_cmd.extend(["--victory-capitals", str(args.victory_capitals)])
+    if getattr(args, "timeout_reward_mode", None) is not None:
+        eval_cmd.extend(["--timeout-reward-mode", str(args.timeout_reward_mode)])
     print("RUN:", " ".join(eval_cmd), flush=True)
     if args.dry_run:
         return 0
@@ -632,6 +644,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_kag.add_argument("--jobs", type=int, default=4)
     p_kag.add_argument("--output", default="/kaggle/working/ab_latest.json")
     p_kag.add_argument("--report-out")
+    p_kag.add_argument("--ai-noncapital-walls", action="store_true")
+    p_kag.add_argument("--continue-after-capital", action="store_true")
+    p_kag.add_argument("--victory-capitals", choices=("all", *map(str, range(1, 8))))
+    p_kag.add_argument("--timeout-reward-mode", choices=("sparse", "yield_gap"))
+    p_kag.add_argument(
+        "--conquest-edge-fixes",
+        action="store_true",
+        help="Opt-in S47 b1 flag (forwarded to rl.eval_compare; requires A48)",
+    )
+    p_kag.add_argument(
+        "--rome-capture-effects",
+        action="store_true",
+        help="Opt-in S47 b1 flag (forwarded to rl.eval_compare; requires A48)",
+    )
     p_kag.add_argument("--dry-run", action="store_true")
     p_kag.set_defaults(func=cmd_kaggle_eval)
 
