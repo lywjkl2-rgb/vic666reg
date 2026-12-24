@@ -198,3 +198,54 @@ def test_push_dry_run_never_invokes_gh(tmp_path: Path) -> None:
         )
     assert rc == 0
     assert pt.is_file()
+
+
+def test_kaggle_eval_v06_passthrough_opt_in(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src_pt = _write_fake_pt(tmp_path / "best_ppo.pt", b"v06-ckpt")
+    manifest = sync_ckpts.build_manifest([("cand", "cand", src_pt)], run_tag="r39")
+    pulled = [("cand", src_pt)]
+
+    with mock.patch.object(
+        sync_ckpts, "pull_checkpoints", return_value=(manifest, pulled)
+    ):
+        rc_default = sync_ckpts.main(
+            ["kaggle-eval", "--dest", str(tmp_path / "dest"), "--dry-run"]
+        )
+    assert rc_default == 0
+    out_default = capsys.readouterr().out
+    assert "--continue-after-capital" not in out_default
+    assert "--conquest-edge-fixes" not in out_default
+    assert "--victory-capitals" not in out_default
+
+    with mock.patch.object(
+        sync_ckpts, "pull_checkpoints", return_value=(manifest, pulled)
+    ):
+        rc_v06 = sync_ckpts.main(
+            [
+                "kaggle-eval",
+                "--dest",
+                str(tmp_path / "dest"),
+                "--ai-noncapital-walls",
+                "--continue-after-capital",
+                "--victory-capitals",
+                "1",
+                "--timeout-reward-mode",
+                "yield_gap",
+                "--conquest-edge-fixes",
+                "--rome-capture-effects",
+                "--dry-run",
+            ]
+        )
+    assert rc_v06 == 0
+    out_v06 = capsys.readouterr().out
+    for flag in (
+        "--ai-noncapital-walls",
+        "--continue-after-capital",
+        "--victory-capitals 1",
+        "--timeout-reward-mode yield_gap",
+        "--conquest-edge-fixes",
+        "--rome-capture-effects",
+    ):
+        assert flag in out_v06
