@@ -847,8 +847,9 @@ CITY_LAYOUT_NOTES = {
 
 def city_candidates(env: Civ6EraEnv, centre: tuple[int, int] | None = None) -> dict[str, Any]:
     """S29 (read only): every row ``env._obs_cities`` could emit at the current decision, with the same public
-    inputs (the player's live cities + ``world.known_cities`` memory of foreign cities), the same 16 features and
-    the same order (``rows`` is the legacy sort, so ``rows[:8]`` *is* the current observation).
+    inputs (the player's live cities + ``world.known_cities`` memory of foreign cities), the same features (16,
+    or 20 with S49 ``obs_cities_columns=20``) and the same order (``rows`` is the legacy sort, so ``rows[:8]`` *is* the
+    current observation).
 
     Per row it adds the public facts a reservation may use: ``own``, ``active``, ``major_capital`` (remembered
     ``capital`` flag of a city whose remembered owner is a major AI), ``at_war`` (the player's own diplomatic state
@@ -876,6 +877,7 @@ def city_candidates(env: Civ6EraEnv, centre: tuple[int, int] | None = None) -> d
             1.0 if ct["walls"] else 0.0,
             y["food"] / 20.0, y["prod"] / 20.0, y["sci"] / 20.0, y["cul"] / 20.0,
             prog, 1.0 if "MONUMENT" in ct["bld"] else 0.0,
+            *env.city_extra_features(own=ct),
         ]
         d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
         rows.append((0 if active else 1, d, f, {"cid": int(cid), "own": True, "active": active,
@@ -884,13 +886,14 @@ def city_candidates(env: Civ6EraEnv, centre: tuple[int, int] | None = None) -> d
     foreign: list[tuple[int, int, list[float], dict[str, Any]]] = []
     for cid in sorted(w.known_cities):
         kc = w.known_cities[cid]
-        if cid not in w.cities or w.cities[cid]["owner"] == PLAYER:
-            continue
+        if not w.fog_city_memory and (cid not in w.cities or w.cities[cid]["owner"] == PLAYER):
+            continue  # as in env._obs_cities: with fog_city_memory the memory alone decides
         f = [
             0.0, 0.0, 1.0 if kc["owner"] >= w.n_major else 0.0, 1.0 if kc["capital"] else 0.0,
             (kc["r"] - cr) / 16.0, (kc["c"] - cc) / 16.0,
             kc["pop"] / 15.0, kc["hp"] / 200.0, kc["def"] / 50.0, 1.0 if kc["walls"] else 0.0,
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            *env.city_extra_features(owner=kc["owner"]),
         ]
         d = abs(kc["r"] - cr) + abs(kc["c"] - cc) + abs(kc["r"] - cr + kc["c"] - cc)
         pid = int(kc["owner"])
@@ -900,7 +903,7 @@ def city_candidates(env: Civ6EraEnv, centre: tuple[int, int] | None = None) -> d
                                   "hostile": bool(w.hostile(PLAYER, pid)),
                                   "r": int(kc["r"]), "c": int(kc["c"])}))
     allr = sorted(rows + foreign, key=lambda x: (x[0], x[1]))
-    return {"centre": (int(cr), int(cc)),
+    return {"centre": (int(cr), int(cc)), "columns": env.obs_cities_columns,
             "rows": [{**meta, "d": int(d), "f": f} for _k, d, f, meta in allr]}
 
 
@@ -919,7 +922,7 @@ def layout_cities(cands: Mapping[str, Any], layout: str, cap: int = 8) -> tuple[
     reserved = caps[: CITY_RESERVE[layout]]
     rest = [i for i in range(len(rows)) if i not in reserved][: max(0, cap - len(reserved))]
     chosen = sorted(reserved + rest)[:cap]
-    arr = np.zeros((cap, 16), dtype=np.float32)
+    arr = np.zeros((cap, cands.get("columns", 16)), dtype=np.float32)
     msk = np.zeros(cap, dtype=np.bool_)
     for k, i in enumerate(chosen):
         arr[k] = rows[i]["f"]

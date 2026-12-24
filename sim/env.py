@@ -102,8 +102,10 @@ V06_DEFAULTS: dict[str, Any] = {
     "conquest_edge_fixes": False,      # S47: capture score once per city, eliminations and their fog (S45 §3)
     "rome_capture_effects": False,     # S47: trading post + capital road for captured cities (S45 §4.2)
     "peace_treaty": False,             # S48: propose peace with action 92 in PH_CITY, truces (S45 §1.4)
+    "loyalty": False,                  # S49: citizen pressure, cities at 0 loyalty change sides (S45 §1.1)
 }
-_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects", "peace_treaty")  # in ``env.v06`` only when switched on
+# in ``env.v06`` only when switched on
+_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects", "peace_treaty", "loyalty")
 TIMEOUT_REWARD_MODES = ("sparse", "yield_gap")
 YIELD_GAP_BETA = 0.5  # |R_T| <= 0.5: loss (-1) < time-out < victory (+1)
 
@@ -133,8 +135,16 @@ DEFAULT_OBS_UNITS_LAYOUT = "nearest_14_10"
 DEFAULT_OBS_CITIES_LAYOUT = "cap_reserve_1"
 LEGACY_OBS_LAYOUTS: dict[str, str] = {"obs_units_layout": "legacy", "obs_cities_layout": "legacy"}
 
-_NOT_STATE_CONFIG = ("terminal_reward_fn", "obs_units_layout", "obs_cities_layout")  # never in a snapshot / hash
+# S49 (S45 §2): number of ``obs["cities"]`` columns. 16 (the default) is the CONTRACT table; 20 appends 16 ``loyalty``,
+# 17 ``loyalty_delta``, 18 ``amenity_surplus`` (0 until b4) and 19 ``weariness`` (own rows, 0 until b5) / ``diplo``
+# (foreign rows). A display option like the layouts: always in ``env.config``, never in a snapshot or state_hash().
+OBS_CITIES_COLUMNS = (16, 20)
+DEFAULT_OBS_CITIES_COLUMNS = 16
 
+# never in a snapshot / hash
+_NOT_STATE_CONFIG = ("terminal_reward_fn", "obs_units_layout", "obs_cities_layout", "obs_cities_columns")
+
+# the default (16-column) observation; ``env.observation_space`` is the one of a given env
 OBS_SPEC: dict[str, tuple[tuple[int, ...], Any]] = {
     "global": ((32,), np.float32),
     "local_map": ((PATCH, PATCH, 14), np.float32),
@@ -145,6 +155,12 @@ OBS_SPEC: dict[str, tuple[tuple[int, ...], Any]] = {
     "tech_civic": ((32,), np.float32),
     "action_mask": ((96,), np.bool_),
 }
+
+
+def obs_spec(cities_columns: int = DEFAULT_OBS_CITIES_COLUMNS) -> dict[str, tuple[tuple[int, ...], Any]]:
+    """``OBS_SPEC`` for ``obs_cities_columns=cities_columns``."""
+    return {**OBS_SPEC, "cities": ((8, int(cities_columns)), np.float32)}
+
 
 _ARRAY_FIELDS = (
     "terrain", "hills", "feature", "river", "resource", "village", "improvement", "road",
@@ -184,7 +200,7 @@ def _dec(d: dict[str, Any]) -> np.ndarray:
 def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
     """Pop the S44 opt-in rule keys from ``cfg``, validate them and return the normalised values.
 
-    The four v0.6a keys are always returned, the S47 / S48 (b1, b2) ones only when switched on.
+    The four v0.6a keys are always returned, the S47 / S48 / S49 (b1, b2, b3) ones only when switched on.
     """
     opt = {k: cfg.pop(k, v) for k, v in V06_DEFAULTS.items()}
     for k in ("ai_noncapital_walls", "continue_after_capital", *_V06B_KEYS):
@@ -247,6 +263,12 @@ class Civ6EraEnv:
             raise ValueError(f"Unknown obs_cities_layout {clayout!r} (expected one of {OBS_CITIES_LAYOUTS})")
         self.obs_cities_layout = clayout.lower()
         cfg["obs_cities_layout"] = self.obs_cities_layout  # S33: always explicit, never in a snapshot / state_hash()
+        ncol = cfg.pop("obs_cities_columns", DEFAULT_OBS_CITIES_COLUMNS)
+        if isinstance(ncol, (bool, np.bool_)) or not isinstance(ncol, (int, np.integer)) \
+                or ncol not in OBS_CITIES_COLUMNS:
+            raise ValueError(f"Unknown obs_cities_columns {ncol!r} (expected one of {OBS_CITIES_COLUMNS})")
+        self.obs_cities_columns = int(ncol)
+        cfg["obs_cities_columns"] = self.obs_cities_columns  # S49: likewise
         self.config = cfg
         self.stage = cfg["stage"]
         self.classical = self.stage in ("classical", "medieval")  # medieval runs every classical rule
@@ -264,6 +286,11 @@ class Civ6EraEnv:
         self._obs: dict[str, np.ndarray] | None = None
         self._mask: np.ndarray = np.zeros(96, dtype=np.bool_)
         self._t_terrain_norm: np.ndarray | None = None
+
+    @property
+    def observation_space(self) -> dict[str, tuple[tuple[int, ...], Any]]:
+        """S49: ``{key: (shape, dtype)}`` of this env's observations (``OBS_SPEC`` unless 20 columns are chosen)."""
+        return obs_spec(self.obs_cities_columns)
 
     # ================================================================= API
     def reset(
@@ -842,8 +869,33 @@ class Civ6EraEnv:
         buf[1:] *= buf[0]
         return buf.transpose(1, 2, 0).copy()
 
+    def city_extra_features(self, *, own: dict[str, Any] | None = None, owner: int = -1,
+                            pressure: dict[int, tuple[float, float, int]] | None = None) -> list[float]:
+        """S49 (S45 §2): columns 16.. of a city row -- ``own`` city, else a foreign one remembered as ``owner``'s.
+
+        A foreign row shows the player's own diplomatic state with the remembered owner and nothing else. Of an own
+        city's ``loyalty_delta`` only the total is shown, as in the game, never the pressure of single sources.
+        """
+        if self.obs_cities_columns == 16:
+            return []
+        w = self._w()
+        if own is not None:
+            if not w.loyalty:
+                return [0.0, 0.0, 0.0, 0.0]
+            return [own["loyalty"] / 100.0, min(1.5, max(-1.5, w.loyalty_change(own, pressure) / 20.0)), 0.0, 0.0]
+        diplo = 0.0
+        if 1 <= owner < w.n_major:
+            pl = w.players[owner]
+            if pl["at_war"]:
+                diplo = 1.0
+            elif w._in_truce(pl):
+                diplo = -(pl["truce_until"] - w.turn) / 10.0
+        return [0.0, 0.0, 0.0, diplo]
+
     def _obs_cities(self, cr: int, cc: int) -> tuple[np.ndarray, np.ndarray]:
         w = self._w()
+        wide = self.obs_cities_columns != 16
+        pressure = w._loyalty_pressure() if wide and w.loyalty else None  # once for all own rows
         # row = (sort class, distance, features, capital rank); the rank is only read by the S30 opt-in layout:
         # -1 = not a remembered major-AI capital, 0 = one of an AI the player is at war with, 1 = otherwise
         rows: list[tuple[int, int, list[float], int]] = []
@@ -866,6 +918,8 @@ class Civ6EraEnv:
                 y["food"] / 20.0, y["prod"] / 20.0, y["sci"] / 20.0, y["cul"] / 20.0,
                 prog, 1.0 if "MONUMENT" in ct["bld"] else 0.0,
             ]
+            if wide:
+                f += self.city_extra_features(own=ct, pressure=pressure)
             d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
             rows.append((0 if f[0] else 1, d, f, -1))
         foreign: list[tuple[int, int, list[float], int]] = []
@@ -882,6 +936,8 @@ class Civ6EraEnv:
                 kc["pop"] / 15.0, kc["hp"] / 200.0, kc["def"] / 50.0, 1.0 if kc["walls"] else 0.0,
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  # private yields / production never exposed
             ]
+            if wide:
+                f += self.city_extra_features(owner=kc["owner"])
             d = abs(kc["r"] - cr) + abs(kc["c"] - cc) + abs(kc["r"] - cr + kc["c"] - cc)
             pid = kc["owner"]  # remembered (public) owner
             rank = (0 if w.players[pid]["at_war"] else 1) if kc["capital"] and 1 <= pid < w.n_major else -1
@@ -897,7 +953,7 @@ class Civ6EraEnv:
             rest = [i for i in range(len(allr)) if i not in caps][: cap - len(caps)]
             allr = [allr[i] for i in sorted(caps + rest)]
         allr = allr[:cap]
-        arr = np.zeros((self.MAX_CITIES, 16), dtype=np.float32)
+        arr = np.zeros((self.MAX_CITIES, self.obs_cities_columns), dtype=np.float32)
         msk = np.zeros(self.MAX_CITIES, dtype=np.bool_)
         for i, (_, _, f, _) in enumerate(allr):
             arr[i] = f
@@ -1035,6 +1091,7 @@ class Civ6EraEnv:
                                        (p["era_score"] if p["era"] >= 1 else 0)),
             **({"medieval_era_score": int(p["era_score"] if p["era"] >= 2 else 0)} if self.medieval else {}),
             **({k: int(p[k]) for k in ("peace_count", "peace_refusals", "war_turns")} if w.peace_treaty else {}),
+            **({k: int(p[k]) for k in ("loyalty_cities_lost", "loyalty_cities_gained")} if w.loyalty else {}),
         }
 
     def behavior_descriptor(self) -> list[float]:
