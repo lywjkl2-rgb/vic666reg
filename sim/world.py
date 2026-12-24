@@ -119,12 +119,18 @@ class World:
 
     # ------------------------------------------------------------------ setup
     def __init__(self, rules: Rules, max_turns: int, *, ai_noncapital_walls: bool = False,
-                 continue_after_capital: bool = False, track_yield_gap: bool = False) -> None:
+                 continue_after_capital: bool = False, track_yield_gap: bool = False,
+                 conquest_edge_fixes: bool = False, rome_capture_effects: bool = False) -> None:
         self.r = rules
         # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
         self.ai_noncapital_walls = bool(ai_noncapital_walls)
         self.continue_after_capital = bool(continue_after_capital)
         self.track_yield_gap = bool(track_yield_gap)
+        # ---- S47 (S45 §5.1 b1) opt-in rules, off by default as well ----
+        self.conquest_edge_fixes = bool(conquest_edge_fixes)
+        self.rome_capture_effects = bool(rome_capture_effects)
+        # S44 / S47 (FoW): foreign cities are shown from memory alone, a razing out of sight is not revealed
+        self.fog_city_memory = self.continue_after_capital or self.conquest_edge_fixes
         # hidden running yield totals of the majors since t0 (terminal reward only, never in obs / info)
         self.yield_gap: dict[str, Any] | None = None
         pre = rules.map_preset
@@ -358,6 +364,10 @@ class World:
         if self.medieval:
             for k, v in P_DEFAULTS_V03.items():
                 self.p[k] = v
+        if self.conquest_edge_fixes:  # S47: state keys of the option, absent (no trace) when it is off
+            self.p["capture_moment_cities"] = []  # city ids whose capture already paid its era score
+            for pl in self.players[1:self.BARB]:
+                pl["defeat_known"] = not pl["alive"]  # public side of ``alive``
         self._recompute_tile_yields()
 
         # ---- spawn starting units ----
@@ -1272,7 +1282,11 @@ class World:
             return
         if new_owner == PLAYER:
             self.p["captured_cities"] += 1
-            self._moment("enemy_city_captured")
+            if not self.conquest_edge_fixes:
+                self._moment("enemy_city_captured")
+            elif city["orig_owner"] != PLAYER and city["id"] not in self.p["capture_moment_cities"]:
+                self.p["capture_moment_cities"].append(city["id"])  # S47 ①: once per city, never for an own city
+                self._moment("enemy_city_captured")
             if city.get("orig_capital") and 1 <= int(city["orig_owner"]) < self.n_major:
                 self.p["captured_ai_capitals"] += 1
         rows, cols = np.nonzero(self.tile_city == city["id"])
@@ -1298,12 +1312,46 @@ class World:
             self.yields_dirty = True
         if not self.owner_alive_cities(old) and old != PLAYER:
             self.players[old]["alive"] = False
+        if self.conquest_edge_fixes:
+            self._check_elimination(old, seen=new_owner == PLAYER or bool(self.visible[city["r"], city["c"]]))
         if self.continue_after_capital:
             self._after_city_lost(old)
+        if self.rome_capture_effects and new_owner == PLAYER:
+            self._rome_capture(city)
+        if self.fog_city_memory:
             if new_owner == PLAYER:
                 self.known_cities.pop(city["id"], None)  # an own city is no longer a foreign-city memory
             elif old == PLAYER:
                 self._update_known_cities([city["id"]])  # the player saw its own city fall
+
+    # ------------------------------------------------- S47 (S45 §5.1 b1) opt-in conquest fixes
+    def _check_elimination(self, old: int, seen: bool) -> None:
+        """``conquest_edge_fixes``: a major AI / city-state without a city is eliminated, its units leave the map.
+
+        ``seen``: the player took the last city or watched it being razed. Only then the defeat is public
+        (``defeat_known``) and the war with it ends; otherwise the diplomatic state the player sees stays as it was.
+        """
+        if old == PLAYER or self.owner_alive_cities(old):
+            return
+        pl = self.players[old]
+        pl["alive"] = False
+        for uid in self.owner_units(old):  # not kills: no enemies_killed, no events
+            self.remove_unit(uid)
+        if seen:
+            pl["defeat_known"] = True
+            pl["at_war"] = False
+
+    def _rome_capture(self, city: dict[str, Any]) -> None:
+        """``rome_capture_effects`` (S45 §4): a conquered city gets the trading post and, within trade range, the
+        road to the capital. The free monument is for founded cities only."""
+        if "TRADING_POST" not in city["bld"]:
+            city["bld"].append("TRADING_POST")
+        cap = self.players[PLAYER]["capital"]
+        if cap >= 0:
+            capc = self.cities[cap]
+            if hex_dist(city["r"] - capc["r"], city["c"] - capc["c"]) \
+                    <= int(self.C["rome_trajan"]["auto_road_and_trading_post_range"]):
+                self._build_road(capc["r"], capc["c"], city["r"], city["c"])
 
     # ------------------------------------------------- S44 (S43 v0.6a) conquest that goes on after a capital
     def _after_city_lost(self, old: int) -> None:
@@ -1375,10 +1423,12 @@ class World:
         del self.cities[city["id"]]
         self._city_owner_cache = None
         # S44 (FoW): a city razed out of sight stays in the player's memory until its tile is seen again
-        if not self.continue_after_capital or old == PLAYER or self.visible[city["r"], city["c"]]:
+        if not self.fog_city_memory or old == PLAYER or self.visible[city["r"], city["c"]]:
             self.known_cities.pop(city["id"], None)
         if old == PLAYER:
             self.yields_dirty = True
+        if self.conquest_edge_fixes:
+            self._check_elimination(old, seen=bool(self.visible[city["r"], city["c"]]))
         if self.continue_after_capital:
             self._after_city_lost(old)
 
@@ -2159,7 +2209,7 @@ class World:
         # known cities (public snapshot of last seen state)
         seen_cities = self.city_at.take(idx)
         seen = sorted(seen_cities[seen_cities >= 0].tolist())
-        if self.continue_after_capital:  # S44: forget a remembered city once its empty tile is seen
+        if self.fog_city_memory:  # S44: forget a remembered city once its empty tile is seen
             for cid in [k for k, kc in self.known_cities.items()
                         if k not in self.cities and vis.item(kc["r"], kc["c"])]:
                 del self.known_cities[cid]
@@ -2616,8 +2666,10 @@ class World:
         self._strike(city, target)
 
     def declare_war_candidates(self) -> list[int]:
+        # S47: a civ eliminated out of sight stays a candidate (``defeat_known`` exists with the option only)
         return [pid for pid in range(1, self.n_major)
-                if self.players[pid]["alive"] and self.players[pid]["met"] and not self.players[pid]["at_war"]]
+                if (self.players[pid]["alive"] or not self.players[pid].get("defeat_known", True))
+                and self.players[pid]["met"] and not self.players[pid]["at_war"]]
 
     def can_declare_war(self) -> bool:
         return self.classical and self.p["declared_turn"] != self.turn and bool(self.declare_war_candidates())
