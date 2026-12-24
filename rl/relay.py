@@ -14,7 +14,22 @@ TRAIN_SEED_MIN = 1_000_000
 HORIZONS = {"ancient": 30, "classical": 55, "medieval": 80}
 
 
-def env_config(factory, stage, difficulty):
+def parse_sim_args(parser, argv=None):
+    """Keep S44 options together so all three entry points use the same defaults."""
+    from sim.env import TIMEOUT_REWARD_MODES, V06_DEFAULTS
+
+    group = parser.add_argument_group("v0.6a simulator options")
+    group.add_argument("--ai-noncapital-walls", action="store_true")
+    group.add_argument("--continue-after-capital", action="store_true")
+    group.add_argument("--victory-capitals", choices=("all", *map(str, range(1, 8))))
+    group.add_argument("--timeout-reward-mode", choices=TIMEOUT_REWARD_MODES)
+    parser.set_defaults(**V06_DEFAULTS)
+    args = parser.parse_args(argv)
+    args.v06 = {key: vars(args).pop(key) for key in V06_DEFAULTS}
+    return args
+
+
+def env_config(factory, stage, difficulty, *, v06=None):
     from sim.env import Civ6EraEnv
 
     if difficulty not in DIFFICULTIES:
@@ -35,7 +50,20 @@ def env_config(factory, stage, difficulty):
             raise ValueError(
                 f"Simulator does not support difficulty {difficulty!r}. Update sim (king requires S12) or use --env mock for PPO tests."
             ) from exc
+    overrides = v06_overrides(v06)
+    if overrides and factory is not Civ6EraEnv:
+        from .mock_env import MockEnv
+
+        if factory is MockEnv:
+            raise ValueError("v0.6a options require --env sim")
+    config.update(overrides)
     return config
+
+
+def v06_overrides(options):
+    from sim.env import V06_DEFAULTS
+
+    return {k: v for k, v in (options or {}).items() if v != V06_DEFAULTS[k]}
 
 
 def parse_relay_pools(relay_pool):
@@ -300,6 +328,7 @@ def generate(
     turns_before_capture="1,2,4,8",
     min_units=2,
     max_dist=3,
+    v06=None,
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim import snapshot_pool
@@ -410,7 +439,7 @@ def generate(
         sources["checkpoint"] = checkpoint_policy(checkpoint)
     if len(names) > size and (policies is not None or checkpoint):
         raise ValueError("Pool too small to include every requested policy")
-    env = Civ6EraEnv(env_config(Civ6EraEnv, stage, difficulty))
+    env = Civ6EraEnv(env_config(Civ6EraEnv, stage, difficulty, v06=v06))
     pools = {hp: SnapshotPool() for hp in paths}
     last_seed = {}
     if max_seeds is not None:
@@ -564,4 +593,4 @@ if __name__ == "__main__":
         "--stage", choices=["classical", "medieval"], default="classical"
     )
     parser.add_argument("--target-era", choices=[1, 2], type=int, default=1)
-    generate(**vars(parser.parse_args()))
+    generate(**vars(parse_sim_args(parser)))
