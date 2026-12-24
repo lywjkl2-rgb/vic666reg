@@ -1466,10 +1466,10 @@ class World:
         Cities of majors only: city-states neither exert nor feel pressure. Exact integer arithmetic (no BLAS, no
         summation order), so the table is the same on every machine. Memoised on exactly its inputs.
         """
-        cts = [ct for ct in self.cities.values() if ct["owner"] < self.n_major]
-        key = (self.p["age"], tuple([(ct["id"], ct["owner"], ct["pop"], ct["capital"]) for ct in cts]))
+        key = (self.p["age"], [(cid, ct["owner"], ct["pop"], ct["capital"]) for cid, ct in self.cities.items()])
         if self._loy_cache is not None and self._loy_cache[0] == key:
             return self._loy_cache[1]
+        cts = [ct for ct in self.cities.values() if ct["owner"] < self.n_major]
         rule = self.C["loyalty"]
         rng_ = int(rule["pressure_range"])
         # per citizen in half points: base 1, +1 in the capital, +-0.5 for the player's golden / dark age

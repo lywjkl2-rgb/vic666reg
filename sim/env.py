@@ -137,7 +137,8 @@ LEGACY_OBS_LAYOUTS: dict[str, str] = {"obs_units_layout": "legacy", "obs_cities_
 
 # S49 (S45 §2): number of ``obs["cities"]`` columns. 16 (the default) is the CONTRACT table; 20 appends 16 ``loyalty``,
 # 17 ``loyalty_delta``, 18 ``amenity_surplus`` (0 until b4) and 19 ``weariness`` (own rows, 0 until b5) / ``diplo``
-# (foreign rows). A display option like the layouts: always in ``env.config``, never in a snapshot or state_hash().
+# (foreign rows). A display option like the layouts: never in a snapshot or state_hash(), and in ``env.config`` only
+# when it is not the default.
 OBS_CITIES_COLUMNS = (16, 20)
 DEFAULT_OBS_CITIES_COLUMNS = 16
 
@@ -268,7 +269,8 @@ class Civ6EraEnv:
                 or ncol not in OBS_CITIES_COLUMNS:
             raise ValueError(f"Unknown obs_cities_columns {ncol!r} (expected one of {OBS_CITIES_COLUMNS})")
         self.obs_cities_columns = int(ncol)
-        cfg["obs_cities_columns"] = self.obs_cities_columns  # S49: likewise
+        if self.obs_cities_columns != DEFAULT_OBS_CITIES_COLUMNS:  # S49: the default leaves env.config unchanged
+            cfg["obs_cities_columns"] = self.obs_cities_columns  # never in a snapshot / state_hash()
         self.config = cfg
         self.stage = cfg["stage"]
         self.classical = self.stage in ("classical", "medieval")  # medieval runs every classical rule
@@ -924,6 +926,7 @@ class Civ6EraEnv:
             rows.append((0 if f[0] else 1, d, f, -1))
         foreign: list[tuple[int, int, list[float], int]] = []
         live = None if w.fog_city_memory else w.cities
+        extra: dict[int, list[float]] = {}  # S49: columns 16.. by remembered owner
         for cid in sorted(w.known_cities):
             kc = w.known_cities[cid]
             # S44 (FoW): with continue_after_capital (S47: or conquest_edge_fixes) the memory alone decides (it never
@@ -937,7 +940,9 @@ class Civ6EraEnv:
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  # private yields / production never exposed
             ]
             if wide:
-                f += self.city_extra_features(owner=kc["owner"])
+                if kc["owner"] not in extra:
+                    extra[kc["owner"]] = self.city_extra_features(owner=kc["owner"])
+                f += extra[kc["owner"]]
             d = abs(kc["r"] - cr) + abs(kc["c"] - cc) + abs(kc["r"] - cr + kc["c"] - cc)
             pid = kc["owner"]  # remembered (public) owner
             rank = (0 if w.players[pid]["at_war"] else 1) if kc["capital"] and 1 <= pid < w.n_major else -1

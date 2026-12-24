@@ -95,7 +95,8 @@ def test_off_leaves_no_trace(base: dict[str, Any]) -> None:
     for cfg in (base, {**base, **OFF}):
         env = Civ6EraEnv(cfg)
         obs, _ = env.reset(seed=1)
-        assert "loyalty" not in env.config and "loyalty" not in env.v06
+        assert not {"loyalty", "obs_cities_columns"} & set(env.config)
+        assert "loyalty" not in env.v06
         assert obs["cities"].shape == (8, 16) and env.observation_space == OBS_SPEC
         assert not any(k.startswith("loyalty") for k in env.episode_metrics())
         snaps.append(json.dumps(env.export_snapshot()))
@@ -276,7 +277,7 @@ def test_observation_space_belongs_to_the_env() -> None:
         obs, _ = env.reset(seed=0)
         assert (
             env.observation_space == obs_spec(n)
-            and env.config["obs_cities_columns"] == n
+            and env.config.get("obs_cities_columns", 16) == n
         )
         assert {k: (v.shape, v.dtype) for k, v in obs.items()} == {
             k: (s, np.dtype(t)) for k, (s, t) in env.observation_space.items()
