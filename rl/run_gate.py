@@ -571,6 +571,15 @@ def execute(steps, opts, emit, stamp):
                         "Use positive target --updates and let run_gate manage --resume"
                     )
                 rows = list(read_log(log)) if log.is_file() and not opts.force else []
+                # Even completed stages can supply weights to the next seed run.
+                if (
+                    rows
+                    and opts.seed is not None
+                    and rows[-1].get("seed", 42) != opts.seed
+                ):
+                    raise ValueError(
+                        "Resume requires matching seed. Use a new --run-tag"
+                    )
                 if rows and rows[-1].get("v06", {}) != opts.v06:
                     raise ValueError(
                         "Resume requires matching v06. Use a new --run-tag"
@@ -654,6 +663,8 @@ def execute(steps, opts, emit, stamp):
                     ("--workers", opts.workers),
                     ("--envs-per-worker", opts.envs_per_worker),
                     ("--eval-jobs", opts.eval_jobs),
+                    ("--eval-interval", opts.eval_interval),
+                    ("--seed", opts.seed),
                     ("--updates", child_updates),
                     ("--steps", opts.steps),
                     ("--min-stage-updates", opts.min_stage_updates or None),
@@ -825,6 +836,14 @@ def main(argv=None):
     parser.add_argument("--workers", type=int, choices=range(1, 65))
     parser.add_argument("--envs-per-worker", type=positive_int)
     parser.add_argument("--eval-jobs", type=positive_int)
+    parser.add_argument(
+        "--eval-interval", type=positive_int, help="PPO updates between evaluations"
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        help="PPO training seed only. Use a separate --run-tag per seed",
+    )
     parser.add_argument(
         "--no-amp", action="store_true", help="Remove --amp from PPO commands"
     )
