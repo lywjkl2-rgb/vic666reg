@@ -1330,8 +1330,8 @@ class World:
         """Original capitals of other major civs the player holds *now*."""
         return [cid for cid in self.ai_original_capitals() if self.cities[cid]["owner"] == PLAYER]
 
-    def conquest_victory(self, need: int | None) -> bool:
-        """Does the player hold ``need`` (``None`` = all) of the other majors' existing original capitals?
+    def conquest_victory(self, need: int | str) -> bool:
+        """Does the player hold ``need`` (or ``"all"``) of the other majors' existing original capitals?
 
         Holding every one that still exists is always enough, e.g. when barbarians razed some and ``need`` is
         out of reach.
@@ -1339,7 +1339,7 @@ class World:
         held = len(self.held_ai_capitals())
         if held == 0:
             return False
-        return (need is not None and held >= need) or held == len(self.ai_original_capitals())
+        return (need != "all" and held >= int(need)) or held == len(self.ai_original_capitals())
 
     def start_yield_gap(self) -> None:
         """(Re)start the ``timeout_reward_mode='yield_gap'`` totals at the current turn (t0)."""

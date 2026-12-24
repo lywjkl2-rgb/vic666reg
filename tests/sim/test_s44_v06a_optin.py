@@ -398,7 +398,7 @@ def test_razed_capitals_alone_never_win_and_lost_capital_loses() -> None:
     for cid in w.ai_original_capitals():
         w._capture_city(w.BARB, w.cities[cid])
     env._check_defeat(after_end_turn=False)
-    assert not env.done and not w.conquest_victory(None)
+    assert not env.done and not w.conquest_victory("all")
     env = _start(victory_capitals=1)
     w = env.world
     w._capture_city(PLAYER, _capital(w, 1))

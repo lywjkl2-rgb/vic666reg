@@ -518,12 +518,10 @@ class Civ6EraEnv:
         w = self._w()
         if self.done:
             return
-        if w.continue_after_capital:  # S44: hold victory_capitals original capitals and the own one
-            need = self.v06["victory_capitals"]
-            won = w.p["captured_ai_capitals"] >= 1 and w.conquest_victory(None if need == "all" else need)
-        else:  # CONTRACT v0.2 §5.1: a major AI's original capital captured -> conquest win
-            won = self.classical and w.p["captured_ai_capitals"] >= 1
-        if won and not w.p["capital_lost"]:
+        if self.classical and w.p["captured_ai_capitals"] >= 1 and not w.p["capital_lost"] \
+                and (not w.continue_after_capital or w.conquest_victory(self.v06["victory_capitals"])):
+            # CONTRACT v0.2 §5.1: a major AI's original capital captured -> conquest win
+            # S44 continue_after_capital: victory_capitals of them held now, and the own one kept
             self.done = True
             self.terminated = True
             self.won = True
@@ -855,11 +853,12 @@ class Civ6EraEnv:
             d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
             rows.append((0 if f[0] else 1, d, f, -1))
         foreign: list[tuple[int, int, list[float], int]] = []
+        live = None if w.continue_after_capital else w.cities
         for cid in sorted(w.known_cities):
             kc = w.known_cities[cid]
             # S44 (FoW): with continue_after_capital the memory alone decides (it never holds an own city), so a
             # city razed out of sight does not vanish from the observation
-            if not w.continue_after_capital and (cid not in w.cities or w.cities[cid]["owner"] == PLAYER):
+            if live is not None and (cid not in live or live[cid]["owner"] == PLAYER):
                 continue
             f = [
                 0.0, 0.0, 1.0 if kc["owner"] >= w.n_major else 0.0, 1.0 if kc["capital"] else 0.0,
