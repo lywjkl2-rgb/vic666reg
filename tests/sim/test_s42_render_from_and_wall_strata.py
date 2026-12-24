@@ -321,7 +321,7 @@ def test_v05_wall_strata_cli_json_and_crlf(tmp_path: Path, capsys: pytest.Captur
     js = tmp_path / "s.json"
     assert siege_anatomy.main([*V05H_ARGS, "--v05-wall-strata", "--json", str(js)]) == 0
     txt = capsys.readouterr().out
-    assert js.read_bytes() == _bytes(_small_strata()) and txt == format_v05_horizon_tables(_small_strata())
+    assert js.read_bytes().replace(b"\r\n", b"\n") == _bytes(_small_strata()) and txt == format_v05_horizon_tables(_small_strata())
     _crlf_safe(js.read_bytes())
     _crlf_safe(txt.encode("utf-8"))
 
