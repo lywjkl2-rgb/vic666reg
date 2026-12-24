@@ -18,12 +18,13 @@ from eval.ab_verifier import EpisodeOutcome, compare_strategies
 from sim.env import Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
 
+from .cli import positive_int
 from .map_elites import Archive
 from .mock_env import MockEnv
 from .obs_layout import with_layouts
 from .ppo import PPO
 from .relay import DIFFICULTIES, HORIZONS, env_config
-from .rewards import terminal
+from .rewards import conquest_won, episode_metrics, terminal
 
 
 def baseline(seed, name, config, factory):
@@ -42,10 +43,10 @@ def baseline(seed, name, config, factory):
 
 
 def outcome(seed, info, classical):
-    m = info["episode_metrics"]
+    m = episode_metrics(info)
     return EpisodeOutcome(
         seed=seed,
-        won=m["captured_ai_capitals"] >= 1 if classical else m["survived"],
+        won=conquest_won(m) if classical else m["survived"],
         score=terminal(m, "sparse"),
         behavior_descriptor=tuple(info["behavior_descriptor"]),
     )
@@ -225,19 +226,24 @@ def compare(
     factory=Civ6EraEnv,
     jobs=1,
     strategy_card_out=None,
-    card_seeds=8,
+    card_seeds=None,
     difficulty="deity",
     ppo_checkpoint="latest.pt",
     extra_checkpoints=None,
+    episodes=30,
 ):
     if ppo_checkpoint not in ("latest.pt", "best_ppo.pt"):
         raise ValueError("Invalid PPO checkpoint")
     if strategy_card_out and factory is not Civ6EraEnv:
         raise ValueError("Strategy cards require --env sim")
     candidate = None
-    seeds = range(seed_start, seed_start + 30)
+    if episodes < 1 or jobs < 1:
+        raise ValueError("episodes and jobs must be positive")
+    seeds = range(seed_start, seed_start + episodes)
+    if card_seeds is None:
+        card_seeds = min(8, episodes)
     if not 1 <= card_seeds <= len(seeds):
-        raise ValueError("card_seeds must be in [1, 30]")
+        raise ValueError(f"card_seeds must be in [1, {episodes}]")
     if seed_start < 200000 or seeds.stop > 300000:
         raise ValueError("Expected held-out seeds in [200000, 300000)")
     classical = stage != "ancient"
@@ -280,7 +286,7 @@ def compare(
     )
     # Keep complete policy batches together for reproducible stochastic actions.
     context = (
-        ProcessPoolExecutor(jobs, mp_context=mp.get_context("spawn"))
+        ProcessPoolExecutor(min(jobs, len(tasks)), mp_context=mp.get_context("spawn"))
         if jobs > 1
         else nullcontext()
     )
@@ -317,7 +323,7 @@ def compare(
                 summaries[name]["obs_units_layout"] = infos[0]["obs_units_layout"]
                 summaries[name]["obs_cities_layout"] = infos[0]["obs_cities_layout"]
                 if strategy_card_out:
-                    # Rank on all 30 outcomes. Keep the multi-seed panel independent of scores.
+                    # Rank on all outcomes. Keep the multi-seed panel independent of scores.
                     mean = summaries[name]["score"]
                     rank = (mean, summaries[name]["survival_rate"])
                     if candidate is None or rank > candidate[0]:
@@ -380,7 +386,7 @@ def compare(
     }
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--ppo-checkpoint",
@@ -393,14 +399,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--extra-checkpoints",
         metavar="NAME=PATH[,NAME=PATH...]",
-        help="Evaluate named checkpoints with or without run directories on the same 30 seeds",
+        help="Evaluate named checkpoints with or without run directories on the same seeds",
     )
 
     parser.add_argument(
         "--card-seeds",
         type=int,
-        default=8,
-        help="Replay first N held-out games (2..30, default 8), or 1 for the representative game",
+        help="Replay first N held-out games (default up to 8), or 1 for the representative game",
     )
     parser.add_argument("--strategy-card-out", type=Path)
     parser.add_argument("--output", type=Path, default=Path("runs/comparison.json"))
@@ -411,8 +416,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--seed-start", type=int, default=200000)
-    parser.add_argument("--jobs", type=int, choices=range(1, 7), default=1)
-    args = parser.parse_args()
+    parser.add_argument("--episodes", type=positive_int, default=30)
+    parser.add_argument(
+        "--jobs", type=positive_int, default=1, help="Parallel policy groups"
+    )
+    args = parser.parse_args(argv)
     if not args.runs and not args.extra_checkpoints:
         parser.error("Provide run directories or --extra-checkpoints")
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -426,6 +434,7 @@ if __name__ == "__main__":
                 args.seed_start,
                 MockEnv if args.env == "mock" else Civ6EraEnv,
                 jobs=args.jobs,
+                episodes=args.episodes,
                 strategy_card_out=args.strategy_card_out,
                 card_seeds=args.card_seeds,
                 difficulty=args.difficulty,
@@ -436,3 +445,7 @@ if __name__ == "__main__":
             indent=2,
         )
     )
+
+
+if __name__ == "__main__":
+    main()

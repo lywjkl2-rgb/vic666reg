@@ -14,7 +14,7 @@ from .relay import (
     parse_relay_pools,
     validate,
 )
-from .rewards import known_capital_hp
+from .rewards import conquest_won, episode_metrics, known_capital_hp
 
 VALIDATION_START = 100_000
 
@@ -108,9 +108,7 @@ class RelayEnv:
             r, trunc = 0.0, True
         if term or trunc:
             elapsed = info.get("turn", self.start_turn) - self.start_turn
-            won = (info.get("episode_metrics") or {}).get(
-                "captured_ai_capitals", 0
-            ) >= 1
+            won = conquest_won(episode_metrics(info) or {})
             end_hp = known_capital_hp(obs)
             delta = (
                 None
