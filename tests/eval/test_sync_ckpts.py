@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from unittest import mock
 
@@ -217,6 +219,7 @@ def test_kaggle_eval_v06_passthrough_opt_in(
     out_default = capsys.readouterr().out
     assert "--continue-after-capital" not in out_default
     assert "--conquest-edge-fixes" not in out_default
+    assert "--peace-treaty" not in out_default
     assert "--victory-capitals" not in out_default
 
     with mock.patch.object(
@@ -235,6 +238,7 @@ def test_kaggle_eval_v06_passthrough_opt_in(
                 "yield_gap",
                 "--conquest-edge-fixes",
                 "--rome-capture-effects",
+                "--peace-treaty",
                 "--dry-run",
             ]
         )
@@ -247,5 +251,69 @@ def test_kaggle_eval_v06_passthrough_opt_in(
         "--timeout-reward-mode yield_gap",
         "--conquest-edge-fixes",
         "--rome-capture-effects",
+        "--peace-treaty",
     ):
         assert flag in out_v06
+
+
+def _add_tar_bytes(tf: tarfile.TarFile, name: str, data: bytes) -> None:
+    info = tarfile.TarInfo(name=name)
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
+
+
+def test_import_tar_extracts_only_whitelisted_pt_and_dry_runs_push(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    archive = tmp_path / "vic666_v8_sweep.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        _add_tar_bytes(tf, "runs/g20_s128_v32_k8_kag1/best_ppo.pt", b"k8-weights")
+        _add_tar_bytes(tf, "runs/g20_s128_v32_contact_kag1/best_ppo.pt", b"ct-weights")
+        _add_tar_bytes(tf, "runs/g20_s128_v32_k8_kag1/train.jsonl", b"{}\n")
+        _add_tar_bytes(tf, "runs/g20_s128_v32_k8_kag1/latest.pt", b"skip-latest")
+        sym = tarfile.TarInfo(name="runs/g20_s128_v32_assembly_kag1/best_ppo.pt")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = "/etc/passwd"
+        tf.addfile(sym)
+
+    dest = tmp_path / "imported"
+    with mock.patch.object(
+        subprocess, "run", side_effect=AssertionError("gh must not run on --dry-run")
+    ):
+        rc = sync_ckpts.main(
+            [
+                "import-tar",
+                str(archive),
+                "--dest",
+                str(dest),
+                "--push",
+                "--run-tag",
+                "kag_v8_s42",
+                "--dry-run",
+            ]
+        )
+    assert rc == 0
+    assert (dest / "g20_s128_v32_k8_kag1" / "best_ppo.pt").read_bytes() == b"k8-weights"
+    assert (
+        dest / "g20_s128_v32_contact_kag1" / "best_ppo.pt"
+    ).read_bytes() == b"ct-weights"
+    assert not (dest / "g20_s128_v32_k8_kag1" / "train.jsonl").exists()
+    assert not (dest / "g20_s128_v32_k8_kag1" / "latest.pt").exists()
+    assert not (dest / "g20_s128_v32_assembly_kag1").exists()
+    out = capsys.readouterr().out
+    assert "[IMPORTED]" in out
+    assert "[DRY-RUN]" in out
+
+
+def test_import_tar_rejects_traversal_and_empty_pt(tmp_path: Path) -> None:
+    bad_trav = tmp_path / "traversal.tar.gz"
+    with tarfile.open(bad_trav, "w:gz") as tf:
+        _add_tar_bytes(tf, "runs/../evil/best_ppo.pt", b"oops")
+    with pytest.raises(ValueError, match="unsafe archive member path"):
+        sync_ckpts.import_tar_checkpoints(bad_trav, tmp_path / "d1")
+
+    bad_empty = tmp_path / "empty.tar.gz"
+    with tarfile.open(bad_empty, "w:gz") as tf:
+        _add_tar_bytes(tf, "runs/g20_s128_v32_k8_bad/best_ppo.pt", b"")
+    with pytest.raises(ValueError, match="empty checkpoint"):
+        sync_ckpts.import_tar_checkpoints(bad_empty, tmp_path / "d2")
