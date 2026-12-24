@@ -328,7 +328,8 @@ class SnapshotPool:
         return next(iter(vs)) if len(vs) == 1 else None
 
     def check_env(self, env: Any) -> None:
-        """Raise ``ValueError`` if ``env`` runs at another difficulty than this pool's snapshots."""
+        """Raise ``ValueError`` if ``env`` runs at another difficulty than this pool's snapshots, or (S44) with
+        another ``max_turns`` (T80 pool / T120 env) or other opt-in v0.6 rules."""
         if self.difficulty is None:
             return
         from sim.rules import normalize_difficulty
@@ -336,6 +337,15 @@ class SnapshotPool:
         env_diff = normalize_difficulty(env.config["difficulty"])
         if env_diff != self.difficulty:
             raise ValueError(f"snapshot pool difficulty {self.difficulty!r} != env difficulty {env_diff!r}")
+        from sim.env import V06_DEFAULTS
+
+        for snap in self.snaps:
+            cfg = snap.get("config", {})
+            if "max_turns" in cfg and "max_turns" in env.config and cfg["max_turns"] != env.config["max_turns"]:
+                raise ValueError(f"snapshot pool max_turns {cfg['max_turns']!r} != env {env.config['max_turns']!r}")
+            for k, default in V06_DEFAULTS.items():
+                if cfg.get(k, default) != env.config.get(k, default):
+                    raise ValueError(f"snapshot pool {k} {cfg.get(k, default)!r} != env {env.config.get(k, default)!r}")
 
     def sample(self, rng: np.random.Generator) -> dict[str, Any]:
         if not self.snaps:

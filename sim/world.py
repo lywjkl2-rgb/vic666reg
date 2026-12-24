@@ -120,8 +120,15 @@ class World:
     """Hidden full game state + mechanics."""
 
     # ------------------------------------------------------------------ setup
-    def __init__(self, rules: Rules, max_turns: int) -> None:
+    def __init__(self, rules: Rules, max_turns: int, *, ai_noncapital_walls: bool = False,
+                 continue_after_capital: bool = False, track_yield_gap: bool = False) -> None:
         self.r = rules
+        # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
+        self.ai_noncapital_walls = bool(ai_noncapital_walls)
+        self.continue_after_capital = bool(continue_after_capital)
+        self.track_yield_gap = bool(track_yield_gap)
+        # hidden running yield totals of the majors since t0 (terminal reward only, never in obs / info)
+        self.yield_gap: dict[str, Any] | None = None
         pre = rules.map_preset
         self.grid = _grid(int(pre["width"]), int(pre["height"]))
         self.max_turns = int(max_turns)
@@ -226,6 +233,9 @@ class World:
         self._ai_cls_walls = bool(self.diff.get("ai_classical_capital_walls", True))
         self._ai_med_walls = bool(self.diff.get("ai_medieval_capital_walls", True))
         self._ai_med_upgrades = bool(self.diff.get("ai_medieval_free_upgrades", True))
+        ncw = c["ai_behaviour"].get("noncapital_walls", {})  # S44: difficulty -> unlock turn (None = never)
+        self._ai_nc_walls_turn = ncw.get("ancient_walls_turn", {}).get(rules.difficulty)
+        self._ai_nc_med_walls_turn = ncw.get("medieval_walls_turn", {}).get(rules.difficulty)
         self.combat = c["combat"]
         self.pantheon_threshold = float(c["pantheon_faith_threshold_online"])
         self._onmap_u8 = self.grid.onmap.astype(np.uint8)
@@ -381,6 +391,8 @@ class World:
         for _ in range(int(self.r.const["barbarians"]["initial_camps"])):
             self._spawn_camp(initial=True)
 
+        if self.track_yield_gap:
+            self.start_yield_gap()
         self.refresh_vision()
 
     # ============================================================ tile yields
@@ -1050,6 +1062,8 @@ class World:
             "tiles_acq": 0, "bought": False, "visited": False, "routes": [], "founded": self.turn,
             "struck": False, "orig_capital": is_cap,
         }
+        if self.continue_after_capital and pl["cities_founded"] > 0:
+            city["orig_capital"] = False  # S44: only a civ's first city is its original capital, never a re-founded one
         if self.classical:
             city["wall_hp"] = 0  # CONTRACT v0.2.1: current wall HP pool (max = walls_hp)
         if self.medieval:
@@ -1277,6 +1291,8 @@ class World:
         city["pop"] = max(1, city["pop"] - 1)
         city["prod"] = -1
         city["prog"] = [0.0] * 16
+        if self.continue_after_capital:
+            city["overflow"] = 0.0  # S44: the old owner's banked production is not conquest loot
         if city["capital"]:
             city["capital"] = False
             self.players[old]["capital"] = -1
@@ -1287,6 +1303,68 @@ class World:
             self.yields_dirty = True
         if not self.owner_alive_cities(old) and old != PLAYER:
             self.players[old]["alive"] = False
+        if self.continue_after_capital:
+            self._after_city_lost(old)
+            if new_owner == PLAYER:
+                self.known_cities.pop(city["id"], None)  # an own city is no longer a foreign-city memory
+            elif old == PLAYER:
+                self._update_known_cities([city["id"]])  # the player saw its own city fall
+
+    # ------------------------------------------------- S44 (S43 v0.6a) conquest that goes on after a capital
+    def _after_city_lost(self, old: int) -> None:
+        """``continue_after_capital``: palace move, elimination and held-capital count after ``old`` lost a city."""
+        pl = self.players[old]
+        if old != PLAYER and not pl["alive"]:
+            for uid in self.owner_units(old):  # an eliminated civ leaves no frozen units on the map
+                self.remove_unit(uid)
+        elif 1 <= old < self.n_major and pl["capital"] < 0:
+            cities = self.owner_alive_cities(old)
+            if cities:  # the palace moves to the most populous remaining city (ties: lowest id)
+                cid = max(cities, key=lambda i: (self.cities[i]["pop"], -i))
+                self.cities[cid]["capital"] = True
+                self.cities[cid]["bld"].append("PALACE")
+                pl["capital"] = cid
+        self.p["captured_ai_capitals"] = len(self.held_ai_capitals())
+
+    def ai_original_capitals(self) -> list[int]:
+        """Original capitals of the other major civs that still exist (razed ones are gone), ascending city id."""
+        return [cid for cid, ct in sorted(self.cities.items())
+                if ct["orig_capital"] and 1 <= int(ct["orig_owner"]) < self.n_major]
+
+    def held_ai_capitals(self) -> list[int]:
+        """Original capitals of other major civs the player holds *now*."""
+        return [cid for cid in self.ai_original_capitals() if self.cities[cid]["owner"] == PLAYER]
+
+    def conquest_victory(self, need: int | None) -> bool:
+        """Does the player hold ``need`` (``None`` = all) of the other majors' existing original capitals?
+
+        Holding every one that still exists is always enough, e.g. when barbarians razed some and ``need`` is
+        out of reach.
+        """
+        held = len(self.held_ai_capitals())
+        if held == 0:
+            return False
+        return (need is not None and held >= need) or held == len(self.ai_original_capitals())
+
+    def start_yield_gap(self) -> None:
+        """(Re)start the ``timeout_reward_mode='yield_gap'`` totals at the current turn (t0)."""
+        self.yield_gap = {"t0": int(self.turn), "total": [0.0] * self.n_major,
+                          "ai": [pid for pid in range(1, self.n_major) if self.players[pid]["alive"]]}
+
+    def _add_yield_gap(self, pid: int, y: dict[str, float]) -> None:
+        assert self.yield_gap is not None
+        # gross gold for every civ: the simulator has no AI unit maintenance to subtract
+        self.yield_gap["total"][pid] += y["sci"] + y["cul"] + y["prod"] + y["gold"]
+
+    def yield_gap_reward(self, beta: float) -> float:
+        """``beta * (E_P - mean(E_AI)) / (E_P + mean(E_AI))`` over the majors alive at t0; 0 if undefined."""
+        assert self.yield_gap is not None
+        tot, ai = self.yield_gap["total"], self.yield_gap["ai"]
+        if not ai:
+            return 0.0
+        e_p, e_ai = tot[PLAYER], sum(tot[pid] for pid in ai) / len(ai)
+        den = e_p + e_ai
+        return float(beta * (e_p - e_ai) / den) if den > 0.0 else 0.0
 
     def _destroy_city(self, city: dict[str, Any]) -> None:
         rows, cols = np.nonzero(self.tile_city == city["id"])
@@ -1301,9 +1379,13 @@ class World:
             self.players[old]["capital"] = -1
         del self.cities[city["id"]]
         self._city_owner_cache = None
-        self.known_cities.pop(city["id"], None)
+        # S44 (FoW): a city razed out of sight stays in the player's memory until its tile is seen again
+        if not self.continue_after_capital or old == PLAYER or self.visible[city["r"], city["c"]]:
+            self.known_cities.pop(city["id"], None)
         if old == PLAYER:
             self.yields_dirty = True
+        if self.continue_after_capital:
+            self._after_city_lost(old)
 
     # -------------------------------------------------------------- yields
     def housing(self, city: dict[str, Any]) -> float:
@@ -2082,6 +2164,10 @@ class World:
         # known cities (public snapshot of last seen state)
         seen_cities = self.city_at.take(idx)
         seen = sorted(seen_cities[seen_cities >= 0].tolist())
+        if self.continue_after_capital:  # S44: forget a remembered city once its empty tile is seen
+            for cid in [k for k, kc in self.known_cities.items()
+                        if k not in self.cities and vis.item(kc["r"], kc["c"])]:
+                del self.known_cities[cid]
         self._update_known_cities(seen)
         self._meet_scan(to, idx)
         self._vis_last = (self._vin, key, tuple(getattr(self, n) for n in self._VISION_ARRAYS), seen)
@@ -2318,6 +2404,8 @@ class World:
         p["cum_culture"] += tot["cul"]
         p["cum_production"] += tot["prod"]
         p["cum_gold"] += max(0.0, tot["gold_net"])
+        if self.track_yield_gap:
+            self._add_yield_gap(PLAYER, tot)
         # research
         if p["cur_tech"] >= 0:
             i = p["cur_tech"]
@@ -2647,10 +2735,17 @@ class World:
             for cid in cities:
                 city = self.cities[cid]
                 y = self.city_yields(city)
-                if city["prod"] < 0 and self.classical and not is_cs and city["capital"] and not city["walls"] \
+                if self.track_yield_gap and not is_cs:
+                    self._add_yield_gap(pid, y)
+                if self.ai_noncapital_walls and not is_cs:  # S44: replaces the two capital-only rules below
+                    if city["prod"] < 0 and self._ai_wall_turn(pid, city, cities):
+                        city["prod"] = self.WALLS
+                        city["overflow"] = min(city["overflow"], y["prod"])  # S43 §1.2: no one-turn wall from the bank
+                elif city["prod"] < 0 and self.classical and not is_cs and city["capital"] and not city["walls"] \
                         and self._ai_cls_walls and self.turn >= int(ac["capital_walls_turn"]):
                     city["prod"] = self.WALLS
-                if city["prod"] < 0 and med_tier and self._ai_med_walls and city["capital"] and city["walls"] \
+                if not self.ai_noncapital_walls and city["prod"] < 0 and med_tier and self._ai_med_walls \
+                        and city["capital"] and city["walls"] \
                         and "MEDIEVAL_WALLS" not in city["bld"] and self.turn >= int(am["capital_walls_turn"]):
                     city["prod"] = self.WALLS  # resolves to MEDIEVAL_WALLS (city has ANCIENT_WALLS)
                 if city["prod"] < 0:
@@ -2741,6 +2836,33 @@ class World:
                         if free:
                             self.p["pantheons_taken"][free[k % len(free)]] = True
             self._ai_world_events(pid, cities)
+
+    def _ai_next_wall_open(self, city: dict[str, Any]) -> bool:
+        """``ai_noncapital_walls``: is the next wall level of this AI major's city unlocked and still missing?
+
+        Capitals keep the T35 / T62 rules and difficulty switches; other cities use the
+        ``ai_behaviour.noncapital_walls`` turns of the difficulty (S43 §1.3).
+        """
+        ab = self.C["ai_behaviour"]
+        cap = city["capital"]
+        if not city["walls"]:
+            on = self._ai_cls_walls if cap else self._ai_nc_walls_turn is not None
+            return self.classical and on and self.turn >= int(
+                ab["classical"]["capital_walls_turn"] if cap else self._ai_nc_walls_turn)
+        if not self.medieval or "MEDIEVAL_WALLS" in city["bld"] or self.turn < int(self.ai_med["unit_tier_turn"]):
+            return False
+        on = self._ai_med_walls if cap else self._ai_nc_med_walls_turn is not None
+        return on and self.turn >= int(self.ai_med["capital_walls_turn"] if cap else self._ai_nc_med_walls_turn)
+
+    def _ai_wall_turn(self, pid: int, city: dict[str, Any], cities: list[int]) -> bool:
+        """``ai_noncapital_walls``: may this idle city start a wall now?
+
+        One wall per civ at a time, the capital first, then ascending city id (the order of the caller's loop).
+        """
+        if not self._ai_next_wall_open(city) or any(self.cities[c]["prod"] == self.WALLS for c in cities):
+            return False
+        cap = self.players[pid]["capital"]
+        return city["capital"] or cap < 0 or not self._ai_next_wall_open(self.cities[cap])
 
     def _ai_settler(self, u: dict[str, Any], cap_pos: tuple[int, int]) -> None:
         pid = u["owner"]
