@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -530,6 +531,7 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
         "continue_after_capital",
         "conquest_edge_fixes",
         "rome_capture_effects",
+        "peace_treaty",
     ):
         if getattr(args, flag, False):
             eval_cmd.append("--" + flag.replace("_", "-"))
@@ -556,6 +558,134 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
     if r2.returncode == 0 and out_md.is_file():
         print("\n" + out_md.read_text(encoding="utf-8"))
     return r2.returncode
+
+
+def import_tar_checkpoints(
+    tar_path: Path,
+    dest: Path,
+    *,
+    checkpoint_names: tuple[str, ...] = ("best_ppo.pt",),
+    overwrite: bool = False,
+) -> list[tuple[str, Path]]:
+    """Safely extract whitelisted `.pt` checkpoints from a Kaggle output `.tar.gz`.
+
+    Enforces AGENTS.md §1.3: rejects symlinks/hardlinks/path traversal, extracts only
+    selected regular `.pt` files within `MAX_CKPT_BYTES` and without sensitive name tokens.
+    """
+    if not tar_path.is_file():
+        raise FileNotFoundError(f"Archive not found: {tar_path}")
+    wanted = frozenset(checkpoint_names)
+    dest.mkdir(parents=True, exist_ok=True)
+    extracted: list[tuple[str, Path]] = []
+    seen_targets: set[Path] = set()
+    with tarfile.open(tar_path, mode="r:*") as tf:
+        for member in tf.getmembers():
+            if not member.isfile() or member.issym() or member.islnk():
+                continue
+            norm_name = member.name.replace("\\", "/")
+            if norm_name.startswith("/") or re.match(r"^[A-Za-z]:", norm_name):
+                raise ValueError(
+                    f"Refusing unsafe archive member path: {member.name!r}"
+                )
+            raw_parts = Path(norm_name).parts
+            if not raw_parts or ".." in raw_parts:
+                raise ValueError(
+                    f"Refusing unsafe archive member path: {member.name!r}"
+                )
+            parts = tuple(p for p in raw_parts if p not in ("", "."))
+            if not parts:
+                continue
+            name = parts[-1]
+            if Path(name).suffix.lower() != ".pt" or name not in wanted:
+                continue
+            lower_name = name.lower()
+            for tok in FORBIDDEN_NAME_TOKENS:
+                if tok in lower_name:
+                    raise ValueError(
+                        f"Refusing sensitive filename in archive: {member.name!r}"
+                    )
+            if member.size <= 0:
+                raise ValueError(
+                    f"Refusing empty checkpoint in archive: {member.name!r}"
+                )
+            if member.size > MAX_CKPT_BYTES:
+                raise ValueError(
+                    f"Checkpoint exceeds {MAX_CKPT_BYTES // (1024 * 1024)} MiB safety cap: "
+                    f"{member.name!r} ({member.size} B)"
+                )
+            run_dir = parts[-2] if len(parts) >= 2 else "imported"
+            if (
+                run_dir in ("", ".", "..", "/", "\\")
+                or "/" in run_dir
+                or "\\" in run_dir
+                or ":" in run_dir
+            ):
+                raise ValueError(
+                    f"Refusing unsafe run directory in archive: {member.name!r}"
+                )
+            m = RUN_DIR_RE.match(run_dir)
+            alias = validate_alias(m.group("stage") if m else run_dir[:48])
+            out_dir = (dest / run_dir).resolve()
+            dest_resolved = dest.resolve()
+            if dest_resolved not in out_dir.parents and out_dir != dest_resolved:
+                raise ValueError(f"Refusing path escape in archive: {member.name!r}")
+            target = out_dir / name
+            if target in seen_targets:
+                raise ValueError(
+                    f"Duplicate checkpoint destination in archive: {target}"
+                )
+            seen_targets.add(target)
+            if target.exists() and not overwrite:
+                extracted.append((alias, target))
+                continue
+            src = tf.extractfile(member)
+            if src is None:
+                continue
+            out_dir.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(target.suffix + ".part")
+            with src, tmp.open("wb") as out:
+                shutil.copyfileobj(src, out)
+            tmp.replace(target)
+            validate_checkpoint_path(target)
+            extracted.append((alias, target))
+    if not extracted:
+        raise ValueError(
+            f"No matching checkpoints ({', '.join(sorted(wanted))}) found in {tar_path}"
+        )
+    return extracted
+
+
+def cmd_import_tar(args: argparse.Namespace) -> int:
+    names = tuple(n.strip() for n in args.checkpoint_names.split(",") if n.strip()) or (
+        "best_ppo.pt",
+    )
+    extracted = import_tar_checkpoints(
+        args.archive,
+        args.dest,
+        checkpoint_names=names,
+        overwrite=args.overwrite,
+    )
+    print(f"[IMPORTED] {args.archive.name} -> {args.dest} (count={len(extracted)})")
+    for alias, path in extracted:
+        print(
+            f"  - {alias:14s} -> {path} "
+            f"({path.stat().st_size / (1024 * 1024):.2f} MiB, sha={sha256_file(path)[:10]})"
+        )
+    if args.push:
+        items = [(alias, alias, path) for alias, path in extracted]
+        manifest = push_checkpoints(
+            items,
+            repo=args.repo,
+            release_tag=args.release_tag,
+            run_tag=args.run_tag or args.archive.stem,
+            dry_run=args.dry_run,
+        )
+        prefix = "[DRY-RUN] " if args.dry_run else "[UPLOADED] "
+        print(
+            f"{prefix}{manifest['repo']}@{manifest['release_tag']} "
+            f"(run_tag={manifest['run_tag']}, count={len(manifest['checkpoints'])})"
+        )
+    return 0
 
 
 def cmd_run_and_push(args: argparse.Namespace) -> int:
@@ -651,15 +781,42 @@ def build_parser() -> argparse.ArgumentParser:
     p_kag.add_argument(
         "--conquest-edge-fixes",
         action="store_true",
-        help="Opt-in S47 b1 flag (forwarded to rl.eval_compare; requires A48)",
+        help="Opt-in S47 b1 flag (forwarded to rl.eval_compare)",
     )
     p_kag.add_argument(
         "--rome-capture-effects",
         action="store_true",
-        help="Opt-in S47 b1 flag (forwarded to rl.eval_compare; requires A48)",
+        help="Opt-in S47 b1 flag (forwarded to rl.eval_compare)",
+    )
+    p_kag.add_argument(
+        "--peace-treaty",
+        action="store_true",
+        help="Opt-in S48 b2 flag (forwarded to rl.eval_compare; requires A49)",
     )
     p_kag.add_argument("--dry-run", action="store_true")
     p_kag.set_defaults(func=cmd_kaggle_eval)
+
+    p_imp = sub.add_parser(
+        "import-tar",
+        help="Safely extract .pt checkpoints from a Kaggle .tar.gz output archive",
+    )
+    add_common_release(p_imp)
+    p_imp.add_argument("archive", type=Path, help="Path to downloaded .tar.gz archive")
+    p_imp.add_argument("--dest", type=Path, default=Path("runs/imported_ckpts"))
+    p_imp.add_argument(
+        "--checkpoint-names",
+        default="best_ppo.pt",
+        help="Comma-separated .pt filenames to extract (default: best_ppo.pt)",
+    )
+    p_imp.add_argument("--overwrite", action="store_true")
+    p_imp.add_argument(
+        "--push",
+        action="store_true",
+        help="Also upload extracted .pt checkpoints to the rolling GitHub Release",
+    )
+    p_imp.add_argument("--run-tag", help="Manifest run_tag when used with --push")
+    p_imp.add_argument("--dry-run", action="store_true")
+    p_imp.set_defaults(func=cmd_import_tar)
 
     p_run = sub.add_parser(
         "run-and-push",

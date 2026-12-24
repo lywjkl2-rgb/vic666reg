@@ -1,31 +1,31 @@
 # 진행 상황 및 인수인계 (docs/HANDOFF.md)
 
-[프로젝트 개요 및 전체 로드맵](../README.md) · [협업 헌장](../AGENTS.md) · [아키텍처](ARCHITECTURE.md) · [계약서 v0.2.1](CONTRACT_v0.2.md) · [계약서 v0.3.5](CONTRACT_v0.3.md) · **[계약서 v0.4](CONTRACT_v0.4.md)** · **[Kaggle 가이드](KAGGLE_GUIDE.md)** · **[50단계 프롬프트](PROMPTS_PHASE50.md)** · [로컬 GPU 장기 학습 가이드](LOCAL_RTX3050_GUIDE.md)
+[프로젝트 개요 및 전체 로드맵](../README.md) · [협업 헌장](../AGENTS.md) · [아키텍처](ARCHITECTURE.md) · [계약서 v0.2.1](CONTRACT_v0.2.md) · [계약서 v0.3.5](CONTRACT_v0.3.md) · **[계약서 v0.4](CONTRACT_v0.4.md)** · **[Kaggle 가이드](KAGGLE_GUIDE.md)** · **[51단계 프롬프트](PROMPTS_PHASE51.md)** · [로컬 GPU 가이드](LOCAL_RTX3050_GUIDE.md)
 
 ---
 
-## 1. 현재 단계: `49단계 감사 완료 (A47 PR #150 기병합 ✅ · S47 PR #151 ✅ 병합 권장 · GPU-36 v8/ml2 구성요소 적중 & v7→v8 무손실 등가 실증)` → **50단계(`A48` `v7→v8`+`b1` CLI ∥ `S48` `b2` `peace_treaty`) 진행!**
+## 1. 현재 단계: `50단계 감사 완료 (A48 PR #153 기병합 ✅ · S48 PR #155 ✅ 병합 승인 · GPU-37 절제 실증으로 v7 부호 반전 확정)` → **51단계(`S49` `defeat_mil`+`b3` ∥ `A49` `peace` CLI+클라우드 편의 ∥ Kaggle `v8` 2병렬)** 진행!
 
 | 단계 | 과제 ID | 담당 | 작업 요약 | 실행 순서 | 상태 |
 |---|---|---|---|---|---|
-| **0~48단계** | `H00~H52` | 3-AI | 고대·고전·중세(`T1~T80`), `S01~S46`, `A01~A46`, `H51-sync`(#146), `GPU-01~GPU-35`, PR #1~#149 병합 완료 | 완료 | ✅ 통과 |
-| **49단계** | `A47` | **6.3 아스트라** | 옵트인 **`--arch v8`**(`+896` params) + **`--logit-mean-l2-coef`** (PR #150 · `5af3d39` 기병합, Windows `80 passed`, SHA-256 4종 불변) | 병합 완료 (`H53` ✅) | ✅ 통과 |
-| **49단계** | `S47` | **Claude** | `S45 §5.1` **`b1`** 옵트인(`conquest_edge_fixes` · `rome_capture_effects`, PR #151 · `3c2e44b`, `37 passed` + 처리량 **`-0.02%`**) | **PR #151 즉시 병합 권장** (`H53` ✅) | ✅ 통과 |
-| **실기 GPU** | `GPU-36` | **사용자 (RTX 3050)** | `v8` + `ml2=0.01`, `l2=0.0`: **`P+F 0.0~0.1%` 박멸**, **`r38_k8_last` `≥9 [C] 38.0%`, `pp 37.4%`, `RNG 96.1%`**. 단 `ranged_context` 콜드스타트 + `k2 u0` 단락 + `l2=0` 분산 팽창(`R +3.57`)으로 `k8 best 0.219 @ u5` | 완료 → `A48` → `GPU-37` | ❌ 실패 *(구성요소 적중)* |
-| **49단계-마감** | `H53` | **Gemini** | `A47`(#150)·`S47`(#151) 감사 + `S47` 처리량 A/B + `GPU-36 k8` 해부 + **`v7→v8` 등가 실증(`0.000e+00`)** + `sync_ckpts` `v0.6` 패스스루 + [KAGGLE_GUIDE.md](KAGGLE_GUIDE.md)·[PROMPTS_PHASE50.md](PROMPTS_PHASE50.md) | **PR 검토·병합** | ✅ 통과 |
-| **50단계** | `A48` | **6.3 아스트라** | **`v7 → v8` 무손실 워밍업 업그레이드**(`context.0.* → ranged_context.0.*`) + `rl/relay.py` `b1` 2플래그 + `rl/run_gate.py` `v0.6a/b1` 패스스루 | **새 Codex 채팅 (최우선 `P0`)** | ⬜ 미관측 |
-| **50단계** | `S48` | **Claude** | `S45 §5.1` **`b2` 옵트인 `peace_treaty`**(`PH_CITY` 92번 재사용, 기본 꺼짐) + `v0.6a + b1` (`prince T120 K=1/K=2`) 200시드 기준선 재측정 | **새 Claude 채팅 (병렬 2)** | ⬜ 미관측 |
+| **0~49단계** | `H00~H53` | 3-AI | 고대·고전·중세(`T1~T80`), `S01~S47`, `A01~A47`, `H51-sync`(#146), `GPU-01~GPU-36`, PR #1~#152 병합 완료 | 완료 | ✅ 통과 |
+| **50단계** | `A48` | **6.3 아스트라** | `v7→v8` 무손실 워밍업(`diff=0.0`) + `b1` 2플래그 전달 (PR #153 · `4734efb` 기병합, `10+14 passed`, `Gate-F/G/H/I` SHA-256 4종 불변) | 병합 완료 (`H54` ✅) | ✅ 통과 |
+| **50단계** | `S48` | **Claude** | 옵트인 `b2` `peace_treaty`(`PH_CITY` 92번 재사용) + `v0.6a+b1` 200시드 기준선(`K=1 38.5% / K=2 4.0%`). PR #155 OPEN (`MERGEABLE/CLEAN`, 격리 통합 `77 passed`) | **PR #155 수동 병합 승인** (`H54` ✅) | ✅ 통과 |
+| **실기 GPU** | `GPU-37` | **사용자 (RTX 3050)** | `r36_k8(v7)→v8` (`ml2=0.01, l2=0.0002`): `asm 0.250 (@u25)` ✅ / `contact 0.09375 (@u65)` ❌. **절제 실증으로 `v7` 계보 `pure_ecap_ctx=-0.23 (0%)` 부호 반전 확정** (`v8` 처음부터 `r38_k8l`은 `+1.04, 100%`) | `v7` 워밍업 중단 → Kaggle `v8` 2병렬 | ❌ 실패 *(근본 원인 확정)* |
+| **50단계-마감** | `H54` | **Gemini** | `A48`(#153)·`S48`(#155) 감사 + `GPU-37` 절제 실증 + 클라우드 85:15 전환 + `sync_ckpts` (`--peace-treaty`, `import-tar`) + [KAGGLE_GUIDE.md](KAGGLE_GUIDE.md)·[PROMPTS_PHASE51.md](PROMPTS_PHASE51.md) | **PR 검토·병합** | ✅ 통과 |
+| **51단계** | `S49` | **Claude** | `S48 §3` 1안 `defeat_mil` 소패치(`35/35` 간접 단서 제거) + `S45 §5.1 b3` 옵트인 `obs_cities_columns=20` 뼈대 + `loyalty=False` | **새 Claude 채팅 (병렬 1)** | ⬜ 미관측 |
+| **51단계** | `A49` | **6.3 아스트라** | `rl/relay.py` `--peace-treaty` 패스스루 + 클라우드 CPU용 `rl/run_gate.py` `--eval-interval`/`--seed` + CPU 스레드 점검 + `b3` 20열 확장 메모 | **새 Codex 채팅 (병렬 2)** | ⬜ 미관측 |
+| **클라우드 주력** | `KAG-v8` | **사용자 (Kaggle 무료)** | `v8` 풀체인 `from scratch` (`ml2=0.01, l2=0.0002, min_upd=20`) 2병렬 (`lr 5e-5/1e-4`, `lr 1e-4/1.5e-4`) | **`Save & Run All` 2병렬** | ⬜ 미관측 |
 
 ---
 
 ## 2. 다음 실행 순서
 
-1. **`[사용자 수동 Merge]`**: `S47` PR #151 → `H53` PR 병합 (`git checkout main && git pull origin main`).
-2. **`[50단계 병렬 · A48 (v7→v8 + b1 CLI) ∥ S48 (b2 peace_treaty)]`**:
-   - [docs/PROMPTS_PHASE50.md](PROMPTS_PHASE50.md)의 AI별 **단일 복붙 블록**을 각각 새 Codex(`A48`)·새 Claude(`S48`) 채팅창에 1회만 붙여넣어 병렬 착수합니다.
-3. **`[선택 병렬 · Kaggle 트랙 A]`**: `A48` 대기 중 [docs/KAGGLE_GUIDE.md](KAGGLE_GUIDE.md) **셀 A-1**(`v8 + ml2=0.01 + l2=0.0002 + min_upd=20` 풀체인) 및 **셀 A-2**(`v0.6a K=1` 200시드 기준선)를 무료 백그라운드로 병렬 실행 가능.
-4. **`[RTX 3050 GPU · 39차 GPU-37 (A48 병합 직후)]`**:
-   - `r36_k8_best(v7) → v8` 무손실 업그레이드 + `ml2=0.01` + `l2=0.0002` + `lr 5e-5/1e-4`로 `assembly(min_upd=25) → contact(70)` 돌파 + `eval.sync_ckpts run-and-push` → Kaggle 트랙 B 야간 `v0.6a` 1단계 학습 이행!
+1. **`[사용자 수동 Merge]`**: `S48` PR #155 → `H54` PR 병합 (`git checkout main && git pull origin main`).
+2. **`[클라우드 주력 · 노트북 부하 0%]`**: [docs/KAGGLE_GUIDE.md](KAGGLE_GUIDE.md) **셀 A-1a & A-1b**(`v8` 처음부터 2병렬)를 **`Save Version → Save & Run All (Commit)`**으로 투입합니다. *(선택: 셀 A-2 `v0.6a+b1` 200시드 기준선 병렬 투입.)*
+3. **`[51단계 병렬 · S49 (defeat_mil + b3) ∥ A49 (peace CLI + 클라우드 편의)]`**:
+   - [docs/PROMPTS_PHASE51.md](PROMPTS_PHASE51.md)의 AI별 **단일 복붙 블록**을 각각 새 Claude(`S49`)·새 Codex(`A49`) 채팅창에 1회만 붙여넣어 병렬 착수합니다.
+4. **회수**: Kaggle `.tar.gz` 완료 시 `.venv\Scripts\python.exe -m eval.sync_ckpts import-tar <파일> --push` 로 안전 회수·승격합니다.
 
 ---
 

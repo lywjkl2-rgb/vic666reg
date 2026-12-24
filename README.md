@@ -97,7 +97,7 @@
 - [시뮬레이터 ↔ 학습기 단일 계약서 v0.4 — 관측 번들 기본값 승격 (docs/CONTRACT_v0.4.md)](docs/CONTRACT_v0.4.md)
 - [진행 상황 및 인수인계 (docs/HANDOFF.md)](docs/HANDOFF.md)
 - [6.3 아스트라 복귀 인수인계서 (docs/ASTRA_RETURN_HANDOFF.md)](docs/ASTRA_RETURN_HANDOFF.md)
-- [50단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE50.md)](docs/PROMPTS_PHASE50.md)
+- [51단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE51.md)](docs/PROMPTS_PHASE51.md)
 - [Kaggle 무료 클라우드 학습·대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)](docs/KAGGLE_GUIDE.md)
 - [로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)](docs/LOCAL_RTX3050_GUIDE.md)
 - [로컬 LLM 전환 및 RTX 3050 세팅 가이드 (docs/LOCAL_LLM_GUIDE.md)](docs/LOCAL_LLM_GUIDE.md)

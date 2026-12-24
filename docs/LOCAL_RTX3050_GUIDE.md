@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #150 (A47)` · `PR #151 (S47 병합 권장)` · `H53` 검증 기준 (`CONTRACT v0.4` · 38차 `GPU-36` `v8+mean-l2` 구성요소 적중 & `v7→v8` 무손실 등가 실증 · 39차 `GPU-37` `A48` 대기 · 2026-12-25)  
+> **최신화 기준**: `PR #153 (A48)` · `PR #154 (H53-fix)` · `H54` 검증 기준 (`GPU-37` 완료 · **`r36_k8(v7)` 계보 워밍업 영구 중단** · **클라우드 주력 85:15 전환** · 2026-12-25)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~38차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~39차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -32,44 +32,37 @@
 | **36차** | **`GPU-34` `v7` (`a44_r36_v7_l2_from_r34k4`, `r34_k4_best` 출발 `k8`, `logit-l2=0.0005`, `eval-at-start`, `lr=5e-5/1e-4`)** | **`72.0 MiB`** (예산 2.8%) | **`2479.9 MiB`** (`worker_torch=false`) | **`k8 (0.40625 @ u15)` · `assembly (0.250 @ u5)` 단 25회 동시 돌파!** `r36_cnt_best`: `P+F 6.2%`, `RNG 98.4%`, `2..3 [C] 51.2%`. 단 `asm` 조기 종료(`4..8/≥9 [C] 31.5/28.1%`) + `l2=0.0005` 중후반 재상승(`RNG 98.4→14.2%`)으로 `contact best 0.125 @ u20` | ✅ 돌파 (`k8`·`asm`) / ❌ 실패 (`contact` → `GPU-35`) |
 | **37차** | **`GPU-35` `v7` (`a44_r37_v7_asm40_l2`, `r36_k8_best` 출발 `asm40 → contact`, `logit-l2=0.001`)** | **`72.0 MiB`** (예산 2.8%) | **`2471.2 MiB`** (`worker_torch=false`) | **`asm 0.3125 @ u15`**, **110회 원거리 붕괴 차단(`u70 RNG 84.2%`, `pp 33.0%`, 신규 `[0, 2]`)**. 단 `v7` `self.context` 공유 간섭(`4..8/≥9 [C] 37~38%`) + `mean(z²)` 마진 수축(`PASS 36.1%`)으로 `contact best 0.125 @ u70` | ✅ 돌파 (`asm`) / ❌ 실패 (`A47 v8 + mean-l2 → GPU-36`) |
 | **38차** | **`GPU-36` `v8` (`a47_r38_v8_ml2`, 풀체인 `ml2=0.01`, `l2=0.0`, `lr 1e-4/1.5e-4`)** | **`76.0 MiB`** (예산 3.0%) | **`2488 MiB`** (`worker_torch=false`) | **`PASS+FORT 0.0~0.1%` 완전 박멸**, **`r38_k8_last` `≥9 [C] 24.8→38.0%`, `pp 54.4→37.4%`, `RNG 96.1%`**. 단 `ranged_context` 콜드스타트 + `k2 u0` 단락 + `l2=0` 분산 팽창(`R +3.57`)으로 `k8 best 0.219 @ u5` | ❌ 실패 (`A48 v7→v8 무손실 업그레이드 → GPU-37`) |
+| **39차** | **`GPU-37` `v8` (`a48_r39_v8_ml2_l2`, `r36_k8(v7)→v8`, `ml2=0.01`, `l2=0.0002`, `lr 5e-5/1e-4`)** | **`76.0 MiB`** (예산 3.0%) | **`2486 MiB`** (`worker_torch=false`) | `assembly 0.250 (@u25)` ✅ / `contact 0.09375 (@u65)` ❌. **절제 실증으로 `r36_k8(v7)` 계보 `pure_ecap_ctx = -0.23 (C>F 0.0%)` 부호 반전 확정!** 반면 `v8` 처음부터(`r38_k8l`)는 `+1.04 (100.0%)` 자력 학습 | ❌ 실패 (**`v7` 워밍업 영구 중단 · Kaggle `v8` 처음부터 2병렬 전환!**) |
 
 ---
 
-## 1. [재부팅 후 처음부터 실행 · 39차 `GPU-37` (`A48` 병합 후 `r36_k8_best(v7)→v8` + `ml2=0.01` + `l2=0.0002` + 자동 업로드)]
+## 1. [H54 이후 운용 원칙 — 클라우드 주력(85%) · 로컬 경량(15%)]
 
-### Step 1. CMD 열기 → 저장소 경로 이동 → 최신 `main` 확인
+> [!IMPORTANT]
+> - **`r36_k8(v7)` 계보 워밍업은 영구 중단**합니다([H54.md](submissions/H54.md) `pure_ecap_ctx = -0.23` 부호 반전 실증).
+> - **다음 본학습(`v8` 풀체인 `from scratch`, `ml2=0.01, l2=0.0002, min_upd=20`)은 노트북 대신 [KAGGLE_GUIDE.md](KAGGLE_GUIDE.md) 셀 A-1a/A-1b (`Save & Run All` 2병렬)** 로 실행합니다. 노트북 부하·발열·절전 위험을 피하면서 실질 1.6~3.2배 빠릅니다.
+
+### 로컬 노트북 전담 작업 (10초~3분, 저부하)
 ```bat
+rem 1) 최신 main 동기화
 cd /d C:\Users\User\vic666reg
-git status
 git checkout main
 git pull origin main
-git log -n 3 --oneline
+
+rem 2) Kaggle Output .tar.gz 안전 회수 (+ ckpt-latest 승격 업로드)
+.venv\Scripts\python.exe -m eval.sync_ckpts import-tar Downloads\vic666_kag_v8_lr5e5.tar.gz --dest runs\imported_ckpts --push --run-tag kag_v8_ml2_l2_lr5e5
+
+rem 3) 3분짜리 CPU 전술 해부 (학습 전 Ollama 언로드 불필요)
+.venv\Scripts\python.exe -m rl.tactical_eval --checkpoints cand=runs/imported_ckpts/<RUN_DIR>/best_ppo.pt --pool-file runs/g20_s128_v32_va_contact.jsonl --stage contact --difficulty prince --eval-policy greedy --contact-anatomy --jobs 4 --device cpu --json runs/cand_contact_tactical.json
 ```
 
-### Step 2. 로컬 LLM(Ollama) VRAM 점유 해제 확인 (학습 전 필수!)
-`rl.run_gate`와 Ollama 로컬 모델은 **동시에 실행하지 않습니다.**
+### [백업 전용] 로컬 RTX 3050에서 `v8` 풀체인 `from scratch` 직접 실행해야 할 때만 사용
+*(학습 전 `ollama stop vic-coder` · `ollama stop vic-docs` 로 VRAM 확보 및 절전 모드 해제 필수!)*
 ```bat
-ollama ps
-rem 만약 vic-coder 또는 vic-docs가 떠 있으면 아래 명령으로 언로드:
-ollama stop vic-coder
-ollama stop vic-docs
-.venv\Scripts\python.exe -m eval.local_llm_draft status
-nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
-```
-
-### Step 3. 39차 `GPU-37` (`A48` 병합 직후 `r36_k8_best(v7) → v8` + `ml2=0.01` + `l2=0.0002`)
-- **왜 `v7→v8` + `ml2=0.01` + 약한 `l2=0.0002`인가? (`H53` 실측 근거)**:
-  - `GPU-36`에서 `ml2=0.01`(`PASS+FORT 0.0~0.1%`)과 `v8`(`≥9 [C] 38.0%`, `pp 37.4%`, `RNG 96.1%`)의 가설은 모두 적중했으나, `ranged_context` 콜드스타트 + `k2 u0` 단락 + `l2=0` 분산 팽창(`R +3.57`)이 `k8`을 막았습니다.
-  - `r36_k8_best`(`v7`, `k8 40.6%`, `RNG 89.3%`) → `v8` 무손실 업그레이드(`max_diff=0.000e+00`)에 **`ml2=0.01` + `l2=0.0002` + `lr 5e-5/1e-4`**를 조합해 3가지 병목을 동시 차단합니다.
-
-#### [39차 `GPU-37` · `A48` 병합 직후 실행 (`A48` `--dry-run` 확인 필수!)]
-```bat
-rem [39차 GPU-37 + 자동 업로드] A48 병합 후 r36_k8_best(v7)->v8 무손실 업그레이드 + assembly(min_upd=25)->contact + ckpt-latest 자동 동기화
-.venv\Scripts\python.exe -m eval.sync_ckpts run-and-push --run-tag a48_r39_v8_ml2_l2 -- ^
+.venv\Scripts\python.exe -m eval.sync_ckpts run-and-push --run-tag local_v8_ml2_l2_scratch -- ^
   .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
-  --start-from-step g20_s128_v32_assembly --init-weights runs/g20_s128_v32_k8_a44_r36_v7_l2_from_r34k4/best_ppo.pt ^
   --arch v8 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
-  --run-tag a48_r39_v8_ml2_l2 --handover-weights best --min-stage-updates 25 ^
+  --run-tag local_v8_ml2_l2_scratch --handover-weights best --min-stage-updates 20 ^
   --steps 512 --updates 70 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
   --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 ^
   --logit-mean-l2-coef 0.01 --logit-l2-coef 0.0002 --eval-at-start ^
@@ -77,11 +70,8 @@ rem [39차 GPU-37 + 자동 업로드] A48 병합 후 r36_k8_best(v7)->v8 무손�
   --sil-max-per-seed 4 --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 ^
   --lr 5e-5 --lr-max 1e-4 --eval-policy greedy --stop-on-gate-pass
 ```
-*(이미 끝난 테스트의 최신 체크포인트만 바로 올릴 때: `.venv\Scripts\python.exe -m eval.sync_ckpts push`)*
 
-> **실행 후 확인 포인트 (`H54` 감사 예정)**:
-> - 핵심 지표: **`u0 RNG ≈ 89%` 유지**, **`4..8/≥9 [C] ≥ 45%`**, **`PASS+FORT ≤ 10%`**, **`contact ≥ 0.1875 (6/32)`**.
-> - *(완료 보관)* `GPU-32` ([H49.md](submissions/H49.md)) · `GPU-33` ([H50.md](submissions/H50.md)) · `GPU-34` ([H51.md](submissions/H51.md)) · `GPU-35` ([H52.md](submissions/H52.md)) · `GPU-36` (`v8+ml2` 구성요소 적중 / `v7→v8` 등가 실증, [H53.md](submissions/H53.md)).
+> - *(완료 보관)* `GPU-32` ([H49.md](submissions/H49.md)) · `GPU-33` ([H50.md](submissions/H50.md)) · `GPU-34` ([H51.md](submissions/H51.md)) · `GPU-35` ([H52.md](submissions/H52.md)) · `GPU-36` ([H53.md](submissions/H53.md)) · `GPU-37` (`v7` 부호 반전 확정, [H54.md](submissions/H54.md)).
 
 ---
 
