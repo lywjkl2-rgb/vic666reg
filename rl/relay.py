@@ -15,10 +15,12 @@ HORIZONS = {"ancient": 30, "classical": 55, "medieval": 80}
 
 
 def parse_sim_args(parser, argv=None):
-    """Keep S44 options together so all three entry points use the same defaults."""
+    """Share simulator defaults across relay, training, evaluation and gates."""
     from sim.env import TIMEOUT_REWARD_MODES, V06_DEFAULTS
 
-    group = parser.add_argument_group("v0.6a simulator options")
+    group = parser.add_argument_group("v0.6a/b1 simulator options")
+    group.add_argument("--conquest-edge-fixes", action="store_true")
+    group.add_argument("--rome-capture-effects", action="store_true")
     group.add_argument("--ai-noncapital-walls", action="store_true")
     group.add_argument("--continue-after-capital", action="store_true")
     group.add_argument("--victory-capitals", choices=("all", *map(str, range(1, 8))))
@@ -543,7 +545,7 @@ def generate(
         print(f"Saved {size} snapshots, seeds {seed_start}..{last_seed[hp]}, to {path}")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-known-hp", type=float)
     parser.add_argument(
@@ -593,4 +595,8 @@ if __name__ == "__main__":
         "--stage", choices=["classical", "medieval"], default="classical"
     )
     parser.add_argument("--target-era", choices=[1, 2], type=int, default=1)
-    generate(**vars(parse_sim_args(parser)))
+    generate(**vars(parse_sim_args(parser, argv)))
+
+
+if __name__ == "__main__":
+    main()

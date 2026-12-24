@@ -362,7 +362,7 @@ class PPO:
             path,
         )
 
-    def restore(self, path, *, weights_only=False):
+    def restore(self, path, *, weights_only=False, requested_arch=None):
         import torch
 
         data = torch.load(path, map_location=self.device, weights_only=True)
@@ -371,9 +371,22 @@ class PPO:
             data.get("obs_cities_layout", "legacy")
         )
         arch = data.get("arch", "v1")
+        if requested_arch is not None and requested_arch != arch:
+            if not (weights_only and arch == "v7" and requested_arch == "v8"):
+                raise ValueError(
+                    f"Requested --arch {requested_arch} conflicts with checkpoint {arch}"
+                )
+            # Start both projections at the shared v7 mapping, without sharing gradients.
+            state = data["model"]
+            for suffix in ("weight", "bias"):
+                key = f"ranged_context.0.{suffix}"
+                if key in state:
+                    raise ValueError(f"Unexpected v7 parameter {key}")
+                state[key] = state[f"context.0.{suffix}"].clone()
+            arch = requested_arch
         if arch != self.arch:
             self._build(arch)
-        self.model.load_state_dict(data["model"])
+        self.model.load_state_dict(data["model"], strict=True)
         if weights_only:
             return
         self.gamma_mode = data.get("gamma_mode", "step")
@@ -1200,7 +1213,7 @@ def train(
         best_score = previous.get("best_ppo_fitness", -float("inf"))
         if best_score is None:
             best_score = -float("inf")
-        agent.restore(out / "latest.pt")
+        agent.restore(out / "latest.pt", requested_arch=arch or previous.get("arch"))
         if agent.gamma_mode != gamma_mode or agent.gamma not in (None, gamma):
             raise ValueError(
                 "Resume requires matching gamma_mode and gamma in checkpoint"
@@ -1237,11 +1250,7 @@ def train(
     agent.entropy_coef_override = entropy_coef
     agent.sil_max_per_episode = sil_max_per_episode
     if init_weights:
-        agent.restore(init_weights, weights_only=True)
-    if arch is not None and agent.arch != arch:
-        raise ValueError(
-            f"Requested --arch {arch} conflicts with checkpoint {agent.arch}"
-        )
+        agent.restore(init_weights, weights_only=True, requested_arch=arch)
     # A warm start can deliberately change projection. A resume must keep
     # the original projection for the replay buffer and archived policies.
     for key, requested, validate in (
@@ -1597,7 +1606,7 @@ def train(
                 break
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
     parser.add_argument(
@@ -1774,8 +1783,12 @@ if __name__ == "__main__":
         "--amp", action="store_true", help="CUDA BF16 or scaled FP16 autocast"
     )
     parser.add_argument("--resume", action="store_true")
-    options = vars(parse_sim_args(parser))
+    options = vars(parse_sim_args(parser, argv))
     options.pop("profile")
     from sim.env import Civ6EraEnv
 
     train(factory=Civ6EraEnv if options.pop("env") == "sim" else MockEnv, **options)
+
+
+if __name__ == "__main__":
+    main()

@@ -15,6 +15,7 @@ from pathlib import Path
 from .cli import positive_int
 from .log_summary import number, pool_totals, read_log
 from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS
+from .relay import parse_sim_args, v06_overrides
 from .rewards import default_bootstrap, validate_resume_objective
 
 PASS, FAIL, UNSEEN = "✅ 통과", "❌ 실패", "⬜ 미관측"
@@ -478,6 +479,7 @@ def post_eval(step, opts, emit):
         emit("POST-EVAL preview assumes all remaining PPO gates pass")
     invoke(
         "rl.eval_compare",
+        *opts.sim_flags,
         run,
         "--env",
         "sim",
@@ -489,6 +491,11 @@ def post_eval(step, opts, emit):
         "--output",
         comparison,
     )
+    if opts.sim_flags:
+        emit(
+            "SKIP discovery report (summary and baseline require default simulator rules)"
+        )
+        return
     invoke(
         "rl.export_summary",
         checkpoint,
@@ -534,8 +541,17 @@ def execute(steps, opts, emit, stamp):
         for index, step in enumerate(steps):
             name = step["name"]
             module = step["module"]
-            args = list(step["args"])
+            args = [*step["args"], *opts.sim_flags]
             train = module == "ppo"
+            if opts.v06:
+                from sim.env import Civ6EraEnv
+
+                stage = (
+                    option(args, "--stage")
+                    if "--stage" in args
+                    else ("ancient" if train else "classical")
+                )
+                Civ6EraEnv({"stage": stage, "reward_mode": "sparse", **opts.v06})
             targets = (
                 [Path(option(args, "--out"))]
                 if train
@@ -555,6 +571,10 @@ def execute(steps, opts, emit, stamp):
                         "Use positive target --updates and let run_gate manage --resume"
                     )
                 rows = list(read_log(log)) if log.is_file() and not opts.force else []
+                if rows and rows[-1].get("v06", {}) != opts.v06:
+                    raise ValueError(
+                        "Resume requires matching v06. Use a new --run-tag"
+                    )
                 configure_objective(args, opts, rows)
                 for flag, override, default in (
                     ("--gamma-mode", opts.gamma_mode, "step"),
@@ -905,7 +925,13 @@ def main(argv=None):
     parser.add_argument("--entropy-coef", type=float)
     parser.add_argument("--critic-warmup-updates", type=int)
     parser.add_argument("--sil-max-adv", type=float)
-    opts = parser.parse_args(argv)
+    opts = parse_sim_args(parser, argv)
+    opts.v06 = v06_overrides(opts.v06)
+    opts.sim_flags = []
+    for key, value in opts.v06.items():
+        opts.sim_flags.append("--" + key.replace("_", "-"))
+        if value is not True:
+            opts.sim_flags.append(str(value))
     if opts.min_stage_updates < 0:
         parser.error("--min-stage-updates must be nonnegative")
     if opts.gae_lambda is not None and not 0 <= opts.gae_lambda <= 1:

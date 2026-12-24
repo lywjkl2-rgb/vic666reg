@@ -250,6 +250,9 @@ def compare(
     classical = stage != "ancient"
     v06 = v06_overrides(v06)
     config = env_config(factory, stage, difficulty, v06=v06)
+    if v06:
+        # Validate before reading archives or spawning jobs.
+        factory(config)
 
     groups = {}
     summaries = {}
