@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #133 (S42-fix)` · `PR #135 (A42)` · `H48` 검증 기준 (`CONTRACT v0.4` · 33차 `GPU-31` `PASS`·`FORT` 동시 완치 & `ranged` 비대칭 규명 · 34차 `GPU-32` 실행 준비 · 2026-12-24)  
+> **최신화 기준**: `PR #137 (S43)` · `PR #138 (A43)` · `H49` 검증 기준 (`CONTRACT v0.4` · 34차 `GPU-32` `v7` 원거리 복원 성공 & `MOVE` 공통 로짓 드리프트 규명 · 35차 `GPU-33` 실행 준비 · 2026-12-24)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~33차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~34차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -27,10 +27,11 @@
 | **31차** | **`GPU-29B` `v5` (`a40_r31_v5_turn`, `gamma-mode=turn`, `gamma=0.98`, `sil=0`, `min_upd=0`, `ent=0.002`, `best`, `lr=1e-4/1.5e-4`)** | **`60.0 MiB`** (예산 2.3%) | **`2495.1 MiB`** (`worker_torch=false`) | **`FORTIFY 33.3%→0.2%` 완치** · `k1 0.969`(10회) · `k2 0.969`(5회) · `k4 0.844`(5회). 단 **`gae_lambda=0.995` 결정 단위 잔존 감쇠**(`0.995^450=0.105`) + `k1..k4` 20회 조기 진입(`r31_k4` 원거리 `65%`)·`ent=0.002` 6분할 `argmax` 함정으로 **`k8 0.375`** (`u10`, 1판 차) 정지 (`PASS 53~68%`) | ❌ 실패 (`A41 --gae-lambda-mode turn` → `GPU-30`) |
 | **32차** | **`GPU-30` `v5` (`a41_r32_v5_turn_glam`, `γ·λ turn`, `sil=0`, `min_upd=15`, `ent=0.001`, `best`, `lr=1.5e-4`)** | **`60.0 MiB`** (예산 2.3%) | **`2505.8 MiB`** (`worker_torch=false`) | **`PASS 53.3%→2.0%` 완치** · `k8 u1..10 p0 15.9%` 회복 (`k1 0.8125` · `k2 0.750` · `k4 0.6875`). 단 **`v5` 공유·활성유닛 편향 크리틱**(`V` 진폭 `0.064→0.226`, 최대 `0.596`) × `turn/turn` 역전(`RNG adv=-0.220` / `FORT +135.1`) + `ent=0.001` 조기 잠금으로 **`k8 0.15625`** (`FORT 59.3%`, 원거리 `4.4~26.7%`) | ❌ 실패 (`A42 --arch v6` 불변 크리틱 → `GPU-31`) |
 | **33차** | **`GPU-31` `v6` (`a42_r33_v6_turn_glam`, 불변 크리틱 + `γ·λ turn`, `sil=0`, `min_upd=10`, `ent=0.002`, `best`, `lr=1e-4`)** | **`62.0 MiB`** (예산 2.4%) | **`2497.7 MiB`** (`worker_torch=false`) | **`PASS`·`FORT` 동시 완치!** (`후방 P+F 2.2~16.2%`, `k8` 진입 `v_std=0.0111`, `pingpong 33.4%` 교사 초과, `≥9 [C] 49.9%` 교사 근접, `k1 0.938 · k2 0.906 · k4 0.656`). 단 **`self.ranged` 헤드 비대칭**(`move`만 개체 컨텍스트 보유)으로 원거리 `86.2%→2.1%` (`k8 0.2500`) | ❌ 실패 (`A43 --arch v7` 대칭 `ranged` → `GPU-32`) |
+| **34차** | **`GPU-32` `v7` (`a43_r34_v7_turn_glam`, 대칭 `ranged` + 불변 크리틱 + `γ·λ turn`, `sil=0`, `min_upd=10`, `ent=0.002`, `best`, `lr=1e-4/1.5e-4`)** | **`72.0 MiB`** (예산 2.8%) | **`2474.7 MiB`** (`worker_torch=false`) | **`v7` 원거리 복원 성공!** `k1 0.875 · k2 0.875 · k4 0.8125`(`p0=65/222`), **`r34_k4` 제로샷 `va_cd_k8` `43.8% (14/32)` · `원거리 90.0%` · `pingpong 35.6%`** (`tr32 18.8%`). 단 `k8` 본 학습 중 **`self.move` 공통 로짓 드리프트(`-0.390→+5.169`, 노름 `+25.8%`)**로 `maxR-maxM`이 `+0.602→-4.656` 붕괴(`k8 best 0.3125@u5 → 0.0625@u70`, `RNG 90.0%→5.6%`) | ❌ 실패 (`A44 --logit-l2-coef` + `--eval-at-start` → `GPU-33`) |
 
 ---
 
-## 1. [재부팅 후 처음부터 실행 · 34차 `GPU-32` (`A43` 병합 후 `v7` 대칭 원거리 + `v6` 불변 크리틱 + `γ·λ turn`)]
+## 1. [재부팅 후 처음부터 실행 · 35차 `GPU-33` (`A44` 병합 후 `v7` + 합법 로짓 L2 + `u0` 평가 + `lr 5e-5/1e-4`)]
 
 ### Step 1. CMD 열기 → 저장소 경로 이동 → 최신 `main` 확인
 ```bat
@@ -52,28 +53,29 @@ ollama stop vic-docs
 nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 ```
 
-### Step 3. 34차 `GPU-32` (`A43` 병합 후 `--arch v7 --gamma-mode turn --gae-lambda-mode turn`)
-- **왜 `v7` 대칭 `ranged` 컨텍스트인가? (`H48` 실측 근거)**:
-  - `GPU-31`에서 `v6` 불변 크리틱으로 **`PASS`·`FORT` 동시 완치 & 교사급 행군(`pingpong 33.4%`, `≥9 [C] 49.9%`)**을 달성했습니다.
-  - 남은 유일한 병목은 **`self.ranged` 헤드에 개체 방향 컨텍스트가 없어** `MOVE` 로짓(`0.776`)이 `RANGED`(`0.065`)를 압도하는 구조(`원거리 ATK 2.1%`)였습니다. `v7`은 `move`와 `ranged`가 `self.context`를 공유해 사격 대칭성을 복원합니다.
+### Step 3. 35차 `GPU-33` (`A44` 병합 후 `--arch v7 --logit-l2-coef 0.001 --eval-at-start`)
+- **왜 합법 로짓 L2(`--logit-l2-coef`) + `u0` 평가인가? (`H49` 실측 근거)**:
+  - `GPU-32`에서 `A43 v7` 대칭 컨텍스트로 `r34_k4`가 **`va_cd_k8 43.8%` · `원거리 90.0%`**에 도달했지만, `k8` 본 학습 중 **`self.move` 공통 오프셋(`-0.390 → +5.169`)**이 혼자 폭주하며 `R`·`F`를 매몰시켰습니다(`maxR - maxM: +0.602 → -4.656`).
+  - `--logit-l2-coef 0.001`은 특정 행동을 강제/마스킹하지 않고 **합법 행동 로짓의 공통 드리프트와 극단 폭주**만 억제하며, `--eval-at-start`는 `k8` 진입 시점(`u0`) 최고점을 보존합니다.
 
-#### [34차 `GPU-32` · `A43` 병합 직후 실행 (`A43` `--dry-run` 확인 필수!)]
+#### [35차 `GPU-33` · `A44` 병합 직후 실행 (`A44` `--dry-run` 확인 필수!)]
 ```bat
-rem [34차 GPU-32] A43 병합 후 v7 대칭 ranged + v6 불변 크리틱 + γ·λ turn 실기 검증
+rem [35차 GPU-33] A44 병합 후 v7 + 합법 로짓 L2(--logit-l2-coef 0.001) + u0 평가(--eval-at-start) + lr 보수화(5e-5/1e-4)
 .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
   --arch v7 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
-  --run-tag a43_r34_v7_turn_glam --handover-weights best --min-stage-updates 10 ^
+  --run-tag a44_r35_v7_l2 --handover-weights best --min-stage-updates 10 ^
   --steps 512 --updates 70 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
   --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 ^
+  --logit-l2-coef 0.001 --eval-at-start ^
   --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
   --sil-max-per-seed 4 --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 ^
-  --lr 1e-4 --lr-max 1.5e-4 --eval-policy greedy --stop-on-gate-pass
+  --lr 5e-5 --lr-max 1e-4 --eval-policy greedy --stop-on-gate-pass
 ```
 
-> **실행 후 확인 포인트 (`H49` 감사 예정)**:
-> - 핵심 지표: **`원거리 ATK ≥ 70%`**, **`후방 PASS+FORT ≤ 20%`**, **`k8 ≥ 0.40`**, **`contact ≥ 0.1875 (6/32)`**.
-> - 완주 즉시 [docs/KAGGLE_GUIDE.md](KAGGLE_GUIDE.md) 기반 **200~1,000시드 대규모 검증** 및 `CONTRACT v0.6` (`S43` 설계 메모) 전환!
-> - *(완료 보관)* `GPU-29B` ([H46.md](submissions/H46.md)) · `GPU-30` ([H47.md](submissions/H47.md)) · `GPU-31` (`PASS`·`FORT` 완치 / `ranged` 비대칭 규명, [H48.md](submissions/H48.md)).
+> **실행 후 확인 포인트 (`H50` 감사 예정)**:
+> - 핵심 지표: **`k8` 전 구간 `M-R ≤ 1.0` · `원거리 ATK ≥ 70%`**, **`후방 PASS+FORT ≤ 20%`**, **`k8 ≥ 0.40`**, **`contact ≥ 0.1875 (6/32)`**.
+> - 완주/최고점 체크포인트는 [docs/KAGGLE_GUIDE.md](KAGGLE_GUIDE.md) 또는 로컬에서 **`tr/va` 통합 128~256시드+**로 재검증해 32시드 분산을 해소합니다.
+> - *(완료 보관)* `GPU-29B` ([H46.md](submissions/H46.md)) · `GPU-30` ([H47.md](submissions/H47.md)) · `GPU-31` ([H48.md](submissions/H48.md)) · `GPU-32` (`v7` 원거리 복원 성공 / `MOVE` 로짓 드리프트 규명, [H49.md](submissions/H49.md)).
 
 ---
 
