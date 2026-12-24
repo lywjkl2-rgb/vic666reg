@@ -130,6 +130,38 @@ def entropy_schedule(progress):
     return 0.005 + 0.015 * (1 - min(1.0, max(0.0, progress)))
 
 
+def rollout_logit_stats(obs, logits):
+    """Raw legal action means and paired max gap on public PH_UNIT decisions."""
+    stats = {f"rollout_logit_mean_{k}": None for k in "pfmr"}
+    stats["rollout_logit_maxr_minus_maxm"] = None
+    if (
+        "global" not in obs
+        or "action_mask" not in obs
+        or obs["global"].shape[-1] <= 16
+        or logits.shape[-1] < 29
+    ):
+        return stats
+    unit = obs["global"][..., 16] > 0.5
+    legal = obs["action_mask"][unit, :29].astype(bool)
+    values = logits[unit, :29]
+    move, ranged = slice(1, 7), slice(7, 25)
+    for name, group in (("p", 0), ("f", 28), ("m", move), ("r", ranged)):
+        samples = values[:, group][legal[:, group]]
+        if samples.size:
+            stats[f"rollout_logit_mean_{name}"] = float(samples.mean(dtype=np.float64))
+    paired = legal[:, move].any(-1) & legal[:, ranged].any(-1)
+    if paired.any():
+        masked = np.where(legal[paired], values[paired], -np.inf)
+        gap = masked[:, ranged].max(-1) - masked[:, move].max(-1)
+        stats["rollout_logit_maxr_minus_maxm"] = float(gap.mean(dtype=np.float64))
+    return stats
+
+
+def legal_logit_l2(logits, mask):
+    legal = logits.masked_fill(~mask, 0.0)
+    return (legal.square().sum(-1) / mask.sum(-1).clamp_min(1)).mean()
+
+
 def frontline_stats(obs):
     """Return active decision count and frontline share over public rollout rows."""
     # Minimal diagnostic environments may omit entity observations entirely.
@@ -386,6 +418,7 @@ class PPO:
         )
         rows = []
         entropies = []
+        raw_logits = []
         scores = []
         finished = []
         completed_steps = 0
@@ -400,6 +433,8 @@ class PPO:
             action = dist.sample()
             entropies.append(dist.entropy())
             actions_cpu = action.cpu()
+            # Keep only the public action prefix through FORTIFY, before normalization.
+            raw_logits.append(logits[:, :29].detach().to("cpu", copy=True))
             previous_obs = obs
             obs, raw, term, trunc, infos = env.step(actions_cpu.numpy())
             rewards = (
@@ -489,6 +524,9 @@ class PPO:
                     final_v,
                 )
             )
+        self.rollout_logits = rollout_logit_stats(
+            buffer, torch.stack(raw_logits).numpy()
+        )
         self.rollout_mean_ep_steps = (
             completed_steps / len(finished) if finished else None
         )
@@ -601,6 +639,7 @@ class PPO:
         target_kl=None,
         *,
         critic_warmup=False,
+        logit_l2_coef=0.0,
     ):
         import torch
         from torch.distributions import Categorical
@@ -608,6 +647,8 @@ class PPO:
         self.approx_kl = 0.0
         self.kl_stopped = False
         self.kl_batches_completed = 0
+        self.logit_l2_loss = 0.0
+        penalties = []
         self.kl_batches_total = epochs * (
             (len(targets[0]) + MINIBATCH_SIZE - 1) // MINIBATCH_SIZE
         )
@@ -635,11 +676,17 @@ class PPO:
                 if target_kl is not None and self.approx_kl > target_kl:
                     self.kl_stopped = True
                     break
+                if logit_l2_coef > 0:
+                    penalty = legal_logit_l2(logits, x["action_mask"])
+                    loss = loss + logit_l2_coef * penalty
+                    penalties.append(penalty.detach())
                 self.optimize(loss)
                 # Count processed batches, excluding the one rejected by KL.
                 self.kl_batches_completed += 1
             if self.kl_stopped:
                 break
+        if penalties:
+            self.logit_l2_loss = torch.stack(penalties).mean().item()
         self.iteration += 1
         return loss.item()
 
@@ -908,9 +955,13 @@ def train(
     gamma_mode="step",
     gae_lambda_mode="step",
     handover_weights=None,
+    logit_l2_coef=0.0,
+    eval_at_start=False,
 ):
     import torch
 
+    if not np.isfinite(logit_l2_coef) or logit_l2_coef < 0:
+        raise ValueError("logit_l2_coef must be finite and nonnegative")
     if entropy_coef is not None and (not np.isfinite(entropy_coef) or entropy_coef < 0):
         raise ValueError("entropy_coef must be finite and nonnegative")
     if type(critic_warmup_updates) is not int or critic_warmup_updates < 0:
@@ -1023,6 +1074,8 @@ def train(
             raise ValueError(
                 "Resume requires matching gae_lambda_mode and gae_lambda in log"
             )
+        if previous.get("logit_l2_coef", 0.0) != logit_l2_coef:
+            raise ValueError("Resume requires matching logit_l2_coef")
         validate_resume_objective(
             previous, stage, mode, bootstrap_on_truncation, entropy_coef
         )
@@ -1224,6 +1277,45 @@ def train(
         sil_path = out / "sil.bin"
         if resume and sil is not None and previous.get("sil_buffer_size"):
             sil.load(sil_path)
+
+        def evaluate_candidate(progress):
+            nonlocal best_score, best_tie, best_iteration
+            # Evaluate a frozen policy on whole episodes, independent of rollout boundaries.
+            score, bd = agent.evaluate(
+                factory,
+                config,
+                eval_seeds,
+                pool=validation,
+                greedy=eval_policy == "greedy",
+                temperature=temperature,
+                progress=progress,
+            )
+            tie = selection_tie(mode, agent.eval_metrics)
+            ckpt = out / f"elite-{agent.iteration}.pt"
+            if archive.insert(
+                bd, score, ckpt, tie_score=agent.eval_metrics.get("eval_tie", tie)
+            ):
+                agent.save(ckpt)
+            archive.save(path)
+            # Keep PPO selection independent of mutated MAP-Elites candidates.
+            # Rejected proposals remain visible in the log and the archive.
+            # On a classical tie prefer the latest equally ranked candidate.
+            improved = score > best_score or (
+                classical and score == best_score and tie >= best_tie
+            )
+            if improved:
+                best_iteration = agent.iteration
+                best_tie = tie
+                best_score = score
+                agent.save(out / "best_ppo.pt")
+            return score, bd, improved
+
+        initial_fitness = previous.get("initial_ppo_fitness")
+        if eval_at_start and not resume:
+            agent.opt.param_groups[0]["lr"] = lr
+            agent.eval_metrics = {}
+            initial_fitness, _, _ = evaluate_candidate(0.0)
+
         for local_iteration in range(1, updates + 1):
             if sil is not None:
                 sil.reset_step_stats()
@@ -1254,6 +1346,7 @@ def train(
                 entropy,
                 target_kl=target_kl,
                 critic_warmup=critic_warmup,
+                logit_l2_coef=logit_l2_coef,
             )
             imitation = (
                 0.0
@@ -1268,34 +1361,7 @@ def train(
             score = bd = None
             start = perf_counter()
             if evaluated:
-                # Evaluate a frozen policy on whole episodes, independent of rollout boundaries.
-                score, bd = agent.evaluate(
-                    factory,
-                    config,
-                    eval_seeds,
-                    pool=validation,
-                    greedy=eval_policy == "greedy",
-                    temperature=temperature,
-                    progress=progress,
-                )
-                tie = selection_tie(mode, agent.eval_metrics)
-                ckpt = out / f"elite-{agent.iteration}.pt"
-                if archive.insert(
-                    bd, score, ckpt, tie_score=agent.eval_metrics.get("eval_tie", tie)
-                ):
-                    agent.save(ckpt)
-                archive.save(path)
-                # Keep PPO selection independent of mutated MAP-Elites candidates.
-                # Rejected proposals remain visible in the log and the archive.
-                # On a classical tie prefer the latest equally ranked candidate.
-                improved = score > best_score or (
-                    classical and score == best_score and tie >= best_tie
-                )
-                if improved:
-                    best_iteration = agent.iteration
-                    best_tie = tie
-                    best_score = score
-                    agent.save(out / "best_ppo.pt")
+                score, bd, improved = evaluate_candidate(progress)
                 below_threshold = (
                     max_score_drop is not None and best_score - score > max_score_drop
                 )
@@ -1382,6 +1448,10 @@ def train(
                 retained_fitness=best_score if rollback else score,
                 best_ppo_fitness=best_score if np.isfinite(best_score) else None,
                 best_iteration=best_iteration,
+                initial_ppo_fitness=initial_fitness,
+                logit_l2_coef=logit_l2_coef,
+                logit_l2_loss=agent.logit_l2_loss,
+                **agent.rollout_logits,
                 evaluated=evaluated,
                 eval_interval=eval_interval,
                 eval_jobs=eval_jobs,
@@ -1649,6 +1719,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--eval-policy", choices=["greedy", "stochastic"], default="stochastic"
     )
+    parser.add_argument("--logit-l2-coef", type=float, default=0.0)
+    parser.add_argument("--eval-at-start", action="store_true")
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
     parser.add_argument(
