@@ -49,6 +49,7 @@ from sim.env import (
     A_IMPROVE,
     A_MOVE,
     A_PASS,
+    A_PEACE,
     A_PRODUCE,
     A_PROMOTE,
     A_RANGED,
@@ -98,7 +99,7 @@ def _action_kind(a: int, phase: int) -> str:
             return "buy_tile"
         if A_BUY <= a < A_BUY + 5:
             return "buy"
-        return {A_DECLARE_WAR: "declare_war", A_CITY_STRIKE: "city_strike"}.get(a, f"city_{a}")
+        return {A_PEACE: "propose_peace", A_DECLARE_WAR: "declare_war", A_CITY_STRIKE: "city_strike"}.get(a, f"city_{a}")
     return {0: "tech", 1: "civic", 2: "policy", 3: "pantheon"}.get(phase, f"phase{phase}")
 
 
