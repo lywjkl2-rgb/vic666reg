@@ -87,9 +87,13 @@ class RelayEnv:
         self.source_seed = snap.get("seed") if isinstance(snap, dict) else None
         if self.limit is not None:
             self.deadline = snap["turn"] + self.limit
-        return self._start(
-            self.env.load_snapshot(snap), snap["turn"] if isinstance(snap, dict) else 1
-        )
+        if getattr(self.env, "v06", {}).get("timeout_reward_mode") == "yield_gap":
+            result = self.env.reset(
+                options={"snapshot": snap, "restart_yield_gap": True}
+            )
+        else:
+            result = self.env.load_snapshot(snap)
+        return self._start(result, snap["turn"] if isinstance(snap, dict) else 1)
 
     def step(self, action):
         obs, r, term, trunc, info = self.env.step(action)

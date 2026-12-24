@@ -29,7 +29,9 @@ from .relay import (
     load_pools,
     parse_pool_weights,
     parse_relay_pools,
+    parse_sim_args,
     pool_digest,
+    v06_overrides,
 )
 from .rewards import (
     conquest_won,
@@ -955,6 +957,7 @@ def train(
     handover_weights=None,
     logit_l2_coef=0.0,
     eval_at_start=False,
+    v06=None,
 ):
     import torch
 
@@ -1045,6 +1048,14 @@ def train(
     if bootstrap_on_truncation is None:
         # In the draw objective the time limit itself is a scored outcome.
         bootstrap_on_truncation = default_bootstrap(stage, mode)
+    v06 = v06_overrides(v06)
+    base_config = env_config(factory, stage, difficulty, v06=v06)
+    if v06:
+        if "timeout_reward_mode" in v06 and mode != "sparse":
+            raise ValueError(
+                "yield_gap requires --mode sparse to preserve simulator rewards"
+            )
+        factory(base_config)  # Validate in the parent before spawning workers.
     torch.set_num_threads(2)
     drop_streak = kl_stops = 0
     previous = {}
@@ -1138,6 +1149,7 @@ def train(
         )
         if (
             previous.get("environment") != factory.__name__
+            or previous.get("v06", {}) != v06
             or previous.get("stage", "ancient") != stage
             or previous.get("difficulty", "deity") != difficulty
             or previous.get("relay_sha256") != pool_hash
@@ -1157,7 +1169,7 @@ def train(
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
-                "Resume with matching stage, difficulty, relay pool/weights, relay ratio, relay_max_turns, eval_relay_pool, classical reward mode, draw_penalty and evaluation settings"
+                "Resume with matching stage, difficulty, relay pool/weights, relay ratio, relay_max_turns, eval_relay_pool, classical reward mode, draw_penalty and evaluation settings (including v06)"
             )
         best_tie = previous.get("best_tie", 0.0)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
@@ -1237,7 +1249,7 @@ def train(
         env_seed_start + agent.iteration * (steps + 1) * workers * envs_per_worker,
     )
     config = with_layouts(
-        env_config(factory, stage, difficulty),
+        base_config,
         agent.obs_units_layout,
         agent.obs_cities_layout,
     )
@@ -1528,6 +1540,7 @@ def train(
                 loss=loss,
                 fitness=score,
                 reward=float(np.mean(scores)) if scores else None,
+                **({"v06": v06} if v06 else {}),
                 **archive.stats(),
                 **agent.profile(batch, targets),
             )
@@ -1732,7 +1745,7 @@ if __name__ == "__main__":
         "--amp", action="store_true", help="CUDA BF16 or scaled FP16 autocast"
     )
     parser.add_argument("--resume", action="store_true")
-    options = vars(parser.parse_args())
+    options = vars(parse_sim_args(parser))
     options.pop("profile")
     from sim.env import Civ6EraEnv
 

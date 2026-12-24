@@ -23,7 +23,7 @@ from .map_elites import Archive
 from .mock_env import MockEnv
 from .obs_layout import with_layouts
 from .ppo import PPO
-from .relay import DIFFICULTIES, HORIZONS, env_config
+from .relay import DIFFICULTIES, HORIZONS, env_config, parse_sim_args, v06_overrides
 from .rewards import conquest_won, episode_metrics, terminal
 
 
@@ -231,6 +231,7 @@ def compare(
     ppo_checkpoint="latest.pt",
     extra_checkpoints=None,
     episodes=30,
+    v06=None,
 ):
     if ppo_checkpoint not in ("latest.pt", "best_ppo.pt"):
         raise ValueError("Invalid PPO checkpoint")
@@ -247,7 +248,8 @@ def compare(
     if seed_start < 200000 or seeds.stop > 300000:
         raise ValueError("Expected held-out seeds in [200000, 300000)")
     classical = stage != "ancient"
-    config = env_config(factory, stage, difficulty)
+    v06 = v06_overrides(v06)
+    config = env_config(factory, stage, difficulty, v06=v06)
 
     groups = {}
     summaries = {}
@@ -365,7 +367,7 @@ def compare(
                     comparisons.append(
                         asdict(compare_strategies(a, groups[a], b, groups[b]))
                     )
-    extra = {}
+    extra = {"v06": v06} if v06 else {}
     if strategy_card_out:
         if candidate is None:
             raise ValueError("Strategy cards require a learned policy")
@@ -420,7 +422,7 @@ def main(argv=None):
     parser.add_argument(
         "--jobs", type=positive_int, default=1, help="Parallel policy groups"
     )
-    args = parser.parse_args(argv)
+    args = parse_sim_args(parser, argv)
     if not args.runs and not args.extra_checkpoints:
         parser.error("Provide run directories or --extra-checkpoints")
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -438,6 +440,7 @@ def main(argv=None):
                 strategy_card_out=args.strategy_card_out,
                 card_seeds=args.card_seeds,
                 difficulty=args.difficulty,
+                v06=args.v06,
                 ppo_checkpoint=args.ppo_checkpoint,
                 extra_checkpoints=args.extra_checkpoints,
             ),
