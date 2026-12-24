@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #144 (A45)` · `PR #143 (S45)` · `H51` 검증 기준 (`CONTRACT v0.4` · 36차 `GPU-34` `k8`·`assembly` 25회 동시 돌파 & `contact` 해부 · 37차 `GPU-35` 즉시 실행 준비 · 2026-12-24)  
+> **최신화 기준**: `PR #147 (A46)` · `PR #148 (S46)` · `H52` 검증 기준 (`CONTRACT v0.4` · 37차 `GPU-35` 원거리 붕괴 차단 & `v7` 공유 간섭/`PASS` 반등 규명 · 38차 `GPU-36` `A47` 대기 · 2026-12-25)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~36차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~37차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -30,10 +30,11 @@
 | **34차** | **`GPU-32` `v7` (`a43_r34_v7_turn_glam`, 대칭 `ranged` + 불변 크리틱 + `γ·λ turn`, `sil=0`, `min_upd=10`, `ent=0.002`, `best`, `lr=1e-4/1.5e-4`)** | **`72.0 MiB`** (예산 2.8%) | **`2474.7 MiB`** (`worker_torch=false`) | **`v7` 원거리 복원 성공!** `k1 0.875 · k2 0.875 · k4 0.8125`(`p0=65/222`), **`r34_k4` 제로샷 `va_cd_k8` `43.8% (14/32)` · `원거리 90.0%` · `pingpong 35.6%`** (`tr32 18.8%`). 단 `k8` 본 학습 중 **`self.move` 공통 로짓 드리프트(`-0.390→+5.169`, 노름 `+25.8%`)**로 `maxR-maxM`이 `+0.602→-4.656` 붕괴(`k8 best 0.3125@u5 → 0.0625@u70`, `RNG 90.0%→5.6%`) | ❌ 실패 (`A44 --logit-l2-coef` + `--eval-at-start` → `GPU-33`) |
 | **35차** | **`GPU-33` `v7` (`a44_r35_v7_l2`, `logit-l2=0.001`, `eval-at-start`, `lr=5e-5/1e-4`, `ent=0.002`)** | **`72.0 MiB`** (예산 2.8%) | **`2490.8 MiB`** (`worker_torch=false`) | **`logit-l2` 드리프트 완치 실증!** `k8` `M +0.022→+0.365`, `maxR-maxM -0.174→+0.273`, **`RNG 5.1%→76.1%`**, **`≥9 [C] 30.9%→41.0%`**, `PASS+FORT 0.0~0.3%`. 단 `k1→k4` 저학습+`u0` 단락 인계(`r35_k2_best==r35_k4_best==r35_k8_best`, `iter=0`, `p0 3/733`)로 `k8 best 0.1875 @ u0` | ❌ 실패 (`r34_k4_best` 출발 `GPU-34`) |
 | **36차** | **`GPU-34` `v7` (`a44_r36_v7_l2_from_r34k4`, `r34_k4_best` 출발 `k8`, `logit-l2=0.0005`, `eval-at-start`, `lr=5e-5/1e-4`)** | **`72.0 MiB`** (예산 2.8%) | **`2479.9 MiB`** (`worker_torch=false`) | **`k8 (0.40625 @ u15)` · `assembly (0.250 @ u5)` 단 25회 동시 돌파!** `r36_cnt_best`: `P+F 6.2%`, `RNG 98.4%`, `2..3 [C] 51.2%`. 단 `asm` 조기 종료(`4..8/≥9 [C] 31.5/28.1%`) + `l2=0.0005` 중후반 재상승(`RNG 98.4→14.2%`)으로 `contact best 0.125 @ u20` | ✅ 돌파 (`k8`·`asm`) / ❌ 실패 (`contact` → `GPU-35`) |
+| **37차** | **`GPU-35` `v7` (`a44_r37_v7_asm40_l2`, `r36_k8_best` 출발 `asm40 → contact`, `logit-l2=0.001`)** | **`72.0 MiB`** (예산 2.8%) | **`2471.2 MiB`** (`worker_torch=false`) | **`asm 0.3125 @ u15`**, **110회 원거리 붕괴 차단(`u70 RNG 84.2%`, `pp 33.0%`, 신규 `[0, 2]`)**. 단 `v7` `self.context` 공유 간섭(`4..8/≥9 [C] 37~38%`) + `mean(z²)` 마진 수축(`PASS 36.1%`)으로 `contact best 0.125 @ u70` | ✅ 돌파 (`asm`) / ❌ 실패 (`A47 v8 + mean-l2 → GPU-36`) |
 
 ---
 
-## 1. [재부팅 후 처음부터 실행 · 37차 `GPU-35` (`r36_k8_best` 출발 `assembly min_upd=40 → contact`, `logit-l2=0.001` · 코드 대기 0)]
+## 1. [재부팅 후 처음부터 실행 · 38차 `GPU-36` (`A47` 병합 후 `--arch v8 --logit-mean-l2-coef 0.01` + 자동 업로드)]
 
 ### Step 1. CMD 열기 → 저장소 경로 이동 → 최신 `main` 확인
 ```bat
@@ -55,33 +56,30 @@ ollama stop vic-docs
 nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 ```
 
-### Step 3. 37차 `GPU-35` (`r36_k8_best` 출발 `assembly min_upd=40 → contact` · `--logit-l2-coef 0.001`)
-- **왜 `r36_k8_best`에서 `assembly` (`min_stage_updates=40`) + `logit-l2=0.001`인가? (`H51` 실측 근거)**:
-  - `GPU-34`에서 `k8`·`assembly`를 **25회 만에 동시 돌파**(`P+F 6.2%`, `RNG 98.4%`, `2..3 [C] 51.2%`)했으나, `assembly`(`p0 19.3%`, `u8..u10 34.6%`)를 `u5`에서 조기 종료해 장거리 행군(`4..8 [C] 31.5%`, `≥9 [C] 28.1%`)이 미학습 상태로 `contact`에 진입했고, `contact u30..u55`에서 `l2=0.0005`가 다소 약해 `RNG 98.4%→14.2%`로 재붕괴했습니다.
-  - 따라서 검증된 **`r36_k8_best`**(`k8 0.40625`, `RNG 90.9%`)에서 **`--min-stage-updates 40`**으로 `assembly` 행군을 충분히 학습하고 **`--logit-l2-coef 0.001`**로 `contact` 장기 드리프트를 억제합니다. (`--dry-run` 검증 완료)
+### Step 3. 38차 `GPU-36` (`A47` 병합 직후 `--arch v8 --logit-mean-l2-coef 0.01 --eval-at-start`)
+- **왜 `v8` + `mean-logit-l2`인가? (`H52` 실측 근거)**:
+  - `GPU-35`에서 `logit-l2=0.001`이 110회 원거리 붕괴를 완전히 차단(`u70 RNG 84.2%`, `pingpong 33.0%`)했으나, ① `v7` `self.context` 공유 간섭(`4..8/≥9 [C] 37~38%`)과 ② `mean(z²)` 마진 수축(`PASS 36.1%`)이 남았습니다.
+  - **`v8`**은 원거리 전용 `self.ranged_context`(`+896` params)를 분리하고, **`--logit-mean-l2-coef`**는 상태별 평균 제곱 `mean_legal(z)²`만 억제해 **`M−P`/`R−M` 마진을 전혀 수축시키지 않습니다.**
 
-#### [37차 `GPU-35` · 원클릭 실행 + 종료 후 최신 `.pt` 자동 업로드 (`eval.sync_ckpts run-and-push`)]
+#### [38차 `GPU-36` · `A47` 병합 직후 실행 (`A47` `--dry-run` 확인 필수!)]
 ```bat
-rem [37차 GPU-35 + 자동 업로드] 종료 직후 assembly/contact best_ppo.pt + 기준 k8을 GitHub Release(ckpt-latest)로 자동 동기화
-.venv\Scripts\python.exe -m eval.sync_ckpts run-and-push --run-tag a44_r37_v7_asm40_l2 ^
-  --include k8_ref=runs/g20_s128_v32_k8_a44_r36_v7_l2_from_r34k4/best_ppo.pt -- ^
+rem [38차 GPU-36 + 자동 업로드] A47 병합 후 v8(분리 ranged_context) + mean_legal(z)^2 정규화 + ckpt-latest 자동 동기화
+.venv\Scripts\python.exe -m eval.sync_ckpts run-and-push --run-tag a47_r38_v8_ml2 -- ^
   .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
-  --start-from-step g20_assembly --init-weights runs/g20_s128_v32_k8_a44_r36_v7_l2_from_r34k4/best_ppo.pt ^
-  --arch v7 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
-  --run-tag a44_r37_v7_asm40_l2 --handover-weights best --min-stage-updates 40 ^
+  --arch v8 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
+  --run-tag a47_r38_v8_ml2 --handover-weights best --min-stage-updates 10 ^
   --steps 512 --updates 70 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
   --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 ^
-  --logit-l2-coef 0.001 --eval-at-start ^
+  --logit-mean-l2-coef 0.01 --eval-at-start ^
   --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
   --sil-max-per-seed 4 --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 ^
-  --lr 5e-5 --lr-max 1e-4 --eval-policy greedy --stop-on-gate-pass
+  --lr 1e-4 --lr-max 1.5e-4 --eval-policy greedy --stop-on-gate-pass
 ```
 *(이미 끝난 테스트의 최신 체크포인트만 바로 올릴 때: `.venv\Scripts\python.exe -m eval.sync_ckpts push`)*
 
-> **실행 후 확인 포인트 (`H52` 감사 예정)**:
-> - 핵심 지표: **`assembly 4..8/≥9 [C] ≥ 45%`**, **`contact` 전 구간 `RNG ≥ 70%`**, **`후방 PASS+FORT ≤ 20%`**, **`contact ≥ 0.1875 (6/32)`**.
-> - 완주/최고점 체크포인트는 `A45` 병합 후 [docs/KAGGLE_GUIDE.md](KAGGLE_GUIDE.md) 무료 CPU-only(`--episodes 200 --jobs 4`)로 재검증해 32시드 분산을 해소합니다.
-> - *(완료 보관)* `GPU-31` ([H48.md](submissions/H48.md)) · `GPU-32` ([H49.md](submissions/H49.md)) · `GPU-33` ([H50.md](submissions/H50.md)) · `GPU-34` (`k8`·`assembly` 25회 돌파 / `contact` 해부, [H51.md](submissions/H51.md)).
+> **실행 후 확인 포인트 (`H53` 감사 예정)**:
+> - 핵심 지표: **`4..8/≥9 [C] ≥ 45%`**, **`RNG ≥ 80%`**, **`후방 PASS+FORT ≤ 15%`**, **`contact ≥ 0.1875 (6/32)`**.
+> - *(완료 보관)* `GPU-32` ([H49.md](submissions/H49.md)) · `GPU-33` ([H50.md](submissions/H50.md)) · `GPU-34` ([H51.md](submissions/H51.md)) · `GPU-35` (`asm 0.3125`, 원거리 붕괴 차단 / `v7` 공유 간섭 & `PASS` 반등 규명, [H52.md](submissions/H52.md)).
 
 ---
 
