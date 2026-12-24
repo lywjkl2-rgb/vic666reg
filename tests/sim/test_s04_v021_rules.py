@@ -20,11 +20,22 @@ from sim.env import A_PRODUCE, Civ6EraEnv
 from sim.hexgrid import DIRS, hex_dist
 from sim.random_agent import VICRandomPolicy
 from sim.rules import load_rules
-from sim.snapshot_pool import SnapshotPool, play_to_era_relay, read_snapshot, save_snapshot
+from sim.snapshot_pool import (
+    SnapshotPool,
+    play_to_era_relay,
+    read_snapshot,
+    save_snapshot,
+)
 from sim.world import PLAYER, World
 from tests.sim.conftest import refresh_decision
 from tests.sim.test_rules import _settle_capital
-from tests.sim.test_s03_classical import _cap, _city_decision, _clear_tile, _own_neighbor, _tech
+from tests.sim.test_s03_classical import (
+    _cap,
+    _city_decision,
+    _clear_tile,
+    _own_neighbor,
+    _tech,
+)
 
 GOLDEN, NORMAL, DARK = 1, 0, -1
 

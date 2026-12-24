@@ -60,19 +60,19 @@ def test_snapshot_json_roundtrip_and_continuation() -> None:
         snap_json = json.loads(json.dumps(snap))  # must be JSON-serialisable
         h = env.state_hash()
         restored = Civ6EraEnv()
-        r_obs, r_info = restored.reset(seed=123456, options={"snapshot": snap_json})
+        r_obs, _r_info = restored.reset(seed=123456, options={"snapshot": snap_json})
         assert restored.state_hash() == h
         for k in obs:
             np.testing.assert_array_equal(obs[k], r_obs[k])
         # continuing both with identical actions keeps them identical (RNG state restored)
         sub = np.random.default_rng(checkpoint)
-        o_a, o_b = obs, r_obs
+        o_a, _o_b = obs, r_obs
         e_tmp = Civ6EraEnv()
         e_tmp.reset(options={"snapshot": snap})
         for _ in range(60):
             a = int(sub.choice(np.flatnonzero(o_a["action_mask"])))
             o_a, ra, ta, tra, _ = e_tmp.step(a)
-            o_b, rb, tb, trb, _ = restored.step(a)
+            _o_b, rb, tb, trb, _ = restored.step(a)
             assert (ra, ta, tra) == (rb, tb, trb)
             if ta or tra:
                 break

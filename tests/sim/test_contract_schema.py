@@ -135,7 +135,7 @@ def test_reward_modes_and_terminal_hook() -> None:
     outcomes = set()
     for seed in range(12):
         rewards: list[float] = []
-        _, info, _ = random_rollout(env, seed=seed, on_step=lambda o, r, t, tr, i: rewards.append(r))
+        _, info, _ = random_rollout(env, seed=seed, on_step=lambda o, r, t, tr, i, out=rewards: out.append(r))
         assert all(r == 0.0 for r in rewards[:-1])
         survived = info["episode_metrics"]["survived"]
         assert rewards[-1] == (0.25 if survived else -1.0)  # survived -> hook value, defeat -> -1

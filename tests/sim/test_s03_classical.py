@@ -78,8 +78,8 @@ def _tech(w: World, key: str) -> None:
 def _only_unit_decision(env: Civ6EraEnv, uid: int) -> dict[str, np.ndarray]:
     """Make ``uid`` the next decision: research/civic/policy queues busy, cities visited, other units done."""
     w = env.world
-    w.p["cur_tech"] = w.p["cur_tech"] if w.p["cur_tech"] >= 0 else 0
-    w.p["cur_civic"] = w.p["cur_civic"] if w.p["cur_civic"] >= 0 else 0
+    w.p["cur_tech"] = max(w.p["cur_tech"], 0)
+    w.p["cur_civic"] = max(w.p["cur_civic"], 0)
     w.p["policy_window"] = False
     for ct in w.cities.values():
         if ct["owner"] == PLAYER:
@@ -94,8 +94,8 @@ def _only_unit_decision(env: Civ6EraEnv, uid: int) -> dict[str, np.ndarray]:
 
 def _city_decision(env: Civ6EraEnv, cid: int) -> dict[str, np.ndarray]:
     w = env.world
-    w.p["cur_tech"] = w.p["cur_tech"] if w.p["cur_tech"] >= 0 else 0
-    w.p["cur_civic"] = w.p["cur_civic"] if w.p["cur_civic"] >= 0 else 0
+    w.p["cur_tech"] = max(w.p["cur_tech"], 0)
+    w.p["cur_civic"] = max(w.p["cur_civic"], 0)
     w.p["policy_window"] = False
     for ct in w.cities.values():
         ct["visited"] = ct["id"] != cid
@@ -466,7 +466,7 @@ def test_ancient_stage_capture_does_not_end_the_episode(env: Civ6EraEnv) -> None
     w.camp[r, c] = -1
     uid = w.spawn_unit(PLAYER, w.WARRIOR, r, c, near=False)
     _only_unit_decision(env, uid)
-    obs, reward, term, trunc, info = env.step(A_MOVE)
+    _obs, reward, term, _trunc, _info = env.step(A_MOVE)
     assert not term and reward == 0.0 and env.world.p["captured_ai_capitals"] == 1
 
 
@@ -482,7 +482,7 @@ def test_capital_loss_is_minus_one(cenv: Civ6EraEnv) -> None:
 def test_t55_truncation_reward_zero_and_v02_metrics(cenv: Civ6EraEnv) -> None:
     for seed in range(6):
         rewards: list[float] = []
-        _, info, obs = random_rollout(cenv, seed=seed, on_step=lambda o, r, *a: rewards.append(r))
+        _, info, _obs = random_rollout(cenv, seed=seed, on_step=lambda o, r, *a, out=rewards: out.append(r))
         if cenv.truncated:
             break
     else:  # pragma: no cover

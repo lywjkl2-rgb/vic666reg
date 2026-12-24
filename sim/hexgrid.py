@@ -62,7 +62,7 @@ def disk_offsets(radius: int) -> np.ndarray:
     return np.asarray(out, dtype=np.int32)
 
 
-DISKS: dict[int, np.ndarray] = {k: disk_offsets(k) for k in range(0, 9)}
+DISKS: dict[int, np.ndarray] = {k: disk_offsets(k) for k in range(9)}
 
 
 class Grid:

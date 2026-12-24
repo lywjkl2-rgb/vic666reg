@@ -2,4 +2,4 @@
 
 from sim.env import DEFAULT_CONFIG, Civ6EraEnv
 
-__all__ = ["Civ6EraEnv", "DEFAULT_CONFIG"]
+__all__ = ["DEFAULT_CONFIG", "Civ6EraEnv"]

@@ -1815,7 +1815,7 @@ STOCHASTIC_POLICIES = ("random", "eps10", "eps25", "eps50")
 def _unit_group(w: World, u: Mapping[str, Any]) -> str | None:
     """``"siege"`` (ram / tower / catapult / trebuchet), ``"ranged"``, ``"melee"`` (melee + cavalry) or ``None``
     (not a combat or siege-support unit)."""
-    from sim.world import UNIT_CLASS_CAVALRY, UNIT_CLASS_MELEE, UNIT_CLASS_RANGED
+    from sim.rules import UNIT_CLASS_CAVALRY, UNIT_CLASS_MELEE, UNIT_CLASS_RANGED
 
     key = _unit_key(w, u)
     if key in ("BATTERING_RAM", "SIEGE_TOWER") or key in BOMBARD_UNITS:

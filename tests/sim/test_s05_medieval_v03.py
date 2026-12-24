@@ -23,11 +23,23 @@ from sim.env import A_PRODUCE, A_TECH, A_UPGRADE, PH_TECH, Civ6EraEnv
 from sim.hexgrid import DIRS
 from sim.random_agent import VICRandomPolicy
 from sim.rules import load_rules
-from sim.snapshot_pool import SnapshotPool, play_to_era_relay, read_snapshot, save_snapshot
+from sim.snapshot_pool import (
+    SnapshotPool,
+    play_to_era_relay,
+    read_snapshot,
+    save_snapshot,
+)
 from sim.world import IMP_MINE, PLAYER, World
 from tests.sim.conftest import refresh_decision
 from tests.sim.test_rules import _settle_capital
-from tests.sim.test_s03_classical import _cap, _city_decision, _clear_tile, _only_unit_decision, _own_neighbor, _tech
+from tests.sim.test_s03_classical import (
+    _cap,
+    _city_decision,
+    _clear_tile,
+    _only_unit_decision,
+    _own_neighbor,
+    _tech,
+)
 
 GOLDEN, NORMAL, DARK = 1, 0, -1
 
@@ -77,7 +89,7 @@ def test_tier2_tech_slot_promotion_and_encoding(menv: Civ6EraEnv) -> None:
     hr = w.r.tech_by_key["HORSEBACK_RIDING"]
     w.p["tech_done"][w.r.tech_by_key["ANIMAL_HUSBANDRY"]] = True
     assert w.tech_for_slot(11) == hr
-    enc = lambda: refresh_decision(menv)["tech_civic"][26]  # noqa: E731
+    enc = lambda: refresh_decision(menv)["tech_civic"][26]
     assert enc() == 0.0
     w.p["tech_boost"][hr] = True
     assert enc() == 0.25

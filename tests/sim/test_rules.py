@@ -7,7 +7,17 @@ from collections import deque
 import numpy as np
 import pytest
 
-from sim.env import A_BUY, A_CHOP, A_FORTIFY, A_IMPROVE, A_MOVE, A_PANTHEON, A_PASS, A_POLICY, A_SETTLE, Civ6EraEnv
+from sim.env import (
+    A_BUY,
+    A_CHOP,
+    A_IMPROVE,
+    A_MOVE,
+    A_PANTHEON,
+    A_PASS,
+    A_POLICY,
+    A_SETTLE,
+    Civ6EraEnv,
+)
 from sim.hexgrid import DIRS, dist
 from sim.world import PLAYER
 from tests.sim.conftest import advance_to_unit_phase, random_rollout, refresh_decision

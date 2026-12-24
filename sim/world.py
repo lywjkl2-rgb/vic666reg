@@ -49,9 +49,7 @@ from sim.rules import (
     UNIT_CLASS_BUILDER,
     UNIT_CLASS_CAVALRY,
     UNIT_CLASS_MELEE,
-    UNIT_CLASS_RANGED,
     UNIT_CLASS_SCOUT,
-    UNIT_CLASS_SETTLER,
     Rules,
 )
 
@@ -516,9 +514,7 @@ class World:
         if to >= 0 and to != owner and owner != self.BARB and self.is_major(to) and self.is_major(owner) \
                 and not self.hostile(owner, to):
             return False
-        if not mil_unit and owner != self.BARB and self.camp.item(nr, nc) >= 0:
-            return False
-        return True
+        return mil_unit or owner == self.BARB or self.camp.item(nr, nc) < 0
 
     def move_cost(self, r: int, c: int) -> int:
         if self.road.item(r, c):
@@ -908,8 +904,8 @@ class World:
             sd = -100.0  # support/civilian-class military with no strength is overrun
         dmg_d = self._damage(sa, sd)
         dmg_a = self._damage(sd, sa) if sd > 0 else 0.0
-        dfn["hp"] = int(round(dfn["hp"] - dmg_d))
-        att["hp"] = int(round(att["hp"] - dmg_a))
+        dfn["hp"] = round(dfn["hp"] - dmg_d)
+        att["hp"] = round(att["hp"] - dmg_a)
         att["mp"] = 0
         att["attacked"] = True
         att["acted"] = True
@@ -935,7 +931,7 @@ class World:
         sa = self.unit_strength(att, False, city["owner"])
         sd = self.city_strength(city)
         self._damage_city(city, self._damage(sa, sd), att["owner"], ranged=False)
-        att["hp"] = int(round(att["hp"] - self._damage(sd, sa)))
+        att["hp"] = round(att["hp"] - self._damage(sd, sa))
         att["mp"] = 0
         att["attacked"] = True
         att["acted"] = True
@@ -974,7 +970,7 @@ class World:
             if self.it_bombard[att["type"]]:  # GS: bombard units are weak against units
                 sa -= float(self.wall_dmg["bombard_vs_units_penalty"])
             sd = self.unit_strength(dfn, True, att["owner"])
-            dfn["hp"] = int(round(dfn["hp"] - self._damage(sa, sd)))
+            dfn["hp"] = round(dfn["hp"] - self._damage(sa, sd))
             self._gain_xp(att, self._xp_amount(dfn["owner"], "xp_attack"))
             if dfn["hp"] <= 0:
                 self._kill(dfn, att["owner"], att)
@@ -1004,9 +1000,8 @@ class World:
                 continue
             mid = self.mil.item(tr, tc)
             ca = self.city_at.item(tr, tc)
-            if mid >= 0 and self.hostile(owner, self.units[mid]["owner"]):
-                out.append((i, tr, tc))
-            elif ca >= 0 and self.hostile(owner, self.cities[ca]["owner"]) and self.cities[ca]["hp"] > 0:
+            if (mid >= 0 and self.hostile(owner, self.units[mid]["owner"])) or (
+                    ca >= 0 and self.hostile(owner, self.cities[ca]["owner"]) and self.cities[ca]["hp"] > 0):
                 out.append((i, tr, tc))
         return out
 
@@ -1228,20 +1223,20 @@ class World:
             elif ranged:
                 mult = float(wd["ranged"])
             elif self.medieval and self.tower_adjacent(attacker, city):
-                city["hp"] = int(round(city["hp"] - float(wd["siege_tower_city_share"]) * dmg))
-                city["wall_hp"] = max(0, int(round(city["wall_hp"] - float(wd["siege_tower_wall_share"]) * dmg)))
+                city["hp"] = round(city["hp"] - float(wd["siege_tower_city_share"]) * dmg)
+                city["wall_hp"] = max(0, round(city["wall_hp"] - float(wd["siege_tower_wall_share"]) * dmg))
                 return
             elif self.siege_breach(attacker, city):
                 mult = float(wd["melee_with_ram"])
             else:
                 mult = float(wd["melee"])
-            city["wall_hp"] = max(0, int(round(city["wall_hp"] - mult * dmg)))
+            city["wall_hp"] = max(0, round(city["wall_hp"] - mult * dmg))
             return
         if ranged:
             share = float(wd["bombard"]) if bombard else 0.5
-            city["hp"] = max(0, int(round(city["hp"] - share * dmg)))
+            city["hp"] = max(0, round(city["hp"] - share * dmg))
         else:
-            city["hp"] = int(round(city["hp"] - dmg))
+            city["hp"] = round(city["hp"] - dmg)
 
     def _build_road(self, r0: int, c0: int, r1: int, c1: int) -> None:
         """BFS over passable land; mark the path as road (Rome: All Roads Lead to Rome)."""
@@ -2434,7 +2429,7 @@ class World:
             p["gold"] = 0.0
             costly = [u for u in self.units_of(PLAYER).values() if self.it_maint[u["type"]] > 0]
             if costly:
-                self.remove_unit(sorted(costly, key=lambda x: x["id"])[-1]["id"])
+                self.remove_unit(max(costly, key=lambda x: x["id"])["id"])
         total_pop = sum(self.cities[c]["pop"] for c in self.owner_alive_cities(PLAYER))
         self._event("total_population", total_pop)
         if self.classical:
@@ -2513,11 +2508,11 @@ class World:
             city["prog"][slot] += y["prod"] * self.prod_multiplier(city["owner"], slot, city) + city["overflow"]
             city["overflow"] = 0.0
             cost = self.item_cost_for(city["owner"], slot, city)
-            if city["prog"][slot] >= cost:
-                if self._complete_item(city, slot):  # False -> stall (no spawn tile / no trade destination)
-                    city["overflow"] = city["prog"][slot] - cost
-                    city["prog"][slot] = 0.0
-                    city["prod"] = -1
+            # _complete_item() False -> stall (no spawn tile / no trade destination)
+            if city["prog"][slot] >= cost and self._complete_item(city, slot):
+                city["overflow"] = city["prog"][slot] - cost
+                city["prog"][slot] = 0.0
+                city["prod"] = -1
         else:
             city["overflow"] += y["prod"]
         self._border_growth(city, y["cul"])
@@ -2588,7 +2583,7 @@ class World:
     def _strike(self, city: dict[str, Any], target: dict[str, Any]) -> None:
         sa = self.city_strength(city)
         sd = self.unit_strength(target, True, city["owner"])
-        target["hp"] = int(round(target["hp"] - self._damage(sa, sd)))
+        target["hp"] = round(target["hp"] - self._damage(sa, sd))
         if target["hp"] <= 0:
             self._kill(target, city["owner"], None)
 
