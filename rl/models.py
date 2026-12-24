@@ -256,7 +256,20 @@ class SpatialEntityPolicy(nn.Module):
 
         # All public entities contribute, including those beyond the patch.
         emb, offset, dist = (torch.cat((a, b), 1) for a, b in zip(city[1:], unit[1:]))
-        after = _distance(offset[:, None] - self.directions[:, None])
+        valid = torch.cat((x["cities_mask"], x["units_mask"]), 1)[:, None, :, None]
+        entities = (emb, offset, dist, valid, city[1].size(1))
+        pooled = self._target_context(self.directions, *entities)
+        move = self.move(torch.cat((local[:, :6], *pooled), -1)).squeeze(-1)
+        ranged = self._ranged_logits(local, pooled, *entities).squeeze(-1)
+        other = self.actor(h)
+        logits = torch.cat((other[:, :1], move, ranged, other[:, 1:]), 1)
+        return logits.float().masked_fill(~mask, -1e9), h
+
+    def _ranged_logits(self, local, move_pooled, *entities):
+        return self.ranged(local)
+
+    def _target_context(self, targets, emb, offset, dist, valid, city_count):
+        after = _distance(offset[:, None] - targets[:, None])
         geometry = torch.stack(
             (
                 after - dist[:, None],
@@ -266,15 +279,9 @@ class SpatialEntityPolicy(nn.Module):
             -1,
         )
         context = self.context(
-            torch.cat((emb[:, None].expand(-1, 6, -1, -1), geometry), -1)
+            torch.cat((emb[:, None].expand(-1, len(targets), -1, -1), geometry), -1)
         )
-        valid = torch.cat((x["cities_mask"], x["units_mask"]), 1)[:, None, :, None]
-        pooled = self._pool_context(context, valid, city[1].size(1))
-        move = self.move(torch.cat((local[:, :6], *pooled), -1)).squeeze(-1)
-        ranged = self.ranged(local).squeeze(-1)
-        other = self.actor(h)
-        logits = torch.cat((other[:, :1], move, ranged, other[:, 1:]), 1)
-        return logits.float().masked_fill(~mask, -1e9), h
+        return self._pool_context(context, valid, city_count)
 
     @staticmethod
     def _summary(emb, valid):
@@ -363,6 +370,32 @@ class InvariantCriticHybridPolicy(HybridSpatialEntityPolicy):
         return logits, self.critic(x)
 
 
+class SymmetricRangedHybridPolicy(InvariantCriticHybridPolicy):
+    """Share MOVE's public entity geometry with all 18 ranged targets."""
+
+    arch = "v7"
+
+    def __init__(self):
+        super().__init__()
+        from sim.hexgrid import RANGED_OFFSETS
+
+        self.register_buffer(
+            "ranged_offsets",
+            torch.tensor(RANGED_OFFSETS, dtype=torch.float32),
+            persistent=False,
+        )
+        self.ranged = nn.Sequential(
+            nn.Linear(self.move[0].in_features, 64), nn.SiLU(), nn.Linear(64, 1)
+        )
+
+    def _ranged_logits(self, local, move_pooled, *entities):
+        # Ring one is exactly DIRS. Keep ring-two temporaries MOVE-sized under AMP.
+        chunks = [torch.cat(move_pooled, -1)]
+        for targets in self.ranged_offsets[6:].split(6):
+            chunks.append(torch.cat(self._target_context(targets, *entities), -1))
+        return self.ranged(torch.cat((local, torch.cat(chunks, 1)), -1))
+
+
 def build_policy(arch: str = "v1") -> nn.Module:
     if arch == "v1":
         return Policy()
@@ -376,4 +409,6 @@ def build_policy(arch: str = "v1") -> nn.Module:
         return HybridSpatialEntityPolicy()
     if arch == "v6":
         return InvariantCriticHybridPolicy()
+    if arch == "v7":
+        return SymmetricRangedHybridPolicy()
     raise ValueError(f"Unknown policy architecture: {arch!r}")
