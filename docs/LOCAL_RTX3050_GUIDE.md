@@ -1,11 +1,11 @@
 # 로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)
 
-> **최신화 기준**: `PR #132 (A41)` · `H47` 검증 기준 (`CONTRACT v0.4` · 32차 `GPU-30` `PASS` 완치 & `v5` 활성유닛 크리틱 편향 규명 · 33차 `GPU-31` 실행 준비 · 2026-12-24)  
+> **최신화 기준**: `PR #133 (S42-fix)` · `PR #135 (A42)` · `H48` 검증 기준 (`CONTRACT v0.4` · 33차 `GPU-31` `PASS`·`FORT` 동시 완치 & `ranged` 비대칭 규명 · 34차 `GPU-32` 실행 준비 · 2026-12-24)  
 > **대상 환경**: Windows 11 · Ryzen 5 5600H (6C/12T) · RAM 16 GB · RTX 3050 Laptop 4 GB (예산: **VRAM ≤ 2.5 GB**, **CPU RAM ≤ 4.0 GB**)
 
 ---
 
-## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~32차)
+## 0. RTX 3050 Laptop 4GB 실기 실측 누적 기록 (1차~33차)
 
 | 회차 | 실험 | VRAM (`reserved`) | Windows 피크 RAM | 핵심 성과 | 판정 |
 |---|---|---|---|---|---|
@@ -26,10 +26,11 @@
 | **30차** | **`28A` `v3` `contact` (`r29_cnt best`, `cw=3`, `sil=0`, `lr=8e-5/1e-4`) & `28B` `v5` `Gate-G` (`min_upd=15`, `latest`, `cw=3`, `sil=0`, `lr=2e-4`)** | **`60.0 MiB`** (예산 2.3%) | **`2453~2483 MiB`** (`worker_torch=false`) | **`28A`**: `k8` 역대 최고 `53.1%`/`50.0%`, `contact 0.125` (`v3` `≥9 33.0%`). **`28B` (`v5`)**: **`assembly 0.375`(역대 최고)** · `원거리 97.6~100%` · `≥9 [C] 64.5~66.9%` · `pingpong 31.9%` · 합집합 `7/32` 승! 단 **`γ=0.999` 스텝 할인 악용**으로 `PASS+FORT 75.6~86.1%` 폭증(`contact 0.125`, `pool_conq[0]=66`) | ❌ 실패 (`A40 --gamma-mode turn` → `GPU-29B`) |
 | **31차** | **`GPU-29B` `v5` (`a40_r31_v5_turn`, `gamma-mode=turn`, `gamma=0.98`, `sil=0`, `min_upd=0`, `ent=0.002`, `best`, `lr=1e-4/1.5e-4`)** | **`60.0 MiB`** (예산 2.3%) | **`2495.1 MiB`** (`worker_torch=false`) | **`FORTIFY 33.3%→0.2%` 완치** · `k1 0.969`(10회) · `k2 0.969`(5회) · `k4 0.844`(5회). 단 **`gae_lambda=0.995` 결정 단위 잔존 감쇠**(`0.995^450=0.105`) + `k1..k4` 20회 조기 진입(`r31_k4` 원거리 `65%`)·`ent=0.002` 6분할 `argmax` 함정으로 **`k8 0.375`** (`u10`, 1판 차) 정지 (`PASS 53~68%`) | ❌ 실패 (`A41 --gae-lambda-mode turn` → `GPU-30`) |
 | **32차** | **`GPU-30` `v5` (`a41_r32_v5_turn_glam`, `γ·λ turn`, `sil=0`, `min_upd=15`, `ent=0.001`, `best`, `lr=1.5e-4`)** | **`60.0 MiB`** (예산 2.3%) | **`2505.8 MiB`** (`worker_torch=false`) | **`PASS 53.3%→2.0%` 완치** · `k8 u1..10 p0 15.9%` 회복 (`k1 0.8125` · `k2 0.750` · `k4 0.6875`). 단 **`v5` 공유·활성유닛 편향 크리틱**(`V` 진폭 `0.064→0.226`, 최대 `0.596`) × `turn/turn` 역전(`RNG adv=-0.220` / `FORT +135.1`) + `ent=0.001` 조기 잠금으로 **`k8 0.15625`** (`FORT 59.3%`, 원거리 `4.4~26.7%`) | ❌ 실패 (`A42 --arch v6` 불변 크리틱 → `GPU-31`) |
+| **33차** | **`GPU-31` `v6` (`a42_r33_v6_turn_glam`, 불변 크리틱 + `γ·λ turn`, `sil=0`, `min_upd=10`, `ent=0.002`, `best`, `lr=1e-4`)** | **`62.0 MiB`** (예산 2.4%) | **`2497.7 MiB`** (`worker_torch=false`) | **`PASS`·`FORT` 동시 완치!** (`후방 P+F 2.2~16.2%`, `k8` 진입 `v_std=0.0111`, `pingpong 33.4%` 교사 초과, `≥9 [C] 49.9%` 교사 근접, `k1 0.938 · k2 0.906 · k4 0.656`). 단 **`self.ranged` 헤드 비대칭**(`move`만 개체 컨텍스트 보유)으로 원거리 `86.2%→2.1%` (`k8 0.2500`) | ❌ 실패 (`A43 --arch v7` 대칭 `ranged` → `GPU-32`) |
 
 ---
 
-## 1. [재부팅 후 처음부터 실행 · 33차 `GPU-31` (`A42` 병합 후 `v6` 불변 크리틱 + `γ·λ turn`)]
+## 1. [재부팅 후 처음부터 실행 · 34차 `GPU-32` (`A43` 병합 후 `v7` 대칭 원거리 + `v6` 불변 크리틱 + `γ·λ turn`)]
 
 ### Step 1. CMD 열기 → 저장소 경로 이동 → 최신 `main` 확인
 ```bat
@@ -51,17 +52,17 @@ ollama stop vic-docs
 nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 ```
 
-### Step 3. 33차 `GPU-31` (`A42` 병합 후 `--arch v6 --gamma-mode turn --gae-lambda-mode turn`)
-- **왜 `v6` 불변 크리틱 + `entropy-coef 0.002` + `lr 1e-4` + `min_stage_updates 10`인가? (`H47` 실측 근거)**:
-  - `GPU-30`에서 `gae-lambda-mode turn`으로 **`PASS 53.3% → 2.0%`** 악용은 완치되었습니다.
-  - 남은 원인은 ① **`v5` 공유 크리틱의 활성 유닛 편향**(`V` 진폭 `0.064→0.226`, `RNG adv=-0.220` vs `FORT +135.1` 역전 → `v6` 큐-불변 독립 크리틱으로 차단), ② **`ent=0.001, lr=1.5e-4, min_upd=15` 조기 `FORTIFY` 잠금**(`GPU-29B` 안정값 `ent=0.002, lr=1e-4` 복원 + `min_upd=10`)이었습니다.
+### Step 3. 34차 `GPU-32` (`A43` 병합 후 `--arch v7 --gamma-mode turn --gae-lambda-mode turn`)
+- **왜 `v7` 대칭 `ranged` 컨텍스트인가? (`H48` 실측 근거)**:
+  - `GPU-31`에서 `v6` 불변 크리틱으로 **`PASS`·`FORT` 동시 완치 & 교사급 행군(`pingpong 33.4%`, `≥9 [C] 49.9%`)**을 달성했습니다.
+  - 남은 유일한 병목은 **`self.ranged` 헤드에 개체 방향 컨텍스트가 없어** `MOVE` 로짓(`0.776`)이 `RANGED`(`0.065`)를 압도하는 구조(`원거리 ATK 2.1%`)였습니다. `v7`은 `move`와 `ranged`가 `self.context`를 공유해 사격 대칭성을 복원합니다.
 
-#### [33차 `GPU-31` · `A42` 병합 직후 실행 (`A42` `--dry-run` 확인 필수!)]
+#### [34차 `GPU-32` · `A43` 병합 직후 실행 (`A43` `--dry-run` 확인 필수!)]
 ```bat
-rem [33차 GPU-31] A42 병합 후 v6 불변 크리틱 + γ·λ turn 단위 적용 + min_upd=10 + ent=0.002 실기 검증
+rem [34차 GPU-32] A43 병합 후 v7 대칭 ranged + v6 불변 크리틱 + γ·λ turn 실기 검증
 .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
-  --arch v6 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
-  --run-tag a42_r33_v6_turn_glam --handover-weights best --min-stage-updates 10 ^
+  --arch v7 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
+  --run-tag a43_r34_v7_turn_glam --handover-weights best --min-stage-updates 10 ^
   --steps 512 --updates 70 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
   --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 ^
   --sil-eviction episode_uniform --sil-max-per-episode 64 --sil-balance-pools ^
@@ -69,10 +70,10 @@ rem [33차 GPU-31] A42 병합 후 v6 불변 크리틱 + γ·λ turn 단위 적�
   --lr 1e-4 --lr-max 1.5e-4 --eval-policy greedy --stop-on-gate-pass
 ```
 
-> **실행 후 확인 포인트 (`H48` 감사 예정)**:
-> - `k8` 진입 **`rollout_v_turn_std ≤ 0.015`**, `p0 ≥ 15%`, `k8 ≥ 0.40`, `contact ≥ 0.1875 (6/32)` 완주 즉시 아래 §2의 공식 `deity` T1 30시드 A/B 실행!
-> - `GPU-31` 검증 지표: **`후방 PASS+FORT ≤ 20%`**, **`원거리 ATK ≥ 85%`**, **`≥9 [C] ≥ 50%`**, **`contact front_peak ≥ 4.0`**.
-> - *(완료 보관)* `GPU-28B` ([H45.md](submissions/H45.md)) · `GPU-29B` (`FORTIFY 0.2%`, [H46.md](submissions/H46.md)) · `GPU-30` (`PASS 2.0%` / `v5` 크리틱 편향 규명, [H47.md](submissions/H47.md)).
+> **실행 후 확인 포인트 (`H49` 감사 예정)**:
+> - 핵심 지표: **`원거리 ATK ≥ 70%`**, **`후방 PASS+FORT ≤ 20%`**, **`k8 ≥ 0.40`**, **`contact ≥ 0.1875 (6/32)`**.
+> - 완주 즉시 [docs/KAGGLE_GUIDE.md](KAGGLE_GUIDE.md) 기반 **200~1,000시드 대규모 검증** 및 `CONTRACT v0.6` (`S43` 설계 메모) 전환!
+> - *(완료 보관)* `GPU-29B` ([H46.md](submissions/H46.md)) · `GPU-30` ([H47.md](submissions/H47.md)) · `GPU-31` (`PASS`·`FORT` 완치 / `ranged` 비대칭 규명, [H48.md](submissions/H48.md)).
 
 ---
 
