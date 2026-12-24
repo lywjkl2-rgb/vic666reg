@@ -348,11 +348,14 @@ def configure_objective(args, opts, rows):
             (flags[arg] for arg in reversed(args) if arg in flags),
             default_bootstrap(stage, mode),
         )
-        coef = opts.logit_l2_coef or (
-            float(option(args, "--logit-l2-coef")) if "--logit-l2-coef" in args else 0.0
-        )
-        if rows[-1].get("logit_l2_coef", 0.0) != coef:
-            raise ValueError("Resume requires matching logit_l2_coef")
+        for key, requested in (
+            ("logit_l2_coef", opts.logit_l2_coef),
+            ("logit_mean_l2_coef", opts.logit_mean_l2_coef),
+        ):
+            flag = "--" + key.replace("_", "-")
+            coef = requested or (float(option(args, flag)) if flag in args else 0.0)
+            if rows[-1].get(key, 0.0) != coef:
+                raise ValueError(f"Resume requires matching {key}")
         validate_resume_objective(rows[-1], stage, mode, bootstrap, entropy)
 
 
@@ -670,6 +673,7 @@ def execute(steps, opts, emit, stamp):
                     ),
                     ("--entropy-coef", opts.entropy_coef),
                     ("--logit-l2-coef", opts.logit_l2_coef or None),
+                    ("--logit-mean-l2-coef", opts.logit_mean_l2_coef or None),
                 ):
                     if value is not None:
                         if flag in args:
@@ -825,7 +829,9 @@ def main(argv=None):
         choices=("stochastic", "greedy"),
         help="Override PPO validation only",
     )
-    parser.add_argument("--arch", choices=("v1", "v2", "v3", "v4", "v5", "v6", "v7"))
+    parser.add_argument(
+        "--arch", choices=("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8")
+    )
     parser.add_argument(
         "--handover-weights",
         choices=("best", "latest"),
@@ -894,6 +900,7 @@ def main(argv=None):
     parser.add_argument("--gae-lambda", type=float)
     parser.add_argument("--gamma", type=float)
     parser.add_argument("--logit-l2-coef", type=float, default=0.0)
+    parser.add_argument("--logit-mean-l2-coef", type=float, default=0.0)
     parser.add_argument("--eval-at-start", action="store_true")
     parser.add_argument("--entropy-coef", type=float)
     parser.add_argument("--critic-warmup-updates", type=int)
@@ -913,6 +920,8 @@ def main(argv=None):
         parser.error("--sil-max-adv must be finite and positive")
     if not math.isfinite(opts.logit_l2_coef) or opts.logit_l2_coef < 0:
         parser.error("--logit-l2-coef must be finite and nonnegative")
+    if not math.isfinite(opts.logit_mean_l2_coef) or opts.logit_mean_l2_coef < 0:
+        parser.error("--logit-mean-l2-coef must be finite and nonnegative")
     if opts.entropy_coef is not None and (
         not math.isfinite(opts.entropy_coef) or opts.entropy_coef < 0
     ):
