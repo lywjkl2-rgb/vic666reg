@@ -122,7 +122,8 @@ def test_prince_pipeline(tmp_path):
     assert pool.difficulty == "PRINCE"
     with pytest.raises(ValueError, match="difficulty"):
         RelayEnv(Civ6EraEnv({"stage": "medieval"}), pool)
-    with pytest.raises(ValueError, match="configuration"):
+    # S44 checks the pool horizon before the general relay stage validation.
+    with pytest.raises(ValueError, match="snapshot pool max_turns 80 != env 55"):
         RelayEnv(Civ6EraEnv({"stage": "classical", "difficulty": "prince"}), pool)
 
     log = cli(

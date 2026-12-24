@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from .cli import positive_int
 from .log_summary import number, pool_totals, read_log
 from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS
 from .rewards import default_bootstrap, validate_resume_objective
@@ -624,7 +625,12 @@ def execute(steps, opts, emit, stamp):
                     args.append("--resume")
                 if opts.sil_balance_pools and "--sil-balance-pools" not in args:
                     args.append("--sil-balance-pools")
+                if opts.no_amp and "--amp" in args:
+                    args.remove("--amp")
                 for flag, value in (
+                    ("--workers", opts.workers),
+                    ("--envs-per-worker", opts.envs_per_worker),
+                    ("--eval-jobs", opts.eval_jobs),
                     ("--updates", child_updates),
                     ("--steps", opts.steps),
                     ("--min-stage-updates", opts.min_stage_updates or None),
@@ -792,6 +798,12 @@ def start_at(steps, name, init_weights=None, checkpoint="best_ppo.pt"):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workers", type=int, choices=range(1, 65))
+    parser.add_argument("--envs-per-worker", type=positive_int)
+    parser.add_argument("--eval-jobs", type=positive_int)
+    parser.add_argument(
+        "--no-amp", action="store_true", help="Remove --amp from PPO commands"
+    )
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--preset", choices=["gate_f", "gate_g", "gate_h", "gate_i"])
     src.add_argument("--config", type=Path)

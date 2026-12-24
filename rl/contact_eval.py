@@ -11,6 +11,7 @@ from sim.env import Civ6EraEnv
 from .obs_layout import with_layouts
 from .ppo import PPO
 from .relay import DIFFICULTIES, env_config, load_pool
+from .rewards import conquest_won, episode_metrics
 
 
 class ContactStart:
@@ -79,7 +80,7 @@ def diagnose(
                     greedy=policy == "greedy",
                 )
                 for i, info in enumerate(infos, start):
-                    wins.flat[i] = info["episode_metrics"]["captured_ai_capitals"] >= 1
+                    wins.flat[i] = conquest_won(episode_metrics(info))
             repeat_rates = wins.mean(axis=1)
             results.append(
                 {

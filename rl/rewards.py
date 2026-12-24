@@ -1,6 +1,21 @@
 """Era terminal rewards. No action or build-order features."""
 
 
+def episode_metrics(info):
+    """Carry an explicit step result into metrics without mutating the environment."""
+    metrics = info.get("episode_metrics")
+    if metrics is not None and info.get("won") is not None:
+        return {**metrics, "won": info["won"]}
+    return metrics
+
+
+def conquest_won(metrics):
+    """S44 may continue after a capture. Only legacy environments lack won."""
+    if metrics.get("won") is not None:
+        return bool(metrics["won"])
+    return metrics.get("captured_ai_capitals", 0) >= 1
+
+
 def validate_draw_penalty(value):
     if not -0.9 <= value <= 0:
         raise ValueError("draw_penalty must be in [-0.9, 0]")
@@ -19,7 +34,7 @@ def terminal(metrics, mode="sparse", progress=0.0, *, draw_penalty=-0.25):
         raise ValueError(mode)
     if metrics is None:
         return 0.0
-    if metrics.get("captured_ai_capitals", 0) >= 1:
+    if conquest_won(metrics):
         return 1.0
     if not metrics["survived"]:
         return -1.0

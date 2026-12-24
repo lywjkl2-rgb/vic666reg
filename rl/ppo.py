@@ -32,7 +32,9 @@ from .relay import (
     pool_digest,
 )
 from .rewards import (
+    conquest_won,
     default_bootstrap,
+    episode_metrics,
     shaping_rewards,
     terminal,
     validate_draw_penalty,
@@ -444,7 +446,7 @@ class PPO:
                     0.0
                     if i.get("relay_cutoff")
                     else terminal(
-                        i["episode_metrics"], mode, progress, draw_penalty=draw_penalty
+                        episode_metrics(i), mode, progress, draw_penalty=draw_penalty
                     )
                     for i in infos
                 ]
@@ -484,7 +486,7 @@ class PPO:
             for i, d in zip(infos, done):
                 if not d:
                     continue
-                metrics = i["episode_metrics"]
+                metrics = episode_metrics(i)
                 finished.append(metrics)
                 completed_steps += i["episode_steps"]
                 if "relay_pool_idx" in i:
@@ -494,7 +496,7 @@ class PPO:
                         else str(i["relay_pool_idx"])
                     )
                     pool_episodes[key] = pool_episodes.get(key, 0) + 1
-                    if metrics.get("captured_ai_capitals", 0) >= 1:
+                    if conquest_won(metrics):
                         pool_conquests[key] = pool_conquests.get(key, 0) + 1
                         counts = sustained if i.get("sustained_conquest") else burst
                         counts[key] = counts.get(key, 0) + 1
@@ -530,9 +532,7 @@ class PPO:
         self.rollout_mean_ep_steps = (
             completed_steps / len(finished) if finished else None
         )
-        self.rollout_conquests = sum(
-            m.get("captured_ai_capitals", 0) >= 1 for m in finished
-        )
+        self.rollout_conquests = sum(conquest_won(m) for m in finished)
         self.rollout_pool_burst_conquests = burst if pool_episodes else None
         self.rollout_pool_sustained_conquests = sustained if pool_episodes else None
         self.rollout_pool_hp_delta_mean = (
@@ -784,15 +784,13 @@ class PPO:
                     temperature=temperature,
                 )
             )
-        metrics = [i["episode_metrics"] for i in infos]
+        metrics = [episode_metrics(i) for i in infos]
         classical = config.get("stage") in ("classical", "medieval")
         self.eval_metrics = {
             "mean_cities": float(np.mean([m["cities_count"] for m in metrics])),
             "zero_city_rate": float(np.mean([m["cities_count"] == 0 for m in metrics])),
             "survival_rate": float(np.mean([m["survived"] for m in metrics])),
-            "conquest_rate": float(
-                np.mean([m["captured_ai_capitals"] >= 1 for m in metrics])
-            )
+            "conquest_rate": float(np.mean([conquest_won(m) for m in metrics]))
             if classical
             else 0.0,
         }
@@ -1605,7 +1603,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--rollout-device", choices=["auto", "cpu", "cuda"], default="auto"
     )
-    parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
+    parser.add_argument("--workers", type=int, choices=range(1, 65), default=4)
     parser.add_argument("--updates", type=int, default=10)
     parser.add_argument(
         "--mode",
