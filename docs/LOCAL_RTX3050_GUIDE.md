@@ -67,7 +67,7 @@ nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
 rem [39차 GPU-37 + 자동 업로드] A48 병합 후 r36_k8_best(v7)->v8 무손실 업그레이드 + assembly(min_upd=25)->contact + ckpt-latest 자동 동기화
 .venv\Scripts\python.exe -m eval.sync_ckpts run-and-push --run-tag a48_r39_v8_ml2_l2 -- ^
   .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
-  --from-stage assembly --init-weights runs/g20_s128_v32_k8_a44_r36_v7_l2_from_r34k4/best_ppo.pt ^
+  --start-from-step g20_s128_v32_assembly --init-weights runs/g20_s128_v32_k8_a44_r36_v7_l2_from_r34k4/best_ppo.pt ^
   --arch v8 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
   --run-tag a48_r39_v8_ml2_l2 --handover-weights best --min-stage-updates 25 ^
   --steps 512 --updates 70 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 ^
