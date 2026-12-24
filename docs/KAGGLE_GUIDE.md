@@ -1,6 +1,6 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `PR #144 (A45)` 병합 후 기준 · 2026-12-24 Kaggle CPU-only 실측(`k1` 10회) 반영  
+> **최신화 기준**: `PR #144 (A45)` · `H51-sync` (`eval.sync_ckpts` GitHub Release 자동 동기화) 반영 · 2026-12-24 Kaggle CPU-only 실측(`k1` 10회) 반영  
 > **목적**: `GPU-32` 실측 결과 우리 프로젝트는 **GPU 병목이 아닌 CPU 병목**(`VRAM 72 MiB`, `params 193k`, `k8 collect 588.8s + eval 332.1s`)입니다. 노트북을 점유하지 않고 **무료 백그라운드(최대 12시간)로 야간 학습·검증**을 수행하기 위한 실전 가이드입니다. (`AGENTS.md` 무API·보안 원칙 준수)
 
 > [!IMPORTANT]
@@ -41,19 +41,24 @@
 !nvidia-smi --query-gpu=name,memory.total --format=csv || echo "CPU-only session"
 ```
 
-### 셀 2-A. [CPU 전용 · `None`] 대규모 체크포인트 비교 (`rl.eval_compare`, `A45` 병합 후)
-> **`A45` 반영**: `--episodes` (기본 30, 예: `200~1,000`) 및 양수 `--jobs` 완화 지원. *(단, 체크포인트 파일은 Kaggle Dataset으로 업로드해야 하며, `--jobs`는 정책 그룹 단위 병렬도입니다.)*
+### 셀 2-A. [CPU 전용 · `None` · 권장] 최신 체크포인트 자동 동기화 + 대규모 검증 (`eval.sync_ckpts kaggle-eval`)
+> **수동 Dataset 업로드 불필요!** 로컬에서 `eval.sync_ckpts push` (또는 `run-and-push`)로 올려 둔 최신 `.pt` 가중치(`ckpt-latest` 릴리스)를 SHA-256 검증 후 자동 다운로드해 `rl.eval_compare` + `eval.discovery_report`까지 한 번에 실행합니다. **매 테스트마다 이 셀 1개만 그대로 다시 실행**하면 됩니다.
 
 ```python
-# 체크포인트를 Kaggle Dataset으로 업로드한 뒤 경로를 맞춰 실행
-!python -m rl.eval_compare \
-  --extra-checkpoints cand=/kaggle/input/vic666-ckpt/best_ppo.pt,base=/kaggle/input/vic666-ckpt/legacy_best.pt \
-  --env sim --stage medieval --difficulty prince \
+import os
+if not os.path.exists("/kaggle/working/vic666reg/eval/sync_ckpts.py"):
+    !git clone https://github.com/lywjkl2-rgb/vic666reg.git /kaggle/working/vic666reg
+    !pip install -q gymnasium numpy psutil pytest ruff
+else:
+    !git -C /kaggle/working/vic666reg pull --ff-only
+%cd /kaggle/working/vic666reg
+!python -m eval.sync_ckpts kaggle-eval \
+  --stage medieval --difficulty prince \
   --seed-start 276000 --episodes 200 --eval-policy greedy --jobs 4 \
-  --output /kaggle/working/ab_s276000.json
-!python -m eval.discovery_report /kaggle/working/ab_s276000.json \
-  --out /kaggle/working/ab_s276000.md
+  --output /kaggle/working/ab_latest.json
 ```
+
+*(로컬에서 수동으로 최신 체크포인트만 올릴 때: `.venv\Scripts\python.exe -m eval.sync_ckpts push` — `.pt` 가중치만 화이트리스트로 허용, 원본 게임 파일·API 키·실기 로그 원천 차단.)*
 
 ### 셀 2-B. [CPU 전용 · `None`] 속도 측정 · `A44` 반영 `k1` 직접 실행 (`rl.relay` + `rl.ppo`)
 > `rl.run_gate`는 내부에서 `--amp`(CUDA 필수)를 켜므로, CPU 전용 세션에서는 **`--amp`를 뺀 `rl.ppo`를 직접 실행**합니다. (`ppo.py`가 자동으로 CPU를 선택하며 `--workers 4 --envs-per-worker 3`으로 Kaggle 4 vCPU에 맞춥니다.)  

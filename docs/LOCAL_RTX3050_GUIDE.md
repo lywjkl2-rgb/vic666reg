@@ -60,10 +60,12 @@ nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv
   - `GPU-34`에서 `k8`·`assembly`를 **25회 만에 동시 돌파**(`P+F 6.2%`, `RNG 98.4%`, `2..3 [C] 51.2%`)했으나, `assembly`(`p0 19.3%`, `u8..u10 34.6%`)를 `u5`에서 조기 종료해 장거리 행군(`4..8 [C] 31.5%`, `≥9 [C] 28.1%`)이 미학습 상태로 `contact`에 진입했고, `contact u30..u55`에서 `l2=0.0005`가 다소 약해 `RNG 98.4%→14.2%`로 재붕괴했습니다.
   - 따라서 검증된 **`r36_k8_best`**(`k8 0.40625`, `RNG 90.9%`)에서 **`--min-stage-updates 40`**으로 `assembly` 행군을 충분히 학습하고 **`--logit-l2-coef 0.001`**로 `contact` 장기 드리프트를 억제합니다. (`--dry-run` 검증 완료)
 
-#### [37차 `GPU-35` · 코드 대기 0, 즉시 실행 가능]
+#### [37차 `GPU-35` · 원클릭 실행 + 종료 후 최신 `.pt` 자동 업로드 (`eval.sync_ckpts run-and-push`)]
 ```bat
-rem [37차 GPU-35] r36_k8_best(k8 0.40625, 원거리 90.9%)에서 assembly 진입 + min-stage-updates 40 + logit-l2-coef 0.001
-.venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
+rem [37차 GPU-35 + 자동 업로드] 종료 직후 assembly/contact best_ppo.pt + 기준 k8을 GitHub Release(ckpt-latest)로 자동 동기화
+.venv\Scripts\python.exe -m eval.sync_ckpts run-and-push --run-tag a44_r37_v7_asm40_l2 ^
+  --include k8_ref=runs/g20_s128_v32_k8_a44_r36_v7_l2_from_r34k4/best_ppo.pt -- ^
+  .venv\Scripts\python.exe -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 ^
   --start-from-step g20_assembly --init-weights runs/g20_s128_v32_k8_a44_r36_v7_l2_from_r34k4/best_ppo.pt ^
   --arch v7 --gamma-mode turn --gamma 0.98 --gae-lambda-mode turn --gae-lambda 0.95 ^
   --run-tag a44_r37_v7_asm40_l2 --handover-weights best --min-stage-updates 40 ^
@@ -74,6 +76,7 @@ rem [37차 GPU-35] r36_k8_best(k8 0.40625, 원거리 90.9%)에서 assembly 진�
   --sil-max-per-seed 4 --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 ^
   --lr 5e-5 --lr-max 1e-4 --eval-policy greedy --stop-on-gate-pass
 ```
+*(이미 끝난 테스트의 최신 체크포인트만 바로 올릴 때: `.venv\Scripts\python.exe -m eval.sync_ckpts push`)*
 
 > **실행 후 확인 포인트 (`H52` 감사 예정)**:
 > - 핵심 지표: **`assembly 4..8/≥9 [C] ≥ 45%`**, **`contact` 전 구간 `RNG ≥ 70%`**, **`후방 PASS+FORT ≤ 20%`**, **`contact ≥ 0.1875 (6/32)`**.
