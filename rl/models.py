@@ -207,6 +207,10 @@ class SpatialEntityPolicy(nn.Module):
         return grid, emb, offset, dist
 
     def forward(self, x):
+        logits, h = self._actor(x)
+        return logits, self.critic(h).float()
+
+    def _actor(self, x):
         mask = x["action_mask"]
         if not mask.any(-1).all():
             raise ValueError("no legal action")
@@ -270,7 +274,7 @@ class SpatialEntityPolicy(nn.Module):
         ranged = self.ranged(local).squeeze(-1)
         other = self.actor(h)
         logits = torch.cat((other[:, :1], move, ranged, other[:, 1:]), 1)
-        return logits.float().masked_fill(~mask, -1e9), self.critic(h).float()
+        return logits.float().masked_fill(~mask, -1e9), h
 
     @staticmethod
     def _summary(emb, valid):
@@ -315,6 +319,50 @@ class HybridSpatialEntityPolicy(SplitSpatialEntityPolicy):
     _summary = staticmethod(SpatialEntityPolicy._summary)
 
 
+class InvariantCritic(nn.Module):
+    """Value depends only on public scalars and unordered, origin-free sets."""
+
+    def __init__(self):
+        super().__init__()
+        self.cities = nn.Sequential(nn.Linear(13, 32), nn.SiLU(), nn.Linear(32, 32))
+        self.units = nn.Sequential(nn.Linear(13, 32), nn.SiLU(), nn.Linear(32, 32))
+        self.head = nn.Sequential(
+            nn.Linear(64 + 6 * 32, 128), nn.SiLU(), nn.Linear(128, 1)
+        )
+
+    @staticmethod
+    def _pool(rows, mask, offset, encoder):
+        # Drop active flag and both relative coordinates before encoding.
+        features = torch.cat((rows[..., 1:offset], rows[..., offset + 2 :]), -1)
+        valid = mask.unsqueeze(-1)
+        emb = encoder(features.masked_fill(~valid, 0)).float()
+        total = emb.masked_fill(~valid, 0).sum(1)
+        count = valid.sum(1)
+        peak = emb.masked_fill(~valid, -torch.inf).amax(1).masked_fill(count == 0, 0)
+        return total / count.clamp_min(1), total, peak
+
+    def forward(self, x):
+        state = (
+            x["global"],
+            x["tech_civic"],
+            *self._pool(x["cities"], x["cities_mask"], 4, self.cities),
+            *self._pool(x["units"], x["units_mask"], 9, self.units),
+        )
+        return self.head(torch.cat(state, -1)).float()
+
+
+class InvariantCriticHybridPolicy(HybridSpatialEntityPolicy):
+    arch = "v6"
+
+    def __init__(self):
+        super().__init__()
+        self.critic = InvariantCritic()
+
+    def forward(self, x):
+        logits, _ = self._actor(x)
+        return logits, self.critic(x)
+
+
 def build_policy(arch: str = "v1") -> nn.Module:
     if arch == "v1":
         return Policy()
@@ -326,4 +374,6 @@ def build_policy(arch: str = "v1") -> nn.Module:
         return SplitSpatialEntityPolicy()
     if arch == "v5":
         return HybridSpatialEntityPolicy()
+    if arch == "v6":
+        return InvariantCriticHybridPolicy()
     raise ValueError(f"Unknown policy architecture: {arch!r}")
