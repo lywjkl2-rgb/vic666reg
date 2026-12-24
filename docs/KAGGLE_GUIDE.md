@@ -1,6 +1,6 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `main @ 3da438b` (`A44` 병합 완료 · 2026-12-24 Kaggle 실기 사양 확인 반영)  
+> **최신화 기준**: `PR #144 (A45)` 병합 후 기준 · 2026-12-24 Kaggle CPU-only 실측(`k1` 10회) 반영  
 > **목적**: `GPU-32` 실측 결과 우리 프로젝트는 **GPU 병목이 아닌 CPU 병목**(`VRAM 72 MiB`, `params 193k`, `k8 collect 588.8s + eval 332.1s`)입니다. 노트북을 점유하지 않고 **무료 백그라운드(최대 12시간)로 야간 학습·검증**을 수행하기 위한 실전 가이드입니다. (`AGENTS.md` 무API·보안 원칙 준수)
 
 > [!IMPORTANT]
@@ -13,7 +13,7 @@
 | 환경 | 실측 사양 | 연속 실행 | 적합성 |
 |---|---|---|---|
 | **Google Colab 무료** | **2 vCPU**, T4 16GB, 12GB RAM | ~2~4시간(유휴 끊김) | ⚠️ 비추천 (2 vCPU라 노트북보다 2~3배 느림) |
-| **Kaggle Notebooks 무료** | **4 vCPU (`Intel Xeon @ 2.20GHz`)**, **31 GiB RAM** (`available 30 GiB`), GPU: T4×2 / P100 *(신규 계정은 GPU 일시 제한)* | **12시간 백그라운드 (`Save & Run All`)**, 주 30시간 GPU | ✅ 야간 백그라운드 · CPU 전용 실행 가능 *(단, 2.2GHz 4 vCPU라 속도는 셀 2-B 실측 후 판단)* |
+| **Kaggle Notebooks 무료** | **4 vCPU (`Intel Xeon @ 2.20GHz`)**, **31 GiB RAM** (`available 30 GiB`), GPU: T4×2 / P100 *(신규 계정은 GPU 일시 제한)* | **12시간 백그라운드 (`Save & Run All`)**, 주 30시간 GPU | **✅ 무료 주력 추천** (`k1` 10회 실측: **`col 95.4s, ev 5.7s, avg_sps 643.8, RSS 1,098.1 MiB, ppo_wall 262.8s`** — 로컬과 `col+ev` **98.2% 동급**, RAM 절반 이하!) |
 | **로컬 노트북 (RTX 3050)** | **Ryzen 5 5600H (6C/12T)**, 4GB VRAM, 16GB RAM | 무제한 | ✅ 빠른 실험·디버깅 1순위 (`GPU-32`: `sps 714~730`) |
 
 ---
@@ -41,15 +41,15 @@
 !nvidia-smi --query-gpu=name,memory.total --format=csv || echo "CPU-only session"
 ```
 
-### 셀 2-A. [CPU 전용 · `None`] 체크포인트 비교 (`rl.eval_compare`)
-> **현재 제약 (`eval_compare.py`)**: `--episodes` 인자는 **아직 미지원**(고정 30시드), `--jobs`는 최대 **6**(`choices=range(1, 7)`)입니다. 30시드를 넘는 대규모 검증은 추후 `rl/` PR 반영 전까지 아래처럼 `--seed-start`를 30씩 바꿔 여러 번 실행합니다.
+### 셀 2-A. [CPU 전용 · `None`] 대규모 체크포인트 비교 (`rl.eval_compare`, `A45` 병합 후)
+> **`A45` 반영**: `--episodes` (기본 30, 예: `200~1,000`) 및 양수 `--jobs` 완화 지원. *(단, 체크포인트 파일은 Kaggle Dataset으로 업로드해야 하며, `--jobs`는 정책 그룹 단위 병렬도입니다.)*
 
 ```python
 # 체크포인트를 Kaggle Dataset으로 업로드한 뒤 경로를 맞춰 실행
 !python -m rl.eval_compare \
   --extra-checkpoints cand=/kaggle/input/vic666-ckpt/best_ppo.pt,base=/kaggle/input/vic666-ckpt/legacy_best.pt \
   --env sim --stage medieval --difficulty prince \
-  --seed-start 276000 --eval-policy greedy --jobs 4 \
+  --seed-start 276000 --episodes 200 --eval-policy greedy --jobs 4 \
   --output /kaggle/working/ab_s276000.json
 !python -m eval.discovery_report /kaggle/working/ab_s276000.json \
   --out /kaggle/working/ab_s276000.md
@@ -110,7 +110,13 @@
 
 ---
 
-## 5. 추후 `rl/` 개선 시 해제되는 제약 (`A45` 예정 · 유료 고vCPU 클라우드 공용)
+## 5. 2026-12-24 Kaggle CPU-only 실측 요약 (`k1` 10회, 로컬 `GPU-33 k1` 대조)
 
-- `rl/eval_compare.py`: `--episodes` (기본 30) + `--jobs` 상한 완화 (`> 6`)
-- `rl/run_gate.py`: 선택적 `--workers`, `--envs-per-worker`, `--eval-jobs`, `--no-amp` 오버라이드 허용
+| 항목 | 로컬 (`Ryzen 5 5600H + RTX 3050`) | Kaggle 무료 CPU-only (`Xeon 2.20GHz · 4 vCPU`) | 해석 |
+|---|---:|---:|---|
+| **`collect` / `eval`** | `94.1s` / `6.5s` | **`95.4s` / `5.7s`** | **`collect+eval` 98.2% 동급** (평가 오히려 12% 빠름) |
+| **평균 `sps`** | `655.9` | **`643.8`** | 거의 동일 |
+| **최대 `RSS`** | `2,329.2 MiB` | **`1,098.1 MiB`** | 절반 이하 (`31 GiB` 중 3.5%) |
+| **`update + io` / `ppo_wall`** | — (GPU 가속) | `161.7s` / `262.8s` | CPU 학습 시 약 `16.2s/iter` 추가 *(무료 노트북 2~4개 병렬 운용 권장, 유료 클라우드 결제 보류)* |
+
+- **`A45` 병합 후 `rl.run_gate` CPU-only 예시**: `python -m rl.run_gate --preset gate_g --train-size 128 --val-size 32 --workers 4 --envs-per-worker 3 --eval-jobs 4 --no-amp --arch v7 --logit-l2-coef 0.001 --eval-at-start --dry-run`
