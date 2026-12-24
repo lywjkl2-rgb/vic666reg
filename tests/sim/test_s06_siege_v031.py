@@ -21,7 +21,14 @@ from sim.random_agent import VICRandomPolicy
 from sim.snapshot_pool import play_to_era_relay
 from sim.world import MK_CAPTURE_CITY, PLAYER, World
 from tests.sim.test_rules import _settle_capital
-from tests.sim.test_s03_classical import _cap, _city_decision, _clear_tile, _only_unit_decision, _own_neighbor, _tech
+from tests.sim.test_s03_classical import (
+    _cap,
+    _city_decision,
+    _clear_tile,
+    _only_unit_decision,
+    _own_neighbor,
+    _tech,
+)
 
 GOLDEN, NORMAL, DARK = 1, 0, -1
 

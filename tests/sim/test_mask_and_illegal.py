@@ -66,7 +66,7 @@ def test_mask_nonempty_and_every_legal_action_executes() -> None:
         env = Civ6EraEnv()
         n = {"steps": 0}
 
-        def on_step(obs, r, term, trunc, info):  # type: ignore[no-untyped-def]
+        def on_step(obs, r, term, trunc, info, n=n):  # type: ignore[no-untyped-def]
             n["steps"] += 1
             if not (term or trunc):
                 assert obs["action_mask"].any()
@@ -83,7 +83,7 @@ def test_mask_matches_phase_groups(env: Civ6EraEnv) -> None:
         2: {0} | set(range(78, 86)),
         3: set(range(86, 92)),
         4: {0} | set(range(30, 52)),
-        5: set(range(0, 30)),
+        5: set(range(30)),
     }
 
     def on_step(obs, r, term, trunc, info):  # type: ignore[no-untyped-def]

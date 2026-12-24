@@ -262,7 +262,7 @@ def test_stacking_move_through_the_action_mask(menv: Civ6EraEnv) -> None:
 
 
 def test_escorted_support_cannot_be_attacked(menv: Civ6EraEnv) -> None:
-    w, _, x, y = _escort_setup(menv)
+    w, _, x, _y = _escort_setup(menv)
     w.players[1]["at_war"] = True
     w.players[1]["met"] = True
     maa = _put(w, PLAYER, "MAN_AT_ARMS", *x)
@@ -327,7 +327,7 @@ def test_random_medieval_rollout_keeps_layers_consistent(menv: Civ6EraEnv) -> No
     def check(*_):  # type: ignore[no-untyped-def]
         _layers_consistent(menv.world)
 
-    _, info, obs = random_rollout(menv, seed=3, n_steps=600, on_step=check)
+    _, _info, obs = random_rollout(menv, seed=3, n_steps=600, on_step=check)
     assert menv.ACTION_SPACE_SIZE == 96
     for k, (shape, dtype) in OBS_SPEC.items():
         assert obs[k].shape == shape and obs[k].dtype == dtype, k

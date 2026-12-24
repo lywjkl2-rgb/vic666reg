@@ -18,10 +18,10 @@ class _FixedRoll:
     def __init__(self, real, roll: float) -> None:
         self._real, self._roll = real, roll
 
-    def random(self, *a, **k):  # noqa: ANN002, ANN003
+    def random(self, *a, **k):
         return self._roll
 
-    def __getattr__(self, name):  # noqa: ANN001
+    def __getattr__(self, name):
         return getattr(self._real, name)
 
 
@@ -203,9 +203,9 @@ def _siege(seed: int, defended: bool) -> bool:
     placed = 0
     for dr, dc in DIRS + ((0, 2), (-2, 2), (-2, 0), (0, -2), (2, -2), (2, 0)):
         r, c = cap["r"] + dr, cap["c"] + dc
-        if placed < 5 and w.passable[w.terrain[r, c]] and w.mil[r, c] < 0 and w.city_at[r, c] < 0:
-            if w.spawn_unit(1, w.WARRIOR, r, c, near=False, role="war") >= 0:
-                placed += 1
+        if placed < 5 and w.passable[w.terrain[r, c]] and w.mil[r, c] < 0 and w.city_at[r, c] < 0 \
+                and w.spawn_unit(1, w.WARRIOR, r, c, near=False, role="war") >= 0:
+            placed += 1
     if defended:
         gid = w.spawn_unit(PLAYER, env.rules.item_by_key["SPEARMAN"], cap["r"], cap["c"], near=False)
         w.units[gid]["fort"] = True
@@ -229,7 +229,6 @@ def test_undefended_capital_falls_defended_capital_holds() -> None:
 # ---------------------------------------------------------------- 5. historic moments
 def test_historic_moment_values(env: Civ6EraEnv) -> None:
     env.reset(seed=1)
-    w = env.world
     mo = env.rules.const["era"]["moments"]
     assert (mo["meet_civilization"], mo["meet_city_state"], mo["pantheon_founded"], mo["tribal_village"]) == (1, 1, 2, 1)
     assert (mo["barbarian_camp_cleared_near"], mo["barbarian_camp_cleared_far"]) == (3, 2)

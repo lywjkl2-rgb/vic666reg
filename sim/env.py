@@ -90,6 +90,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "data_dir": "data",
 }
 
+# S44 (S43 v0.6a, H49 §3): opt-in rule switches. Rules are part of the state, so a non-default value is written to
+# ``env.config`` (and with it to snapshots / state_hash()) and the snapshot is tagged CONTRACT_VERSION_V06. A
+# default value -- omitted or passed explicitly -- is never written: hashes, snapshots and the tag stay pre-S44.
+V06_DEFAULTS: dict[str, Any] = {
+    "ai_noncapital_walls": False,      # AI majors also wall non-capital cities (S43 §1.3)
+    "continue_after_capital": False,   # the first captured capital does not end the game (S43 §2, fixes of §2.2)
+    "victory_capitals": "all",         # with continue_after_capital: original capitals to hold (1.. or "all")
+    "timeout_reward_mode": "sparse",   # "sparse" = 0.0; "yield_gap" = one terminal empire-yield gap (S43 §2.4)
+}
+TIMEOUT_REWARD_MODES = ("sparse", "yield_gap")
+YIELD_GAP_BETA = 0.5  # |R_T| <= 0.5: loss (-1) < time-out < victory (+1)
+
 REWARD_MODES = ("sparse", "stage1_neutral_end", "stage3_conquest_anneal")
 
 # S27 (S26 §4): how the 24 ``obs["units"]`` rows are ordered and cut. ``"legacy"`` (the default up to S32) is the
@@ -139,6 +151,7 @@ _SNAPSHOT_VERSION = 1
 # ``"contract_version"`` key of export_snapshot() so that pools taken under other rules (e.g. v0.3.4 medieval
 # walls 300) can be told apart; it is NOT part of the state, so state_hash() / observations are unchanged.
 CONTRACT_VERSION = "0.3.5"
+CONTRACT_VERSION_V06 = "0.6"  # S44: the tag instead of CONTRACT_VERSION when any V06_DEFAULTS option is on
 # S08: value v in 0..3 -> one-hot of (v == 1, v == 2, v == 3); any other int8 value -> all zeros
 _ONEHOT3 = np.zeros((256, 3), dtype=np.float32)
 _ONEHOT3[1, 0] = _ONEHOT3[2, 1] = _ONEHOT3[3, 2] = 1.0
@@ -161,6 +174,34 @@ def _enc(a: np.ndarray) -> dict[str, Any]:
 def _dec(d: dict[str, Any]) -> np.ndarray:
     raw = zlib.decompress(base64.b64decode(d["z"]))
     return np.frombuffer(raw, dtype=np.dtype(d["dtype"])).reshape(d["shape"]).copy()
+
+
+def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
+    """Pop the S44 opt-in rule keys from ``cfg``, validate them and return all four normalised values."""
+    opt = {k: cfg.pop(k, v) for k, v in V06_DEFAULTS.items()}
+    for k in ("ai_noncapital_walls", "continue_after_capital"):
+        if not isinstance(opt[k], (bool, np.bool_)):
+            raise ValueError(f"{k} must be a bool, got {opt[k]!r}")  # noqa: TRY004 (config errors are ValueError)
+        opt[k] = bool(opt[k])
+        if opt[k] and cfg["stage"] == "ancient":
+            raise ValueError(f"{k}=True needs stage='classical' or 'medieval'")
+    k_cap = opt["victory_capitals"]
+    if isinstance(k_cap, str):
+        k_cap = k_cap.strip().lower()
+        k_cap = int(k_cap) if k_cap.isdecimal() else k_cap
+    if k_cap != "all" and (isinstance(k_cap, (bool, np.bool_)) or not isinstance(k_cap, (int, np.integer))
+                           or not 1 <= k_cap < n_major):
+        raise ValueError(f"victory_capitals must be 'all' or 1..{n_major - 1}, got {opt['victory_capitals']!r}")
+    opt["victory_capitals"] = k_cap if k_cap == "all" else int(k_cap)
+    if k_cap != "all" and not opt["continue_after_capital"]:
+        raise ValueError("victory_capitals needs continue_after_capital=True")
+    if opt["timeout_reward_mode"] not in TIMEOUT_REWARD_MODES:
+        raise ValueError(f"Unknown timeout_reward_mode {opt['timeout_reward_mode']!r} "
+                         f"(expected one of {TIMEOUT_REWARD_MODES})")
+    if opt["timeout_reward_mode"] != "sparse" and cfg["reward_mode"] == "stage1_neutral_end":
+        raise ValueError("timeout_reward_mode='yield_gap' and reward_mode='stage1_neutral_end' both define the "
+                         "time-out reward")
+    return opt
 
 
 def _int_keys(d: dict[str, Any]) -> dict[int, Any]:
@@ -204,6 +245,10 @@ class Civ6EraEnv:
         self.medieval = self.stage == "medieval"
         self.rules = load_rules(cfg["data_dir"], cfg["game_speed"], cfg["difficulty"], cfg["map_size"], self.stage)
         self.max_turns = int(cfg["max_turns"])
+        self.v06 = _v06_options(cfg, int(self.rules.map_preset["major_civs"]))  # S44: all four, defaults included
+        on = {k: v for k, v in self.v06.items() if v != V06_DEFAULTS[k]}
+        cfg.update(on)  # only what is switched on becomes part of the config / state
+        self.contract_version = CONTRACT_VERSION_V06 if on else CONTRACT_VERSION
         # Optional hook (not part of the JSON config): terminal reward for
         # reward_mode="stage1_neutral_end" survivors, e.g. rl/rewards.py.
         self.terminal_reward_fn: Callable[[dict[str, Any]], float] | None = cfg.get("terminal_reward_fn")
@@ -219,10 +264,16 @@ class Civ6EraEnv:
         seed: int | None = None,
         options: dict[str, Any] | None = None,
     ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+        """``options``: ``"snapshot"`` restores a state; ``"restart_yield_gap": True`` with it makes the restored turn
+        the t0 of ``timeout_reward_mode="yield_gap"`` (relay start) instead of continuing the snapshot's totals."""
         snap = (options or {}).get("snapshot")
-        self.world = World(self.rules, self.max_turns)
+        self.world = World(self.rules, self.max_turns, ai_noncapital_walls=self.v06["ai_noncapital_walls"],
+                           continue_after_capital=self.v06["continue_after_capital"],
+                           track_yield_gap=self.v06["timeout_reward_mode"] == "yield_gap")
         if snap is not None:
             self._restore(snap)
+            if self.world.track_yield_gap and (options or {}).get("restart_yield_gap"):
+                self.world.start_yield_gap()
             if self.done:
                 self._mask = np.zeros(96, dtype=np.bool_)
                 self._mask[A_PASS] = True
@@ -270,7 +321,7 @@ class Civ6EraEnv:
     def export_snapshot(self) -> dict[str, Any]:
         """Full JSON-serialisable state plus the top-level ``"contract_version"`` key (S17)."""
         snap = self._export_state()
-        snap["contract_version"] = CONTRACT_VERSION
+        snap["contract_version"] = self.contract_version
         return snap
 
     def _export_state(self) -> dict[str, Any]:
@@ -303,6 +354,8 @@ class Civ6EraEnv:
                 "last_summary": copy.deepcopy(self.last_summary),
             },
         }
+        if w.track_yield_gap:
+            state["yield_gap"] = copy.deepcopy(w.yield_gap)
         return state
 
     def load_snapshot(self, snap: dict[str, Any], *,
@@ -311,14 +364,14 @@ class Civ6EraEnv:
 
         Accepts the dict itself or its JSON text; the stage/config must match this env.
         S17: ``require_version=True`` refuses (``ValueError``) a snapshot whose ``"contract_version"`` is not
-        :data:`CONTRACT_VERSION` -- including a pre-S17 snapshot without the key. The default (``False``)
+        ``env.contract_version`` (:data:`CONTRACT_VERSION`, or "0.6" with an S44 option on) -- including a pre-S17 snapshot without the key. The default (``False``)
         restores every snapshot as before; the key is never read into the state.
         """
         if isinstance(snap, (str, bytes)):
             snap = json.loads(snap)
-        if require_version and snap.get("contract_version") != CONTRACT_VERSION:
+        if require_version and snap.get("contract_version") != self.contract_version:
             raise ValueError(f"snapshot contract_version {snap.get('contract_version')!r} != "
-                             f"simulator {CONTRACT_VERSION!r}")
+                             f"simulator {self.contract_version!r}")
         return self.reset(options={"snapshot": snap})
 
     def state_hash(self) -> str:
@@ -345,7 +398,12 @@ class Civ6EraEnv:
         for k in ("max_turns", "map_size", "game_speed", "reward_mode"):
             if k in cfg and cfg[k] != self.config[k]:
                 raise ValueError(f"snapshot config mismatch for {k!r}: {cfg[k]!r} != {self.config[k]!r}")
+        for k, default in V06_DEFAULTS.items():  # S44: a pool taken under other opt-in rules is refused
+            if cfg.get(k, default) != self.v06[k]:
+                raise ValueError(f"snapshot config mismatch for {k!r}: {cfg.get(k, default)!r} != {self.v06[k]!r}")
         w = self._w()
+        if w.track_yield_gap:
+            w.yield_gap = snap["yield_gap"]
         w.rng = np.random.Generator(np.random.PCG64())
         w.rng.bit_generator.state = snap["rng"]
         w.seed = int(snap["seed"])
@@ -460,8 +518,10 @@ class Civ6EraEnv:
         w = self._w()
         if self.done:
             return
-        if self.classical and w.p["captured_ai_capitals"] >= 1 and not w.p["capital_lost"]:
+        if self.classical and w.p["captured_ai_capitals"] >= 1 and not w.p["capital_lost"] \
+                and (not w.continue_after_capital or w.conquest_victory(self.v06["victory_capitals"])):
             # CONTRACT v0.2 §5.1: a major AI's original capital captured -> conquest win
+            # S44 continue_after_capital: victory_capitals of them held now, and the own one kept
             self.done = True
             self.terminated = True
             self.won = True
@@ -654,6 +714,8 @@ class Civ6EraEnv:
             return -1.0
         if self.config["reward_mode"] == "stage1_neutral_end" and self.terminal_reward_fn is not None:
             return float(self.terminal_reward_fn(self.episode_metrics()))
+        if self.truncated and self.v06["timeout_reward_mode"] == "yield_gap":
+            return self._w().yield_gap_reward(YIELD_GAP_BETA)
         return 0.0
 
     # ====================================================== observations
@@ -791,9 +853,12 @@ class Civ6EraEnv:
             d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
             rows.append((0 if f[0] else 1, d, f, -1))
         foreign: list[tuple[int, int, list[float], int]] = []
+        live = None if w.continue_after_capital else w.cities
         for cid in sorted(w.known_cities):
             kc = w.known_cities[cid]
-            if cid not in w.cities or w.cities[cid]["owner"] == PLAYER:
+            # S44 (FoW): with continue_after_capital the memory alone decides (it never holds an own city), so a
+            # city razed out of sight does not vanish from the observation
+            if live is not None and (cid not in live or live[cid]["owner"] == PLAYER):
                 continue
             f = [
                 0.0, 0.0, 1.0 if kc["owner"] >= w.n_major else 0.0, 1.0 if kc["capital"] else 0.0,
