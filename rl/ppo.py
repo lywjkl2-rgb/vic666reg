@@ -796,10 +796,11 @@ class PPO:
                 + (32 * 4 * 128 + 2 * 384 + 64 if self.arch == "v2" else 0)
                 + (
                     289 * 94 + 6 * 32 * 59
-                    if self.arch in ("v3", "v4", "v5", "v6")
+                    if self.arch in ("v3", "v4", "v5", "v6", "v7")
                     else 0
                 )
-                + (32 * (13 + 2 * 32) + 256 + 128 if self.arch == "v6" else 0)
+                + (32 * (13 + 2 * 32) + 256 + 128 if self.arch in ("v6", "v7") else 0)
+                + (18 * 32 * 59 if self.arch == "v7" else 0)
             ),
         }
 
@@ -1595,7 +1596,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--arch",
-        choices=("v1", "v2", "v3", "v4", "v5", "v6"),
+        choices=("v1", "v2", "v3", "v4", "v5", "v6", "v7"),
         help="Default v1 for new runs, otherwise inferred from checkpoint",
     )
     parser.add_argument(

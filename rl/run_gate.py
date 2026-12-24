@@ -805,7 +805,7 @@ def main(argv=None):
         choices=("stochastic", "greedy"),
         help="Override PPO validation only",
     )
-    parser.add_argument("--arch", choices=("v1", "v2", "v3", "v4", "v5", "v6"))
+    parser.add_argument("--arch", choices=("v1", "v2", "v3", "v4", "v5", "v6", "v7"))
     parser.add_argument(
         "--handover-weights",
         choices=("best", "latest"),
