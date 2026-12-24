@@ -109,6 +109,23 @@ def gae(
     return adv, adv + values
 
 
+def rollout_v_turn_std(turns, values, done):
+    """Equally weight multi-decision turns, splitting each env at auto-resets."""
+    starts = np.ones_like(done, dtype=bool)
+    starts[1:] = done[:-1] | (turns[1:] != turns[:-1])
+    # Public turns are monotone within an episode. Flatten environment first.
+    indices = np.flatnonzero(starts.T)
+    counts = np.diff(np.append(indices, values.size))
+    multi = counts > 1
+    if not multi.any():
+        return None
+    v = values.T.flatten().astype(np.float64)
+    means = np.add.reduceat(v, indices) / counts
+    squared = (v - np.repeat(means, counts)) ** 2
+    variances = np.add.reduceat(squared, indices) / counts
+    return float(np.sqrt(variances[multi]).mean())
+
+
 def entropy_schedule(progress):
     return 0.005 + 0.015 * (1 - min(1.0, max(0.0, progress)))
 
@@ -368,6 +385,7 @@ class PPO:
             else None
         )
         rows = []
+        entropies = []
         scores = []
         finished = []
         completed_steps = 0
@@ -380,6 +398,7 @@ class PPO:
             logits, value = forward(tensors(obs, self.rollout_device))
             dist = Categorical(logits=logits)
             action = dist.sample()
+            entropies.append(dist.entropy())
             actions_cpu = action.cpu()
             previous_obs = obs
             obs, raw, term, trunc, infos = env.step(actions_cpu.numpy())
@@ -499,6 +518,14 @@ class PPO:
         actions, old, values, r, terms, truncs, finals = map(torch.stack, zip(*rows))
         timeout_values = values[truncs & ~terms]
         self.rollout_v_mean = values.mean().item()
+        self.rollout_v_turn_std = (
+            rollout_v_turn_std(
+                buffer["global"][..., 0], values.numpy(), (terms | truncs).numpy()
+            )
+            if "global" in buffer
+            else None
+        )
+        self.rollout_entropy = torch.stack(entropies).mean().item()
         self.rollout_timeouts = timeout_values.numel()
         self.rollout_v_timeout_end = (
             timeout_values.mean().item() if self.rollout_timeouts else None
@@ -767,7 +794,12 @@ class PPO:
                 + 32 * (64 + 128)
                 + 4096
                 + (32 * 4 * 128 + 2 * 384 + 64 if self.arch == "v2" else 0)
-                + (289 * 94 + 6 * 32 * 59 if self.arch in ("v3", "v4", "v5") else 0)
+                + (
+                    289 * 94 + 6 * 32 * 59
+                    if self.arch in ("v3", "v4", "v5", "v6")
+                    else 0
+                )
+                + (32 * (13 + 2 * 32) + 256 + 128 if self.arch == "v6" else 0)
             ),
         }
 
@@ -1359,6 +1391,8 @@ def train(
                 completed_episodes=len(scores),
                 rollout_mean_ep_steps=agent.rollout_mean_ep_steps,
                 rollout_v_mean=agent.rollout_v_mean,
+                rollout_v_turn_std=agent.rollout_v_turn_std,
+                rollout_entropy=agent.rollout_entropy,
                 rollout_v_timeout_end=agent.rollout_v_timeout_end,
                 rollout_timeouts=agent.rollout_timeouts,
                 # Pre-action global[11:17] is the public phase one-hot (unit = 5).
@@ -1561,7 +1595,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--arch",
-        choices=("v1", "v2", "v3", "v4", "v5"),
+        choices=("v1", "v2", "v3", "v4", "v5", "v6"),
         help="Default v1 for new runs, otherwise inferred from checkpoint",
     )
     parser.add_argument(
