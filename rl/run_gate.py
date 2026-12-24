@@ -347,6 +347,11 @@ def configure_objective(args, opts, rows):
             (flags[arg] for arg in reversed(args) if arg in flags),
             default_bootstrap(stage, mode),
         )
+        coef = opts.logit_l2_coef or (
+            float(option(args, "--logit-l2-coef")) if "--logit-l2-coef" in args else 0.0
+        )
+        if rows[-1].get("logit_l2_coef", 0.0) != coef:
+            raise ValueError("Resume requires matching logit_l2_coef")
         validate_resume_objective(rows[-1], stage, mode, bootstrap, entropy)
 
 
@@ -658,6 +663,7 @@ def execute(steps, opts, emit, stamp):
                         else None,
                     ),
                     ("--entropy-coef", opts.entropy_coef),
+                    ("--logit-l2-coef", opts.logit_l2_coef or None),
                 ):
                     if value is not None:
                         if flag in args:
@@ -666,6 +672,8 @@ def execute(steps, opts, emit, stamp):
                             args[args.index(flag) + 1] = str(value)
                         else:
                             args.extend([flag, str(value)])
+                if opts.eval_at_start and "--eval-at-start" not in args:
+                    args.append("--eval-at-start")
                 minimum = step.get("min_pool0_conquests", 0)
                 fitness = step.get("min_best_fitness")
                 if opts.stop_on_gate_pass:
@@ -873,6 +881,8 @@ def main(argv=None):
     parser.add_argument("--gae-lambda-mode", choices=("step", "turn"), default="step")
     parser.add_argument("--gae-lambda", type=float)
     parser.add_argument("--gamma", type=float)
+    parser.add_argument("--logit-l2-coef", type=float, default=0.0)
+    parser.add_argument("--eval-at-start", action="store_true")
     parser.add_argument("--entropy-coef", type=float)
     parser.add_argument("--critic-warmup-updates", type=int)
     parser.add_argument("--sil-max-adv", type=float)
@@ -889,6 +899,8 @@ def main(argv=None):
         not math.isfinite(opts.sil_max_adv) or opts.sil_max_adv <= 0
     ):
         parser.error("--sil-max-adv must be finite and positive")
+    if not math.isfinite(opts.logit_l2_coef) or opts.logit_l2_coef < 0:
+        parser.error("--logit-l2-coef must be finite and nonnegative")
     if opts.entropy_coef is not None and (
         not math.isfinite(opts.entropy_coef) or opts.entropy_coef < 0
     ):
