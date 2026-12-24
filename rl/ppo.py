@@ -166,6 +166,13 @@ def legal_logit_l2(logits, mask):
     return (legal.square().sum(-1) / mask.sum(-1).clamp_min(1)).mean()
 
 
+def legal_logit_mean_l2(logits, mask):
+    """Penalize the common legal offset with equal gradients across legal slots."""
+    denom = mask.sum(-1).clamp_min(1)
+    mean_legal = logits.masked_fill(~mask, 0.0).sum(-1) / denom
+    return mean_legal.square().mean()
+
+
 def frontline_stats(obs):
     """Return active decision count and frontline share over public rollout rows."""
     # Minimal diagnostic environments may omit entity observations entirely.
@@ -642,6 +649,7 @@ class PPO:
         *,
         critic_warmup=False,
         logit_l2_coef=0.0,
+        logit_mean_l2_coef=0.0,
     ):
         import torch
         from torch.distributions import Categorical
@@ -650,6 +658,8 @@ class PPO:
         self.kl_stopped = False
         self.kl_batches_completed = 0
         self.logit_l2_loss = 0.0
+        self.logit_mean_l2_loss = 0.0
+        mean_penalties = []
         penalties = []
         self.kl_batches_total = epochs * (
             (len(targets[0]) + MINIBATCH_SIZE - 1) // MINIBATCH_SIZE
@@ -682,11 +692,17 @@ class PPO:
                     penalty = legal_logit_l2(logits, x["action_mask"])
                     loss = loss + logit_l2_coef * penalty
                     penalties.append(penalty.detach())
+                if logit_mean_l2_coef > 0:
+                    penalty = legal_logit_mean_l2(logits, x["action_mask"])
+                    loss = loss + logit_mean_l2_coef * penalty
+                    mean_penalties.append(penalty.detach())
                 self.optimize(loss)
                 # Count processed batches, excluding the one rejected by KL.
                 self.kl_batches_completed += 1
             if self.kl_stopped:
                 break
+        if mean_penalties:
+            self.logit_mean_l2_loss = torch.stack(mean_penalties).mean().item()
         if penalties:
             self.logit_l2_loss = torch.stack(penalties).mean().item()
         self.iteration += 1
@@ -843,11 +859,15 @@ class PPO:
                 + (32 * 4 * 128 + 2 * 384 + 64 if self.arch == "v2" else 0)
                 + (
                     289 * 94 + 6 * 32 * 59
-                    if self.arch in ("v3", "v4", "v5", "v6", "v7")
+                    if self.arch in ("v3", "v4", "v5", "v6", "v7", "v8")
                     else 0
                 )
-                + (32 * (13 + 2 * 32) + 256 + 128 if self.arch in ("v6", "v7") else 0)
-                + (18 * 32 * 59 if self.arch == "v7" else 0)
+                + (
+                    32 * (13 + 2 * 32) + 256 + 128
+                    if self.arch in ("v6", "v7", "v8")
+                    else 0
+                )
+                + (18 * 32 * 59 if self.arch in ("v7", "v8") else 0)
             ),
         }
 
@@ -958,11 +978,14 @@ def train(
     logit_l2_coef=0.0,
     eval_at_start=False,
     v06=None,
+    logit_mean_l2_coef=0.0,
 ):
     import torch
 
     if not np.isfinite(logit_l2_coef) or logit_l2_coef < 0:
         raise ValueError("logit_l2_coef must be finite and nonnegative")
+    if not np.isfinite(logit_mean_l2_coef) or logit_mean_l2_coef < 0:
+        raise ValueError("logit_mean_l2_coef must be finite and nonnegative")
     if entropy_coef is not None and (not np.isfinite(entropy_coef) or entropy_coef < 0):
         raise ValueError("entropy_coef must be finite and nonnegative")
     if type(critic_warmup_updates) is not int or critic_warmup_updates < 0:
@@ -1085,6 +1108,8 @@ def train(
             )
         if previous.get("logit_l2_coef", 0.0) != logit_l2_coef:
             raise ValueError("Resume requires matching logit_l2_coef")
+        if previous.get("logit_mean_l2_coef", 0.0) != logit_mean_l2_coef:
+            raise ValueError("Resume requires matching logit_mean_l2_coef")
         validate_resume_objective(
             previous, stage, mode, bootstrap_on_truncation, entropy_coef
         )
@@ -1357,6 +1382,7 @@ def train(
                 target_kl=target_kl,
                 critic_warmup=critic_warmup,
                 logit_l2_coef=logit_l2_coef,
+                logit_mean_l2_coef=logit_mean_l2_coef,
             )
             imitation = (
                 0.0
@@ -1460,7 +1486,9 @@ def train(
                 best_iteration=best_iteration,
                 initial_ppo_fitness=initial_fitness,
                 logit_l2_coef=logit_l2_coef,
+                logit_mean_l2_coef=logit_mean_l2_coef,
                 logit_l2_loss=agent.logit_l2_loss,
+                logit_mean_l2_loss=agent.logit_mean_l2_loss,
                 **agent.rollout_logits,
                 evaluated=evaluated,
                 eval_interval=eval_interval,
@@ -1677,7 +1705,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--arch",
-        choices=("v1", "v2", "v3", "v4", "v5", "v6", "v7"),
+        choices=("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8"),
         help="Default v1 for new runs, otherwise inferred from checkpoint",
     )
     parser.add_argument(
@@ -1731,6 +1759,7 @@ if __name__ == "__main__":
         "--eval-policy", choices=["greedy", "stochastic"], default="stochastic"
     )
     parser.add_argument("--logit-l2-coef", type=float, default=0.0)
+    parser.add_argument("--logit-mean-l2-coef", type=float, default=0.0)
     parser.add_argument("--eval-at-start", action="store_true")
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")

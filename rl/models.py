@@ -396,6 +396,36 @@ class SymmetricRangedHybridPolicy(InvariantCriticHybridPolicy):
         return self.ranged(torch.cat((local, torch.cat(chunks, 1)), -1))
 
 
+class SplitRangedContextHybridPolicy(SymmetricRangedHybridPolicy):
+    """Encode all ranged targets independently of MOVE's context projection."""
+
+    arch = "v8"
+
+    def __init__(self):
+        super().__init__()
+        self.ranged_context = nn.Sequential(nn.Linear(24 + 3, 32), nn.SiLU())
+
+    def _ranged_logits(self, local, move_pooled, *entities):
+        emb, offset, dist, valid, city_count = entities
+        chunks = []
+        # Match public MOVE geometry, recomputing even ring one in six-target chunks.
+        for targets in self.ranged_offsets.split(6):
+            after = _distance(offset[:, None] - targets[:, None])
+            geometry = torch.stack(
+                (
+                    after - dist[:, None],
+                    (after == 0).float(),
+                    (1 / (1 + dist[:, None])).expand_as(after),
+                ),
+                -1,
+            )
+            context = self.ranged_context(
+                torch.cat((emb[:, None].expand(-1, len(targets), -1, -1), geometry), -1)
+            )
+            chunks.append(torch.cat(self._pool_context(context, valid, city_count), -1))
+        return self.ranged(torch.cat((local, torch.cat(chunks, 1)), -1))
+
+
 def build_policy(arch: str = "v1") -> nn.Module:
     if arch == "v1":
         return Policy()
@@ -411,4 +441,6 @@ def build_policy(arch: str = "v1") -> nn.Module:
         return InvariantCriticHybridPolicy()
     if arch == "v7":
         return SymmetricRangedHybridPolicy()
+    if arch == "v8":
+        return SplitRangedContextHybridPolicy()
     raise ValueError(f"Unknown policy architecture: {arch!r}")
