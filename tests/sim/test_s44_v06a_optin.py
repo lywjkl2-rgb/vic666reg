@@ -96,7 +96,8 @@ def test_defaults_leave_no_trace_in_config_state_or_tag() -> None:
         Civ6EraEnv({"stage": "medieval", **V06_DEFAULTS}),
     )
     assert plain.config == explicit.config and not set(V06_DEFAULTS) & set(plain.config)
-    assert plain.v06 == explicit.v06 == V06_DEFAULTS
+    assert plain.v06 == explicit.v06
+    assert plain.v06.items() <= V06_DEFAULTS.items()  # S47 keys appear only when on
     obs, _ = plain.reset(seed=3)
     obs2, _ = explicit.reset(seed=3)
     assert _play(plain, obs, VICRandomPolicy(3), 400) == _play(

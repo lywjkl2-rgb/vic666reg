@@ -98,7 +98,10 @@ V06_DEFAULTS: dict[str, Any] = {
     "continue_after_capital": False,   # the first captured capital does not end the game (S43 §2, fixes of §2.2)
     "victory_capitals": "all",         # with continue_after_capital: original capitals to hold (1.. or "all")
     "timeout_reward_mode": "sparse",   # "sparse" = 0.0; "yield_gap" = one terminal empire-yield gap (S43 §2.4)
+    "conquest_edge_fixes": False,      # S47: capture score once per city, eliminations and their fog (S45 §3)
+    "rome_capture_effects": False,     # S47: trading post + capital road for captured cities (S45 §4.2)
 }
+_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects")  # in ``env.v06`` only when switched on
 TIMEOUT_REWARD_MODES = ("sparse", "yield_gap")
 YIELD_GAP_BETA = 0.5  # |R_T| <= 0.5: loss (-1) < time-out < victory (+1)
 
@@ -177,9 +180,12 @@ def _dec(d: dict[str, Any]) -> np.ndarray:
 
 
 def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
-    """Pop the S44 opt-in rule keys from ``cfg``, validate them and return all four normalised values."""
+    """Pop the S44 opt-in rule keys from ``cfg``, validate them and return the normalised values.
+
+    The four v0.6a keys are always returned, the S47 (b1) ones only when switched on.
+    """
     opt = {k: cfg.pop(k, v) for k, v in V06_DEFAULTS.items()}
-    for k in ("ai_noncapital_walls", "continue_after_capital"):
+    for k in ("ai_noncapital_walls", "continue_after_capital", *_V06B_KEYS):
         if not isinstance(opt[k], (bool, np.bool_)):
             raise ValueError(f"{k} must be a bool, got {opt[k]!r}")  # noqa: TRY004 (config errors are ValueError)
         opt[k] = bool(opt[k])
@@ -201,7 +207,7 @@ def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
     if opt["timeout_reward_mode"] != "sparse" and cfg["reward_mode"] == "stage1_neutral_end":
         raise ValueError("timeout_reward_mode='yield_gap' and reward_mode='stage1_neutral_end' both define the "
                          "time-out reward")
-    return opt
+    return {k: v for k, v in opt.items() if v or k not in _V06B_KEYS}
 
 
 def _int_keys(d: dict[str, Any]) -> dict[int, Any]:
@@ -245,7 +251,7 @@ class Civ6EraEnv:
         self.medieval = self.stage == "medieval"
         self.rules = load_rules(cfg["data_dir"], cfg["game_speed"], cfg["difficulty"], cfg["map_size"], self.stage)
         self.max_turns = int(cfg["max_turns"])
-        self.v06 = _v06_options(cfg, int(self.rules.map_preset["major_civs"]))  # S44: all four, defaults included
+        self.v06 = _v06_options(cfg, int(self.rules.map_preset["major_civs"]))  # S44 (see there)
         on = {k: v for k, v in self.v06.items() if v != V06_DEFAULTS[k]}
         cfg.update(on)  # only what is switched on becomes part of the config / state
         self.contract_version = CONTRACT_VERSION_V06 if on else CONTRACT_VERSION
@@ -269,7 +275,8 @@ class Civ6EraEnv:
         snap = (options or {}).get("snapshot")
         self.world = World(self.rules, self.max_turns, ai_noncapital_walls=self.v06["ai_noncapital_walls"],
                            continue_after_capital=self.v06["continue_after_capital"],
-                           track_yield_gap=self.v06["timeout_reward_mode"] == "yield_gap")
+                           track_yield_gap=self.v06["timeout_reward_mode"] == "yield_gap",
+                           **{k: True for k in _V06B_KEYS if k in self.v06})
         if snap is not None:
             self._restore(snap)
             if self.world.track_yield_gap and (options or {}).get("restart_yield_gap"):
@@ -399,8 +406,9 @@ class Civ6EraEnv:
             if k in cfg and cfg[k] != self.config[k]:
                 raise ValueError(f"snapshot config mismatch for {k!r}: {cfg[k]!r} != {self.config[k]!r}")
         for k, default in V06_DEFAULTS.items():  # S44: a pool taken under other opt-in rules is refused
-            if cfg.get(k, default) != self.v06[k]:
-                raise ValueError(f"snapshot config mismatch for {k!r}: {cfg.get(k, default)!r} != {self.v06[k]!r}")
+            have, want = cfg.get(k, default), self.v06.get(k, default)
+            if have != want:
+                raise ValueError(f"snapshot config mismatch for {k!r}: {have!r} != {want!r}")
         w = self._w()
         if w.track_yield_gap:
             w.yield_gap = snap["yield_gap"]
@@ -853,11 +861,11 @@ class Civ6EraEnv:
             d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
             rows.append((0 if f[0] else 1, d, f, -1))
         foreign: list[tuple[int, int, list[float], int]] = []
-        live = None if w.continue_after_capital else w.cities
+        live = None if w.fog_city_memory else w.cities
         for cid in sorted(w.known_cities):
             kc = w.known_cities[cid]
-            # S44 (FoW): with continue_after_capital the memory alone decides (it never holds an own city), so a
-            # city razed out of sight does not vanish from the observation
+            # S44 (FoW): with continue_after_capital (S47: or conquest_edge_fixes) the memory alone decides (it never
+            # holds an own city), so a city razed out of sight does not vanish from the observation
             if live is not None and (cid not in live or live[cid]["owner"] == PLAYER):
                 continue
             f = [
