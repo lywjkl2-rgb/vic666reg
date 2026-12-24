@@ -62,6 +62,7 @@
     "city.wall_damage.bombard_vs_units_penalty",
     "ai_behaviour.medieval",
     "ai_behaviour.noncapital_walls",
+    "peace_treaty",
     "difficulty.EMPEROR.ai_combat_xp_bonus",
     "difficulty.EMPEROR.ai_free_boosts",
     "difficulty.EMPEROR.ai_classical_capital_walls",
@@ -603,6 +604,13 @@
       "ancient_walls_turn": {"PRINCE": null, "KING": 50, "EMPEROR": 45, "DEITY": 40},
       "medieval_walls_turn": {"PRINCE": null, "KING": null, "EMPEROR": null, "DEITY": 70}
     }
+  },
+  "peace_treaty": {
+    "_note": "S48 (S45 §1.4 / §5.3 #3), used only with config peace_treaty=true. Turns are game turns, no online-speed correction (⚠️ 확인 필요). min_war_turns: turns after the declaration before a proposal is legal; truce_turns: turns after a treaty in which neither side may declare war; refusal_cooldown_turns: turns after a refusal before the same civ can be asked again. An AI refuses while its military strength is >= ai_behaviour.war_superiority_ratio times the player's.",
+    "_sources": "https://www.civilopedia.net/en-US/gathering-storm/concepts/combat_4/ (a war ends by treaty or elimination); turn counts from search excerpts of https://civilization.fandom.com/wiki/Diplomacy_(Civ6), not verified; refusal cooldown and acceptance rule are simulator proposals",
+    "min_war_turns": 10,
+    "truce_turns": 10,
+    "refusal_cooldown_turns": 5
   },
   "gold": {
     "min_gold": 0.0,

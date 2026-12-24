@@ -72,6 +72,7 @@ A_POLICY = 78       # 78..85
 A_PANTHEON = 86     # 86..91
 A_RESERVED = 92     # 92..95 (CONTRACT v0.1.x: always False)
 A_FARM_HILLS = 92   # CONTRACT v0.2, PH_UNIT
+A_PEACE = 92        # S48 opt-in peace_treaty, PH_CITY (same index as A_FARM_HILLS, other phase)
 A_DECLARE_WAR = 93  # CONTRACT v0.2, PH_CITY
 A_CITY_STRIKE = 94  # CONTRACT v0.2, PH_CITY
 A_UPGRADE = 95      # CONTRACT v0.2, PH_UNIT
@@ -100,8 +101,9 @@ V06_DEFAULTS: dict[str, Any] = {
     "timeout_reward_mode": "sparse",   # "sparse" = 0.0; "yield_gap" = one terminal empire-yield gap (S43 §2.4)
     "conquest_edge_fixes": False,      # S47: capture score once per city, eliminations and their fog (S45 §3)
     "rome_capture_effects": False,     # S47: trading post + capital road for captured cities (S45 §4.2)
+    "peace_treaty": False,             # S48: propose peace with action 92 in PH_CITY, truces (S45 §1.4)
 }
-_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects")  # in ``env.v06`` only when switched on
+_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects", "peace_treaty")  # in ``env.v06`` only when switched on
 TIMEOUT_REWARD_MODES = ("sparse", "yield_gap")
 YIELD_GAP_BETA = 0.5  # |R_T| <= 0.5: loss (-1) < time-out < victory (+1)
 
@@ -182,7 +184,7 @@ def _dec(d: dict[str, Any]) -> np.ndarray:
 def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
     """Pop the S44 opt-in rule keys from ``cfg``, validate them and return the normalised values.
 
-    The four v0.6a keys are always returned, the S47 (b1) ones only when switched on.
+    The four v0.6a keys are always returned, the S47 / S48 (b1, b2) ones only when switched on.
     """
     opt = {k: cfg.pop(k, v) for k, v in V06_DEFAULTS.items()}
     for k in ("ai_noncapital_walls", "continue_after_capital", *_V06B_KEYS):
@@ -498,9 +500,11 @@ class Civ6EraEnv:
         return False
 
     def _city_v02_decision(self, ct: dict[str, Any], first_city: bool) -> bool:
-        """v0.2: a city is also visited for a manual strike (94); the first city also offers war (93)."""
+        """v0.2: a city is also visited for a manual strike (94); the first city also offers war (93)
+        and, with S48 ``peace_treaty``, peace (92)."""
         w = self._w()
-        return w.strike_target(ct) is not None or (first_city and w.can_declare_war())
+        return w.strike_target(ct) is not None \
+            or (first_city and (w.can_declare_war() or bool(w.peace_candidates())))
 
     def _advance(self, collect: list[dict[str, Any]]) -> None:
         w = self._w()
@@ -589,7 +593,9 @@ class Civ6EraEnv:
             m[A_BUY:A_BUY + 6] = self._buy_mask(ct)
             if self.classical:
                 own = w.owner_alive_cities(PLAYER)
-                m[A_DECLARE_WAR] = bool(own) and own[0] == ct["id"] and w.can_declare_war()
+                first_city = bool(own) and own[0] == ct["id"]
+                m[A_PEACE] = first_city and bool(w.peace_candidates())
+                m[A_DECLARE_WAR] = first_city and w.can_declare_war()
                 m[A_CITY_STRIKE] = w.strike_target(ct) is not None
         elif ph == PH_UNIT:
             u = w.units[self.active_unit]
@@ -652,6 +658,8 @@ class Civ6EraEnv:
                 ct["visited"] = True
             elif a == A_DECLARE_WAR:
                 w.declare_war_nearest(ct["r"], ct["c"])
+            elif a == A_PEACE:
+                w.propose_peace_nearest(ct["r"], ct["c"])
             elif a == A_CITY_STRIKE:
                 w.city_strike(ct)
                 w.refresh_vision()
@@ -1026,6 +1034,7 @@ class Civ6EraEnv:
             "classical_era_score": int(p["classical_era_score"] if p["era"] >= 2 else
                                        (p["era_score"] if p["era"] >= 1 else 0)),
             **({"medieval_era_score": int(p["era_score"] if p["era"] >= 2 else 0)} if self.medieval else {}),
+            **({k: int(p[k]) for k in ("peace_count", "peace_refusals", "war_turns")} if w.peace_treaty else {}),
         }
 
     def behavior_descriptor(self) -> list[float]:

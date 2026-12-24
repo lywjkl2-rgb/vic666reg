@@ -120,7 +120,8 @@ class World:
     # ------------------------------------------------------------------ setup
     def __init__(self, rules: Rules, max_turns: int, *, ai_noncapital_walls: bool = False,
                  continue_after_capital: bool = False, track_yield_gap: bool = False,
-                 conquest_edge_fixes: bool = False, rome_capture_effects: bool = False) -> None:
+                 conquest_edge_fixes: bool = False, rome_capture_effects: bool = False,
+                 peace_treaty: bool = False) -> None:
         self.r = rules
         # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
         self.ai_noncapital_walls = bool(ai_noncapital_walls)
@@ -129,8 +130,10 @@ class World:
         # ---- S47 (S45 §5.1 b1) opt-in rules, off by default as well ----
         self.conquest_edge_fixes = bool(conquest_edge_fixes)
         self.rome_capture_effects = bool(rome_capture_effects)
-        # S44 / S47 (FoW): foreign cities are shown from memory alone, a razing out of sight is not revealed
-        self.fog_city_memory = self.continue_after_capital or self.conquest_edge_fixes
+        # ---- S48 (S45 §5.1 b2) opt-in rule, off by default as well ----
+        self.peace_treaty = bool(peace_treaty)
+        # S44 / S47 / S48 (FoW): foreign cities are shown from memory alone, a razing out of sight is not revealed
+        self.fog_city_memory = self.continue_after_capital or self.conquest_edge_fixes or self.peace_treaty
         # hidden running yield totals of the majors since t0 (terminal reward only, never in obs / info)
         self.yield_gap: dict[str, Any] | None = None
         pre = rules.map_preset
@@ -368,6 +371,11 @@ class World:
             self.p["capture_moment_cities"] = []  # city ids whose capture already paid its era score
             for pl in self.players[1:self.BARB]:
                 pl["defeat_known"] = not pl["alive"]  # public side of ``alive``
+        if self.peace_treaty:  # S48: likewise state keys of the option only
+            self.p.update(peace_count=0, peace_refusals=0, war_turns=0)
+            for pl in self.players[1:self.n_major]:
+                # turn of the last declaration / first turn a war / a proposal is possible again
+                pl.update(war_since=-1, truce_until=0, peace_retry=0)
         self._recompute_tile_yields()
 
         # ---- spawn starting units ----
@@ -2495,6 +2503,8 @@ class World:
             self._units_heal_reset(pid)
         self._units_heal_reset(self.BARB)
 
+        if self.peace_treaty and any(pl["at_war"] and self._publicly_alive(pl) for pl in self.players[1:self.n_major]):
+            self.p["war_turns"] += 1  # metric only: turns that end at war with at least one major
         ended = self.turn
         self.turn += 1
         for city in self.cities.values():
@@ -2665,11 +2675,18 @@ class World:
         city["struck"] = True
         self._strike(city, target)
 
+    def _publicly_alive(self, pl: dict[str, Any]) -> bool:
+        # S47: a civ eliminated out of sight still counts (``defeat_known`` exists with the option only)
+        return bool(pl["alive"] or not pl.get("defeat_known", True))
+
+    def _in_truce(self, pl: dict[str, Any]) -> bool:
+        return bool(self.turn < pl.get("truce_until", 0))  # S48: the key exists with ``peace_treaty`` only
+
     def declare_war_candidates(self) -> list[int]:
-        # S47: a civ eliminated out of sight stays a candidate (``defeat_known`` exists with the option only)
         return [pid for pid in range(1, self.n_major)
-                if (self.players[pid]["alive"] or not self.players[pid].get("defeat_known", True))
-                and self.players[pid]["met"] and not self.players[pid]["at_war"]]
+                if self._publicly_alive(self.players[pid])
+                and self.players[pid]["met"] and not self.players[pid]["at_war"]
+                and not self._in_truce(self.players[pid])]
 
     def can_declare_war(self) -> bool:
         return self.classical and self.p["declared_turn"] != self.turn and bool(self.declare_war_candidates())
@@ -2679,16 +2696,59 @@ class World:
 
         Distance uses only public memory (last-seen cities of that civ); civs with no seen city rank last.
         """
-        def key(pid: int) -> tuple[int, int]:
-            ds = [hex_dist(kc["r"] - r, kc["c"] - c) for kc in self.known_cities.values() if kc["owner"] == pid]
-            return (min(ds) if ds else 10 ** 6, pid)
-
-        pid = min(self.declare_war_candidates(), key=key)
-        self.players[pid]["at_war"] = True
+        pid = self._nearest_remembered(self.declare_war_candidates(), r, c)
+        self._start_war(pid)
         self.p["wars_declared"] += 1
         self.p["declared_turn"] = self.turn
         self._assign_war_raiders(pid)
         return pid
+
+    def _nearest_remembered(self, pids: list[int], r: int, c: int) -> int:
+        """The civ with the nearest remembered city (public ``known_cities`` only); ties: lowest id."""
+        def key(pid: int) -> tuple[int, int]:
+            ds = [hex_dist(kc["r"] - r, kc["c"] - c) for kc in self.known_cities.values() if kc["owner"] == pid]
+            return (min(ds) if ds else 10 ** 6, pid)
+
+        return min(pids, key=key)
+
+    def _start_war(self, pid: int) -> None:
+        self.players[pid]["at_war"] = True
+        if self.peace_treaty:
+            self.players[pid]["war_since"] = self.turn
+
+    # ------------------------------------------------- S48 (S45 §1.4, §5.1 b2) opt-in peace treaties
+    def peace_candidates(self) -> list[int]:
+        """Majors the player may ask for peace now. Public facts only: the war, its length, the last refusal.
+
+        Neither the chance of a refusal nor an elimination out of sight shows here.
+        """
+        if not self.peace_treaty:
+            return []
+        first = self.turn - int(self.C["peace_treaty"]["min_war_turns"])  # latest declaration old enough
+        return [pid for pid in range(1, self.n_major)
+                if self.players[pid]["at_war"] and self.players[pid]["war_since"] <= first
+                and self.players[pid]["peace_retry"] <= self.turn and self._publicly_alive(self.players[pid])]
+
+    def propose_peace_nearest(self, r: int, c: int) -> bool:
+        """Action 92 in PH_CITY: ask the nearest :meth:`peace_candidates` civ for peace; True = accepted.
+
+        No random draw: the AI refuses while it is militarily superior (the ``_ai_war_check`` test). A civ that was
+        eliminated out of sight always refuses: observation, mask and cooldown are those of a superior living one.
+        (Not hidden: refusing a player far stronger than any AI could be is itself a hint, see S48 report §3.)
+        """
+        rule = self.C["peace_treaty"]
+        pid = self._nearest_remembered(self.peace_candidates(), r, c)
+        pl = self.players[pid]
+        if not pl["alive"] or self._ai_superior(pid):
+            pl["peace_retry"] = self.turn + int(rule["refusal_cooldown_turns"])
+            self.p["peace_refusals"] += 1
+            return False
+        pl.update(at_war=False, war_since=-1, truce_until=self.turn + int(rule["truce_turns"]))
+        self.p["peace_count"] += 1
+        for u in self.units_of(pid).values():  # the raiders stand down
+            if u["role"] == "war":
+                u["role"] = ""
+        return True
 
     def upgrade_cost(self, old_item: int, new_item: int) -> float:
         """Civ6 GS (CONTRACT v0.2.1): (2 * (new_cost_std - old_cost_std) + 10) * speed_multiplier."""
@@ -2995,17 +3055,19 @@ class World:
     def _ai_war_check(self, pid: int, cap_pos: tuple[int, int]) -> None:
         ab = self.C["ai_behaviour"]
         pl = self.players[pid]
-        if pl["at_war"] or not pl["met"] or self.turn < int(ab["war_min_turn"]):
+        if pl["at_war"] or not pl["met"] or self.turn < int(ab["war_min_turn"]) or self._in_truce(pl):
             return
         target = self._nearest_player_city(cap_pos[0], cap_pos[1])
         if target is None or hex_dist(target[0] - cap_pos[0], target[1] - cap_pos[1]) > int(ab["war_capital_distance"]):
             return
-        ai_mil = self.owner_military_strength(pid)
-        superior = ai_mil >= float(ab["war_superiority_ratio"]) * self.military_strength()
-        chance = float(ab["war_declare_chance_superior"] if superior else ab["war_declare_chance"])
+        chance = float(ab["war_declare_chance_superior"] if self._ai_superior(pid) else ab["war_declare_chance"])
         if self.rng.random() < chance:
-            pl["at_war"] = True
+            self._start_war(pid)
             self._assign_war_raiders(pid)
+
+    def _ai_superior(self, pid: int) -> bool:
+        ratio = float(self.C["ai_behaviour"]["war_superiority_ratio"])
+        return self.owner_military_strength(pid) >= ratio * self.military_strength()
 
     def owner_military_strength(self, pid: int) -> float:
         """Sum of base strengths of an AI's military units (incl. Deity combat bonus)."""
