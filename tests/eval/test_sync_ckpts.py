@@ -220,6 +220,7 @@ def test_kaggle_eval_v06_passthrough_opt_in(
     assert "--continue-after-capital" not in out_default
     assert "--conquest-edge-fixes" not in out_default
     assert "--peace-treaty" not in out_default
+    assert "--loyalty" not in out_default
     assert "--victory-capitals" not in out_default
 
     with mock.patch.object(
@@ -239,6 +240,7 @@ def test_kaggle_eval_v06_passthrough_opt_in(
                 "--conquest-edge-fixes",
                 "--rome-capture-effects",
                 "--peace-treaty",
+                "--loyalty",
                 "--dry-run",
             ]
         )
@@ -252,6 +254,7 @@ def test_kaggle_eval_v06_passthrough_opt_in(
         "--conquest-edge-fixes",
         "--rome-capture-effects",
         "--peace-treaty",
+        "--loyalty",
     ):
         assert flag in out_v06
 

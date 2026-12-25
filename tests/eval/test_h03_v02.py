@@ -36,7 +36,7 @@ def test_vic_classic_defends_against_ai_war_rush_and_supports_v02_actions() -> N
     # 1) Active AI war -> city prioritizes Walls(13) when queue empty
     obs_c = _blank_obs(phase=4)
     obs_c["global"][24] = 1.0 / 7.0  # at war with 1 AI civ
-    obs_c["action_mask"][ACT_CITY_PROD_START + 0] = True   # Scout
+    obs_c["action_mask"][ACT_CITY_PROD_START + 0] = True  # Scout
     obs_c["action_mask"][ACT_CITY_PROD_START + 13] = True  # Ancient Walls
     assert policy.select_action(obs_c) == ACT_CITY_PROD_START + 13
 
@@ -53,8 +53,8 @@ def test_vic_classic_defends_against_ai_war_rush_and_supports_v02_actions() -> N
     obs_u["cities"][0, 4] = 0.0  # rel_dq = 0 (unit on capital)
     obs_u["cities"][0, 5] = 0.0  # rel_dr = 0
     obs_u["units_mask"][0] = True
-    obs_u["units"][0, 0] = 1.0   # active
-    obs_u["units"][0, 5] = 1.0   # melee class (index 2+3=5)
+    obs_u["units"][0, 0] = 1.0  # active
+    obs_u["units"][0, 5] = 1.0  # melee class (index 2+3=5)
     obs_u["units"][0, 11] = 1.0  # full HP
     obs_u["action_mask"][ACT_MOVE_START : ACT_MOVE_START + 6] = True
     obs_u["action_mask"][ACT_FORTIFY] = True
@@ -111,3 +111,28 @@ def test_contract_checker_v02_allows_slots_92_to_95_and_checks_v02_metrics() -> 
         "legions_trained": 3,
     }
     assert validate_info(info_v02, episode_done=True, contract_version="0.2") == []
+    assert validate_info(info_v02, episode_done=True, contract_version="0.4") == []
+    assert validate_info(info_v02, episode_done=True, contract_version="0.6") == []
+
+
+def test_contract_checker_v06_cities_columns_20_fow() -> None:
+    obs = _blank_obs(phase=4)
+    obs["action_mask"][0] = True
+    obs["cities"] = np.zeros((8, 20), dtype=np.float32)
+    obs["cities_mask"][0] = True
+    obs["cities"][0, 1] = 1.0  # own city
+    obs["cities"][0, 16] = 0.85  # loyalty
+    obs["cities"][0, 17] = -0.25  # loyalty_delta
+    obs["cities_mask"][1] = True
+    obs["cities"][1, 1] = 0.0  # foreign city
+    obs["cities"][1, 19] = 1.0  # public diplo (at war)
+    assert validate_observation(obs, contract_version="0.6", cities_columns=20) == []
+    # Foreign private loyalty/amenity cols 16..18 must stay 0
+    obs["cities"][1, 16] = 0.5
+    errs = validate_observation(obs, contract_version="0.6", cities_columns=20)
+    assert any("columns 16..18" in e for e in errs)
+    # Invalid column count rejected
+    assert any(
+        "Unsupported cities_columns" in e
+        for e in validate_observation(obs, contract_version="0.6", cities_columns=18)
+    )

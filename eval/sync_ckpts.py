@@ -532,6 +532,7 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
         "conquest_edge_fixes",
         "rome_capture_effects",
         "peace_treaty",
+        "loyalty",
     ):
         if getattr(args, flag, False):
             eval_cmd.append("--" + flag.replace("_", "-"))
@@ -791,7 +792,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_kag.add_argument(
         "--peace-treaty",
         action="store_true",
-        help="Opt-in S48 b2 flag (forwarded to rl.eval_compare; requires A49)",
+        help="Opt-in S48 b2 flag (forwarded to rl.eval_compare)",
+    )
+    p_kag.add_argument(
+        "--loyalty",
+        action="store_true",
+        help="Opt-in S49 b3 flag (forwarded to rl.eval_compare; requires A50)",
     )
     p_kag.add_argument("--dry-run", action="store_true")
     p_kag.set_defaults(func=cmd_kaggle_eval)

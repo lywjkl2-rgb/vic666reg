@@ -64,7 +64,11 @@ class ContractAuditReport:
 
     @property
     def overall_status(self) -> str:
-        return STATUS_FAIL if any(c.status == STATUS_FAIL for c in self.checks) else STATUS_PASS
+        return (
+            STATUS_FAIL
+            if any(c.status == STATUS_FAIL for c in self.checks)
+            else STATUS_PASS
+        )
 
     def to_markdown(self) -> str:
         lines = [
@@ -86,18 +90,24 @@ def validate_observation(
     *,
     expect_non_empty_mask: bool = True,
     contract_version: str = "0.1",
+    cities_columns: int = 16,
 ) -> list[str]:
     """Return a list of violation messages (empty list means 100% compliant)."""
     errors: list[str] = []
     if not isinstance(obs, Mapping):
         return [f"obs must be a Mapping, got {type(obs).__name__}"]
 
-    missing = set(EXPECTED_OBS_SPEC) - set(obs)
+    if cities_columns not in (16, 20):
+        return [f"Unsupported cities_columns={cities_columns!r} (expected 16 or 20)"]
+    expected_spec = dict(EXPECTED_OBS_SPEC)
+    expected_spec["cities"] = ((8, cities_columns), np.dtype(np.float32))
+
+    missing = set(expected_spec) - set(obs)
     if missing:
         errors.append(f"Missing obs keys: {sorted(missing)}")
         return errors
 
-    for key, (exp_shape, exp_dtype) in EXPECTED_OBS_SPEC.items():
+    for key, (exp_shape, exp_dtype) in expected_spec.items():
         arr = obs[key]
         if not isinstance(arr, np.ndarray):
             errors.append(f"obs['{key}'] must be np.ndarray, got {type(arr).__name__}")
@@ -120,6 +130,16 @@ def validate_observation(
         if np.any(np.abs(hidden_channels) > 1e-6):
             errors.append(
                 "Fog of War leak: unexplored local_map tiles contain non-zero values in channels 1..13"
+            )
+
+    # Fog of War invariant: foreign cities never expose private cols 16..18 (loyalty/amenity)
+    if cities_columns == 20:
+        cities = obs["cities"]
+        cmask = obs["cities_mask"]
+        foreign = cmask & (cities[:, 1] < 0.5)
+        if np.any(foreign) and np.any(np.abs(cities[foreign, 16:19]) > 1e-6):
+            errors.append(
+                "Fog of War leak: foreign city rows contain non-zero values in columns 16..18"
             )
 
     # Action mask invariants
@@ -161,7 +181,9 @@ def validate_info(
     if info.get("turn_ended"):
         summary = info.get("l2_turn_summary")
         if not isinstance(summary, Mapping):
-            errors.append("turn_ended is True but info['l2_turn_summary'] is missing/invalid")
+            errors.append(
+                "turn_ended is True but info['l2_turn_summary'] is missing/invalid"
+            )
         else:
             missing_l2 = [f for f in L2_TURN_SUMMARY_FIELDS if f not in summary]
             if missing_l2:
@@ -173,7 +195,7 @@ def validate_info(
             errors.append("Episode ended but info['episode_metrics'] is missing")
         else:
             req_keys = set(REQUIRED_EPISODE_METRIC_KEYS)
-            if contract_version.startswith(("0.2", "0.3")):
+            if contract_version.startswith(("0.2", "0.3", "0.4", "0.6")):
                 req_keys |= V02_EXTRA_EPISODE_METRIC_KEYS
             missing_m = sorted(req_keys - set(metrics))
             if missing_m:
@@ -181,7 +203,9 @@ def validate_info(
 
         bd = info.get("behavior_descriptor")
         if not isinstance(bd, (list, tuple, np.ndarray)) or len(bd) != 4:
-            errors.append("Episode ended but info['behavior_descriptor'] is not length-4")
+            errors.append(
+                "Episode ended but info['behavior_descriptor'] is not length-4"
+            )
         else:
             for idx, val in enumerate(bd):
                 fval = float(val)
