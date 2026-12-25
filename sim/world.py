@@ -121,7 +121,7 @@ class World:
     def __init__(self, rules: Rules, max_turns: int, *, ai_noncapital_walls: bool = False,
                  continue_after_capital: bool = False, track_yield_gap: bool = False,
                  conquest_edge_fixes: bool = False, rome_capture_effects: bool = False,
-                 peace_treaty: bool = False) -> None:
+                 peace_treaty: bool = False, loyalty: bool = False) -> None:
         self.r = rules
         # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
         self.ai_noncapital_walls = bool(ai_noncapital_walls)
@@ -132,8 +132,15 @@ class World:
         self.rome_capture_effects = bool(rome_capture_effects)
         # ---- S48 (S45 §5.1 b2) opt-in rule, off by default as well ----
         self.peace_treaty = bool(peace_treaty)
-        # S44 / S47 / S48 (FoW): foreign cities are shown from memory alone, a razing out of sight is not revealed
-        self.fog_city_memory = self.continue_after_capital or self.conquest_edge_fixes or self.peace_treaty
+        # ---- S49 (S45 §5.1 b3) opt-in rule, off by default as well ----
+        self.loyalty = bool(loyalty)
+        self._loy_cache: tuple[Any, ...] | None = None  # derived pressure table, see _loyalty_pressure
+        # eliminations go through _check_elimination and stay hidden in the fog (loyalty eliminates civs as well)
+        self.fog_defeat = self.conquest_edge_fixes or self.loyalty
+        # S44 / S47 / S48 / S49 (FoW): foreign cities are shown from memory alone, a razing or a change of owner out
+        # of sight is not revealed
+        self.fog_city_memory = (self.continue_after_capital or self.conquest_edge_fixes or self.peace_treaty
+                                or self.loyalty)
         # hidden running yield totals of the majors since t0 (terminal reward only, never in obs / info)
         self.yield_gap: dict[str, Any] | None = None
         pre = rules.map_preset
@@ -369,6 +376,7 @@ class World:
                 self.p[k] = v
         if self.conquest_edge_fixes:  # S47: state keys of the option, absent (no trace) when it is off
             self.p["capture_moment_cities"] = []  # city ids whose capture already paid its era score
+        if self.fog_defeat:
             for pl in self.players[1:self.BARB]:
                 pl["defeat_known"] = not pl["alive"]  # public side of ``alive``
         if self.peace_treaty:  # S48: likewise state keys of the option only
@@ -376,6 +384,8 @@ class World:
             for pl in self.players[1:self.n_major]:
                 # turn of the last declaration / first turn a war / a proposal is possible again
                 pl.update(war_since=-1, truce_until=0, peace_retry=0)
+        if self.loyalty:  # S49: metrics of the option only
+            self.p.update(loyalty_cities_lost=0, loyalty_cities_gained=0)
         self._recompute_tile_yields()
 
         # ---- spawn starting units ----
@@ -1081,6 +1091,8 @@ class World:
             city["wall_hp"] = 0  # CONTRACT v0.2.1: current wall HP pool (max = walls_hp)
         if self.medieval:
             city["last_damaged_turn"] = NEVER_DAMAGED  # CONTRACT v0.3.2
+        if self.loyalty:  # S49; occupied: taken by force and not (yet) back with its founder
+            city.update(loyalty=float(self.C["loyalty"]["start_founded"]), occupied=False)
         if is_cap:
             pl["capital"] = cid
             city["bld"].append("PALACE")
@@ -1316,11 +1328,13 @@ class World:
         if "PALACE" in city["bld"]:
             city["bld"].remove("PALACE")
         city["routes"] = []
+        if self.loyalty:
+            city.update(loyalty=float(self.C["loyalty"]["start_captured"]), occupied=new_owner != city["orig_owner"])
         if old == PLAYER or new_owner == PLAYER:
             self.yields_dirty = True
         if not self.owner_alive_cities(old) and old != PLAYER:
             self.players[old]["alive"] = False
-        if self.conquest_edge_fixes:
+        if self.fog_defeat:
             self._check_elimination(old, seen=new_owner == PLAYER or bool(self.visible[city["r"], city["c"]]))
         if self.continue_after_capital:
             self._after_city_lost(old)
@@ -1334,15 +1348,20 @@ class World:
 
     # ------------------------------------------------- S47 (S45 §5.1 b1) opt-in conquest fixes
     def _check_elimination(self, old: int, seen: bool) -> None:
-        """``conquest_edge_fixes``: a major AI / city-state without a city is eliminated, its units leave the map.
+        """``conquest_edge_fixes`` / ``loyalty``: a major AI / city-state without a city is eliminated, its units
+        leave the map.
 
         ``seen``: the player took the last city or watched it being razed. Only then the defeat is public
         (``defeat_known``) and the war with it ends; otherwise the diplomatic state the player sees stays as it was.
+        S49: with ``peace_treaty`` the military strength at that moment is kept (``defeat_mil``), so that a peace
+        proposal is still answered by the rule for living civs (S48 report §3, option 1).
         """
         if old == PLAYER or self.owner_alive_cities(old):
             return
         pl = self.players[old]
         pl["alive"] = False
+        if self.peace_treaty and not seen and old < self.n_major:
+            pl["defeat_mil"] = self.owner_military_strength(old)
         for uid in self.owner_units(old):  # not kills: no enemies_killed, no events
             self.remove_unit(uid)
         if seen:
@@ -1435,10 +1454,120 @@ class World:
             self.known_cities.pop(city["id"], None)
         if old == PLAYER:
             self.yields_dirty = True
-        if self.conquest_edge_fixes:
+        if self.fog_defeat:
             self._check_elimination(old, seen=bool(self.visible[city["r"], city["c"]]))
         if self.continue_after_capital:
             self._after_city_lost(old)
+
+    # ------------------------------------------------- S49 (S45 §1.1, §5.1 b3) opt-in loyalty
+    def _loyalty_pressure(self) -> dict[int, tuple[float, float, int]]:
+        """City id -> (domestic pressure, foreign pressure, major with the highest foreign pressure or -1).
+
+        Cities of majors only: city-states neither exert nor feel pressure. Exact integer arithmetic (no BLAS, no
+        summation order), so the table is the same on every machine. Memoised on exactly its inputs.
+        """
+        key = (self.p["age"], [(cid, ct["owner"], ct["pop"], ct["capital"]) for cid, ct in self.cities.items()])
+        if self._loy_cache is not None and self._loy_cache[0] == key:
+            return self._loy_cache[1]
+        cts = [ct for ct in self.cities.values() if ct["owner"] < self.n_major]
+        rule = self.C["loyalty"]
+        rng_ = int(rule["pressure_range"])
+        # per citizen in half points: base 1, +1 in the capital, +-0.5 for the player's golden / dark age
+        # (AI majors have no age in this simulator)
+        half = np.array([ct["pop"] * (2 * int(rule["citizen_pressure"]) + 2 * int(rule["capital_citizen_bonus"])
+                                      * int(ct["capital"])
+                                      + (int(self.p["age"]) if ct["owner"] == PLAYER else 0)) for ct in cts],
+                        dtype=np.int64)
+        r = np.array([ct["r"] for ct in cts], dtype=np.int64)
+        c = np.array([ct["c"] for ct in cts], dtype=np.int64)
+        dr, dc = r[:, None] - r, c[:, None] - c
+        d = (np.abs(dr) + np.abs(dc) + np.abs(dr + dc)) // 2
+        w = np.where(d <= rng_, rng_ + 1 - d, 0) * half  # 10 % less per tile: (10 - d) tenths within 9 tiles
+        owner = np.array([ct["owner"] for ct in cts], dtype=np.int64)
+        by = np.zeros((len(cts), self.n_major), dtype=np.int64)
+        for pid in set(owner.tolist()):
+            by[:, pid] = w[:, owner == pid].sum(axis=1)
+        den = 2.0 * (rng_ + 1)
+        out: dict[int, tuple[float, float, int]] = {}
+        for ct, row in zip(cts, by.tolist()):
+            dom, row[ct["owner"]] = row[ct["owner"]], 0
+            top = max(row)
+            out[ct["id"]] = (dom / den, sum(row) / den, row.index(top) if top > 0 else -1)  # ties: lowest id
+        self._loy_cache = (key, out)
+        return out
+
+    def loyalty_change(self, city: dict[str, Any], pressure: dict[int, tuple[float, float, int]] | None = None) -> float:
+        """Loyalty change per turn of a major's city in the current state, before the 0..100 bounds.
+
+        ``pressure``: the current :meth:`_loyalty_pressure`, for callers that ask for several cities."""
+        rule = self.C["loyalty"]
+        dom, foreign, _ = (self._loyalty_pressure() if pressure is None else pressure)[city["id"]]
+        cap = float(rule["pressure_change_cap"])
+        x = float(rule["pressure_scale"]) * (dom - foreign) / (min(dom, foreign) + float(rule["pressure_offset"]))
+        x = min(cap, max(-cap, x))
+        if "MONUMENT" in city["bld"]:
+            x += float(rule["monument"])
+        if city["occupied"] and self.hostile(city["owner"], city["orig_owner"]):
+            gid = self.mil.item(city["r"], city["c"])
+            if gid < 0 or self.units[gid]["owner"] != city["owner"]:  # a garrison cancels the penalty
+                x += float(rule["occupied_at_war"])
+        return x
+
+    def _loyalty_level(self, city: dict[str, Any]) -> int:
+        """Index into ``loyalty.levels``: the first level whose ``min`` the city's loyalty reaches."""
+        return next(i for i, lv in enumerate(self.C["loyalty"]["levels"]) if city["loyalty"] >= lv["min"])
+
+    def _loyalty_turn(self) -> None:
+        """End of turn: every major's city changes by :meth:`loyalty_change`, then cities at 0 change sides.
+
+        All changes come from the same state (no order effects). MVP: no Free City stage -- the city joins the major
+        with the highest foreign pressure at once; without any foreign pressure it stays at 0.
+        """
+        pressure = self._loyalty_pressure()
+        change = {cid: self.loyalty_change(self.cities[cid], pressure) for cid in pressure}
+        for cid, x in change.items():
+            ct = self.cities[cid]
+            ct["loyalty"] = min(100.0, max(0.0, ct["loyalty"] + x))
+        for cid, (_, _, to) in sorted(pressure.items()):
+            if to >= 0 and self.cities[cid]["loyalty"] <= 0.0 and self.owner_alive_cities(to):
+                self._defect_city(self.cities[cid], to)
+
+    def _defect_city(self, city: dict[str, Any], new_owner: int) -> None:
+        """A city at 0 loyalty joins ``new_owner``. Not a conquest: population, buildings and HP stay, no era score,
+        no ``captured_cities``, no conquest penalty, no Rome capture effects."""
+        old, r, c = city["owner"], city["r"], city["c"]
+        seen = PLAYER in (old, new_owner) or bool(self.visible[r, c])
+        if city["capital"]:
+            if old == PLAYER:
+                self.p["capital_lost"] = True
+            city["capital"] = False
+            self.players[old]["capital"] = -1
+        if "PALACE" in city["bld"]:
+            city["bld"].remove("PALACE")
+        rows, cols = np.nonzero(self.tile_city == city["id"])
+        self.tile_owner[rows, cols] = new_owner
+        self._vin += 1  # S10: tile_owner changed (vision input)
+        city.update(owner=new_owner, prod=-1, prog=[0.0] * 16, overflow=0.0, routes=[], occupied=False,
+                    loyalty=float(self.C["loyalty"]["start_defected"]))
+        self._city_owner_cache = None
+        for uid in sorted({int(occ[r, c]) for occ in (self.mil, self.civ, self.sup)} - {-1}):
+            u = self.units[uid]  # the old owner's units leave the city; without a free tile they disband
+            pos = self._free_tile_for(old, u["type"], r, c, int(self.C["loyalty"]["eject_radius"]))
+            if pos is None:
+                self.remove_unit(uid)
+                continue
+            self._place(u, *pos)
+            if old == PLAYER:
+                self._pop_village(u)
+        if old == PLAYER:
+            self.p["loyalty_cities_lost"] += 1
+            self._update_known_cities([city["id"]])
+        elif new_owner == PLAYER:
+            self.p["loyalty_cities_gained"] += 1
+            self.known_cities.pop(city["id"], None)
+        self.yields_dirty = True
+        self._check_elimination(old, seen)
+        self._after_city_lost(old)
 
     # -------------------------------------------------------------- yields
     def housing(self, city: dict[str, Any]) -> float:
@@ -1470,6 +1599,8 @@ class World:
         cid = city["id"]
         key = (self._tc_ver.get(cid, 0), self._yver, self._ycity_ver.get(cid, 0), city["pop"], tuple(city["bld"]),
                bool(city["routes"]), owner)
+        if self.loyalty and owner < self.n_major:
+            key += (self._loyalty_level(city), city["loyalty"] >= 100.0)
         hit = self._ayield_cache.get(cid)
         if hit is not None and hit[0] == key:
             return dict(hit[1])
@@ -1551,6 +1682,8 @@ class World:
                 sci += t[2]
                 cul += t[3]
                 faith += t[4]
+        if self.loyalty and city["loyalty"] < 100.0 and "MONUMENT" in bld:
+            cul -= float(self.C["loyalty"]["monument_culture_at_max"])  # the +1 of a city at maximum loyalty
         if "TRADING_POST" in bld:
             gold += float(self.C["rome_trajan"]["trading_post_gold"]) * (1 if city["routes"] else 0)
         if owner == PLAYER:
@@ -1581,6 +1714,10 @@ class World:
             sci *= 1.0 + float(d["ai_science_bonus"])
             cul *= 1.0 + float(d["ai_culture_bonus"])
             faith *= 1.0 + float(d["ai_faith_bonus"])
+        if self.loyalty and owner < self.n_major:
+            k = float(self.C["loyalty"]["levels"][self._loyalty_level(city)]["yields"])
+            if k != 1.0:  # food is left to the growth penalty (_grow), so it is not cut twice
+                prod, gold, sci, cul, faith = prod * k, gold * k, sci * k, cul * k, faith * k
         return {"food": food, "prod": prod, "gold": gold, "sci": sci, "cul": cul, "faith": faith,
                 "upkeep": float(self.C["yields"]["food_per_citizen"]) * city["pop"]}
 
@@ -1611,6 +1748,9 @@ class World:
         """
         if self.classical and owner == PLAYER:
             for item, tech, bld in self.slot_chain.get(slot, ()):
+                if self.loyalty and item == self.BATH and city is not None \
+                        and ("BATH" in city["bld"] or not self._fresh_water_or_mountain(city)):
+                    continue  # S49 (S45 §4.2): the slot returns to MONUMENT where no BATH is left to build
                 if self.p["tech_done"][tech] and self.has_strategic(PLAYER, item) \
                         and (bld is None or (city is not None and bld in city["bld"])):
                     return item
@@ -1673,6 +1813,10 @@ class World:
             o = self.cities[cid]
             if cid != city["id"] and dist(o["r"], o["c"], city["r"], city["c"]) <= rng_:
                 return "domestic"
+        if self.loyalty:  # S49 (FoW): cities change owner out of sight, so only remembered ones can be a destination
+            return "international" if any(
+                not self.hostile(PLAYER, kc["owner"]) and dist(kc["r"], kc["c"], city["r"], city["c"]) <= rng_
+                for kc in self.known_cities.values()) else None
         for cid in sorted(self.cities):
             o = self.cities[cid]
             if o["owner"] == PLAYER or self.hostile(PLAYER, o["owner"]):
@@ -1860,6 +2004,8 @@ class World:
                     m *= 1.0 + float(self.r.items[self.BATH]["growth_bonus"])
                 if self.p["age"] < 0:
                     m *= 1.0 + float(self.C["era"]["age_effects"]["dark"].get("growth", 0.0))
+            if self.loyalty and city["owner"] < self.n_major:
+                m *= float(self.C["loyalty"]["levels"][self._loyalty_level(city)]["growth"])
             city["food"] += surplus * m
         else:
             city["food"] += surplus
@@ -2502,6 +2648,8 @@ class World:
         for pid in range(1, self.BARB):
             self._units_heal_reset(pid)
         self._units_heal_reset(self.BARB)
+        if self.loyalty:
+            self._loyalty_turn()
 
         if self.peace_treaty and any(pl["at_war"] and self._publicly_alive(pl) for pl in self.players[1:self.n_major]):
             self.p["war_turns"] += 1  # metric only: turns that end at war with at least one major
@@ -2732,14 +2880,14 @@ class World:
     def propose_peace_nearest(self, r: int, c: int) -> bool:
         """Action 92 in PH_CITY: ask the nearest :meth:`peace_candidates` civ for peace; True = accepted.
 
-        No random draw: the AI refuses while it is militarily superior (the ``_ai_war_check`` test). A civ that was
-        eliminated out of sight always refuses: observation, mask and cooldown are those of a superior living one.
-        (Not hidden: refusing a player far stronger than any AI could be is itself a hint, see S48 report §3.)
+        No random draw: the AI refuses while it is militarily superior (the ``_ai_war_check`` test). S49: a civ that
+        was eliminated out of sight answers by the same test with its strength at that moment (``defeat_mil``), so
+        neither answer tells that it is gone.
         """
         rule = self.C["peace_treaty"]
         pid = self._nearest_remembered(self.peace_candidates(), r, c)
         pl = self.players[pid]
-        if not pl["alive"] or self._ai_superior(pid):
+        if self._ai_superior(pid):
             pl["peace_retry"] = self.turn + int(rule["refusal_cooldown_turns"])
             self.p["peace_refusals"] += 1
             return False
@@ -3067,7 +3215,10 @@ class World:
 
     def _ai_superior(self, pid: int) -> bool:
         ratio = float(self.C["ai_behaviour"]["war_superiority_ratio"])
-        return self.owner_military_strength(pid) >= ratio * self.military_strength()
+        pl = self.players[pid]
+        # S49: ``defeat_mil`` exists only for a major eliminated out of sight with ``peace_treaty`` on
+        mil = pl["defeat_mil"] if "defeat_mil" in pl else self.owner_military_strength(pid)
+        return mil >= ratio * self.military_strength()
 
     def owner_military_strength(self, pid: int) -> float:
         """Sum of base strengths of an AI's military units (incl. Deity combat bonus)."""
