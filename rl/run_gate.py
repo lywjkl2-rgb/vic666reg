@@ -584,6 +584,15 @@ def execute(steps, opts, emit, stamp):
                     raise ValueError(
                         "Resume requires matching v06. Use a new --run-tag"
                     )
+                columns = (
+                    int(option(args, "--obs-cities-columns"))
+                    if "--obs-cities-columns" in args
+                    else 16
+                )
+                if rows and rows[-1].get("obs_cities_columns", 16) != columns:
+                    raise ValueError(
+                        "Resume requires matching obs_cities_columns. Use a new --run-tag"
+                    )
                 configure_objective(args, opts, rows)
                 for flag, override, default in (
                     ("--gamma-mode", opts.gamma_mode, "step"),
@@ -609,6 +618,8 @@ def execute(steps, opts, emit, stamp):
                 expected_arch = opts.arch or (
                     option(args, "--arch") if "--arch" in args else None
                 )
+                if columns == 20 and expected_arch in ("v1", "v2"):
+                    raise ValueError("obs_cities_columns=20 requires v3 or later")
                 if (
                     rows
                     and expected_arch
@@ -947,6 +958,8 @@ def main(argv=None):
     opts = parse_sim_args(parser, argv)
     opts.v06 = v06_overrides(opts.v06)
     opts.sim_flags = []
+    if opts.obs_cities_columns != 16:
+        opts.sim_flags.extend(["--obs-cities-columns", str(opts.obs_cities_columns)])
     for key, value in opts.v06.items():
         opts.sim_flags.append("--" + key.replace("_", "-"))
         if value is not True:

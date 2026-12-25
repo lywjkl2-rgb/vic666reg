@@ -151,7 +151,9 @@ def test_worker_and_checkpoint(tmp_path):
     agent = PPO()
     path = tmp_path / "latest.pt"
     agent.save(path)
-    assert set(torch.load(path, map_location="cpu", weights_only=True)) == {
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    assert data["obs_cities_columns"] == 16
+    assert set(data) == {
         "arch",
         "sil_eviction",
         "gamma_mode",
@@ -162,6 +164,7 @@ def test_worker_and_checkpoint(tmp_path):
         "sil_max_per_episode",
         "obs_units_layout",
         "obs_cities_layout",
+        "obs_cities_columns",
         "model",
         "optimizer",
         "scaler",

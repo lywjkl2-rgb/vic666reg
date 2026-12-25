@@ -90,7 +90,12 @@ def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
     if path is None:
         return [baseline(s, name, config, factory) for s in seeds]
     agent = PPO()
-    agent.restore(path, weights_only=True)
+    agent.restore(
+        path,
+        weights_only=True,
+        requested_columns=config.get("obs_cities_columns", 16),
+        allow_expansion=False,
+    )
     config = with_layouts(config, agent.obs_units_layout, agent.obs_cities_layout)
     traces = [[] for _ in seeds] if record else None
     infos = agent.episodes(
@@ -232,6 +237,7 @@ def compare(
     extra_checkpoints=None,
     episodes=30,
     v06=None,
+    obs_cities_columns=16,
 ):
     if ppo_checkpoint not in ("latest.pt", "best_ppo.pt"):
         raise ValueError("Invalid PPO checkpoint")
@@ -249,7 +255,9 @@ def compare(
         raise ValueError("Expected held-out seeds in [200000, 300000)")
     classical = stage != "ancient"
     v06 = v06_overrides(v06)
-    config = env_config(factory, stage, difficulty, v06=v06)
+    config = env_config(
+        factory, stage, difficulty, v06=v06, obs_cities_columns=obs_cities_columns
+    )
     if v06:
         # Validate before reading archives or spawning jobs.
         factory(config)
@@ -371,6 +379,8 @@ def compare(
                         asdict(compare_strategies(a, groups[a], b, groups[b]))
                     )
     extra = {"v06": v06} if v06 else {}
+    if obs_cities_columns != 16:
+        extra["obs_cities_columns"] = obs_cities_columns
     if strategy_card_out:
         if candidate is None:
             raise ValueError("Strategy cards require a learned policy")
@@ -444,6 +454,7 @@ def main(argv=None):
                 card_seeds=args.card_seeds,
                 difficulty=args.difficulty,
                 v06=args.v06,
+                obs_cities_columns=args.obs_cities_columns,
                 ppo_checkpoint=args.ppo_checkpoint,
                 extra_checkpoints=args.extra_checkpoints,
             ),

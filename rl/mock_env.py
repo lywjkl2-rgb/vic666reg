@@ -10,6 +10,7 @@ import json
 import numpy as np
 from gymnasium.spaces import Discrete
 
+from .obs_layout import validate_cities_columns
 from .relay import DIFFICULTIES, HORIZONS
 from .rewards import terminal
 
@@ -36,6 +37,9 @@ class MockEnv:
 
     def __init__(self, config=None, *, stage=None):
         self.config = DEFAULT_CONFIG | (config or {})
+        self.obs_cities_columns = validate_cities_columns(
+            self.config.get("obs_cities_columns", 16)
+        )
         self.config["difficulty"] = self.config["difficulty"].lower()
         if self.config["difficulty"] not in DIFFICULTIES:
             raise ValueError("Unknown difficulty")
@@ -158,7 +162,7 @@ class MockEnv:
         patch = np.zeros((17, 17, 14), np.float32)
         patch[8, 8 : 8 + c, :2] = 1
         patch[8, 8 : 8 + c, 11] = 1
-        cities = np.zeros((8, 16), np.float32)
+        cities = np.zeros((8, self.obs_cities_columns), np.float32)
         cities[0, [0, 3]] = 1
         cities[:c, 1] = 1
         cities[:c, 4] = np.arange(c) / 16
