@@ -64,6 +64,7 @@
     "ai_behaviour.noncapital_walls",
     "peace_treaty",
     "loyalty",
+    "amenities",
     "difficulty.EMPEROR.ai_combat_xp_bonus",
     "difficulty.EMPEROR.ai_free_boosts",
     "difficulty.EMPEROR.ai_classical_capital_walls",
@@ -636,6 +637,25 @@
       {"min": 0, "yields": 0.5, "growth": 0.25}
     ]
   },
+  "amenities": {
+    "_note": "S50 (S45 §1.2 / §5.3 #6), used only with config amenities=true; the player's cities only (AI cities stay at the neutral level). Surplus A = luxuries + palace + bath - max(0, (pop - free_citizens) // citizens_per_amenity). Each luxury kind the player owns improved gives +1 to the luxury_cities cities that lack most (ties: lowest city id). levels: the first entry whose min is reached applies (null: no lower limit); food multiplies the food yield, yields every other yield, growth the food surplus, 0 = the city does not grow at all.",
+    "_unverified": "⚠️ 확인 필요: yields of every level and growth 0.85 / 0.7 (search excerpts only), the food bonus of the two positive levels, growth 0 below -6 and the tie order (simulator proposals). Alternative bonus (Civilopedia text): yields and food 1.1 (min 5) / 1.05 (min 3) instead of 1.2 / 1.1. Not modeled: rebels, entertainment districts, geothermal bonus of the bath, luxury kinds beyond the 3 groups, amenities of AI cities.",
+    "_sources": "https://www.civilopedia.net/en-US/gathering-storm/concepts/cities_16/ (need, growth +10 % / +20 %, yields +5 % / +10 %); https://www.civilopedia.net/en-US/gathering-storm/concepts/cities_17/ (improved luxury: 1 amenity for the 4 cities that need it most); https://www.civilopedia.net/en-US/gathering-storm/buildings/building_palace/ (+2); https://www.civilopedia.net/en-US/gathering-storm/districts/district_bath/ (+1); search excerpts of https://civilization.fandom.com/wiki/Amenities_(Civ6), not verified",
+    "free_citizens": 1,
+    "citizens_per_amenity": 2,
+    "luxury_cities": 4,
+    "palace": 2,
+    "bath": 1,
+    "levels": [
+      {"min": 5, "yields": 1.2, "food": 1.2, "growth": 1.2},
+      {"min": 3, "yields": 1.1, "food": 1.1, "growth": 1.1},
+      {"min": 0, "yields": 1.0, "food": 1.0, "growth": 1.0},
+      {"min": -2, "yields": 0.9, "food": 1.0, "growth": 0.85},
+      {"min": -4, "yields": 0.8, "food": 1.0, "growth": 0.7},
+      {"min": -6, "yields": 0.7, "food": 1.0, "growth": 0.0},
+      {"min": null, "yields": 0.6, "food": 1.0, "growth": 0.0}
+    ]
+  },
   "gold": {
     "min_gold": 0.0,
     "disband_when_broke": true
@@ -839,7 +859,7 @@
       "science": 0,
       "improvement": "PLANTATION",
       "reveal_tech": null,
-      "note": "generic plantation luxury (citrus/cotton/dyes/silk...) — amenities not modeled"
+      "note": "generic plantation luxury (citrus/cotton/dyes/silk...) — all plantation luxuries count as one kind for amenities"
     },
     {
       "id": 7,

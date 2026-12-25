@@ -121,7 +121,7 @@ class World:
     def __init__(self, rules: Rules, max_turns: int, *, ai_noncapital_walls: bool = False,
                  continue_after_capital: bool = False, track_yield_gap: bool = False,
                  conquest_edge_fixes: bool = False, rome_capture_effects: bool = False,
-                 peace_treaty: bool = False, loyalty: bool = False) -> None:
+                 peace_treaty: bool = False, loyalty: bool = False, amenities: bool = False) -> None:
         self.r = rules
         # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
         self.ai_noncapital_walls = bool(ai_noncapital_walls)
@@ -134,6 +134,8 @@ class World:
         self.peace_treaty = bool(peace_treaty)
         # ---- S49 (S45 §5.1 b3) opt-in rule, off by default as well ----
         self.loyalty = bool(loyalty)
+        # ---- S50 (S45 §5.1 b4) opt-in rule, off by default as well; derived from the state, no state keys ----
+        self.amenities = bool(amenities)
         self._loy_cache: tuple[Any, ...] | None = None  # derived pressure table, see _loyalty_pressure
         # eliminations go through _check_elimination and stay hidden in the fog (loyalty eliminates civs as well)
         self.fog_defeat = self.conquest_edge_fixes or self.loyalty
@@ -593,6 +595,8 @@ class World:
         self._vin = 0
         self._vis_last: tuple[Any, ...] | None = None
         self._ayield_cache: dict[int, tuple[tuple[Any, ...], dict[str, float]]] = {}  # S10: non-player cities
+        # S50: (rows, cols, resource ids, connecting improvements) of the luxury tiles; luxuries never leave the map
+        self._lux_tiles: tuple[np.ndarray, ...] | None = None
 
     def reindex(self) -> None:
         """Rebuild the S08 caches after ``units`` / ``cities`` / arrays were replaced (snapshot restore)."""
@@ -1569,6 +1573,42 @@ class World:
         self._check_elimination(old, seen)
         self._after_city_lost(old)
 
+    # ------------------------------------------------- S50 (S45 §1.2, §5.1 b4) opt-in amenities
+    def connected_luxuries(self) -> list[int]:
+        """Resource ids of the luxury kinds the player owns with their improvement built, ascending."""
+        if self._lux_tiles is None:
+            ids = [i for i, cls in self.res_class.items() if cls == "luxury"]
+            rows, cols = np.nonzero(np.isin(self.resource, ids))
+            kind = self.resource[rows, cols]
+            self._lux_tiles = (rows, cols, kind, np.array([self.res_imp[k] for k in kind.tolist()], dtype=np.int64))
+        rows, cols, kind, imp = self._lux_tiles
+        on = (self.tile_owner[rows, cols] == PLAYER) & (self.improvement[rows, cols] == imp)
+        return sorted(set(kind[on].tolist()))
+
+    def amenity_surplus(self) -> dict[int, int]:
+        """Player city id -> amenities minus need, in the current state (no other civ has amenities: A = 0).
+
+        Each connected luxury kind gives +1 to the ``luxury_cities`` cities that lack most at that moment (ties:
+        lowest id); further copies of a kind give nothing.
+        """
+        rule = self.C["amenities"]
+        free, per = int(rule["free_citizens"]), int(rule["citizens_per_amenity"])
+        out: dict[int, int] = {}
+        for cid in self.owner_alive_cities(PLAYER):
+            ct = self.cities[cid]
+            # b5 (war weariness) subtracts the city's W here, before the luxuries are handed out
+            out[cid] = (int(rule["palace"]) * ("PALACE" in ct["bld"]) + int(rule["bath"]) * ("BATH" in ct["bld"])
+                        - max(0, (ct["pop"] - free) // per))
+        n = int(rule["luxury_cities"])
+        for _ in self.connected_luxuries():
+            for cid in sorted(out, key=lambda i: (out[i], i))[:n]:
+                out[cid] += 1
+        return out
+
+    def _amenity_level(self, surplus: int) -> dict[str, Any]:
+        """The first entry of ``amenities.levels`` whose ``min`` is reached (``None``: no lower limit)."""
+        return next(lv for lv in self.C["amenities"]["levels"] if lv["min"] is None or surplus >= lv["min"])
+
     # -------------------------------------------------------------- yields
     def housing(self, city: dict[str, Any]) -> float:
         g = self.C["growth"]
@@ -1586,16 +1626,17 @@ class World:
             h += float(self.r.items[self.BATH]["housing"])
         return h
 
-    def city_yields(self, city: dict[str, Any]) -> dict[str, float]:
+    def city_yields(self, city: dict[str, Any], amen: dict[int, int] | None = None) -> dict[str, float]:
         """Per-turn yields of a city (with owner-specific modifiers).
 
         S10: for a non-player city the result depends only on (its tile-city version, the tile-yield versions,
         pop, buildings, whether it has trade routes, owner); it is memoised on exactly that key. Player cities
-        (policies, pantheon, golden / dark age, APPRENTICESHIP, routes) are always computed.
+        (policies, pantheon, golden / dark age, APPRENTICESHIP, routes) are always computed. ``amen``: the current
+        :meth:`amenity_surplus` (S50), for callers that ask for several player cities.
         """
         owner = city["owner"]
         if owner == PLAYER:
-            return self._city_yields_calc(city)
+            return self._city_yields_calc(city, amen)
         cid = city["id"]
         key = (self._tc_ver.get(cid, 0), self._yver, self._ycity_ver.get(cid, 0), city["pop"], tuple(city["bld"]),
                bool(city["routes"]), owner)
@@ -1608,7 +1649,7 @@ class World:
         self._ayield_cache[cid] = (key, dict(y))
         return y
 
-    def _city_yields_calc(self, city: dict[str, Any]) -> dict[str, float]:
+    def _city_yields_calc(self, city: dict[str, Any], amen: dict[int, int] | None = None) -> dict[str, float]:
         y = self.C["yields"]
         r, c = city["r"], city["c"]
         ver = self._tc_ver.get(city["id"], 0)
@@ -1718,8 +1759,17 @@ class World:
             k = float(self.C["loyalty"]["levels"][self._loyalty_level(city)]["yields"])
             if k != 1.0:  # food is left to the growth penalty (_grow), so it is not cut twice
                 prod, gold, sci, cul, faith = prod * k, gold * k, sci * k, cul * k, faith * k
-        return {"food": food, "prod": prod, "gold": gold, "sci": sci, "cul": cul, "faith": faith,
-                "upkeep": float(self.C["yields"]["food_per_citizen"]) * city["pop"]}
+        out = {"food": food, "prod": prod, "gold": gold, "sci": sci, "cul": cul, "faith": faith,
+               "upkeep": float(self.C["yields"]["food_per_citizen"]) * city["pop"]}
+        if self.amenities and owner == PLAYER:
+            a = (self.amenity_surplus() if amen is None else amen)[city["id"]]
+            lv = self._amenity_level(a)
+            if lv["yields"] != 1.0:
+                for key in ("prod", "gold", "sci", "cul", "faith"):
+                    out[key] *= lv["yields"]
+            out["food"] *= lv["food"]
+            out["amenity"] = a  # read by _city_turn: growth uses the same table as the yields of the turn
+        return out
 
     def player_yields(self) -> dict[str, Any]:
         """Cached per-city and total player yields (recomputed when state changed)."""
@@ -1727,8 +1777,9 @@ class World:
             return self._pyield_cache
         per: dict[int, dict[str, float]] = {}
         tot = {"food": 0.0, "prod": 0.0, "gold": 0.0, "sci": 0.0, "cul": 0.0, "faith": 0.0}
+        amen = self.amenity_surplus() if self.amenities else None
         for cid in self.owner_alive_cities(PLAYER):
-            y = self.city_yields(self.cities[cid])
+            y = self.city_yields(self.cities[cid], amen)
             per[cid] = y
             for k in tot:
                 tot[k] += y[k]
@@ -1982,8 +2033,9 @@ class World:
             else:
                 city["cul_acc"] = need
 
-    def _grow(self, city: dict[str, Any], food: float, upkeep: float) -> None:
+    def _grow(self, city: dict[str, Any], food: float, upkeep: float, amenity: int = 0) -> None:
         g = self.C["growth"]
+        happy = float(self._amenity_level(amenity)["growth"]) if amenity else 1.0  # S50: 0 = no growth at all
         surplus = food - upkeep
         if surplus > 0:
             h = self.housing(city)
@@ -2006,13 +2058,16 @@ class World:
                     m *= 1.0 + float(self.C["era"]["age_effects"]["dark"].get("growth", 0.0))
             if self.loyalty and city["owner"] < self.n_major:
                 m *= float(self.C["loyalty"]["levels"][self._loyalty_level(city)]["growth"])
+            if happy != 1.0:
+                m *= happy
             city["food"] += surplus * m
         else:
             city["food"] += surplus
         need = (float(g["base"]) + float(g["per_pop"]) * (city["pop"] - 1) + (city["pop"] - 1) ** float(g["exponent"])) * self.speed
         if city["food"] >= need:
-            city["food"] -= need
-            city["pop"] += 1
+            if happy > 0.0:  # a stopped city keeps what it has stored
+                city["food"] -= need
+                city["pop"] += 1
         elif city["food"] < 0:
             city["food"] = 0.0
             if city["pop"] > 1:
@@ -2710,7 +2765,7 @@ class World:
         self.yields_dirty = True
 
     def _city_turn(self, city: dict[str, Any], y: dict[str, float]) -> None:
-        self._grow(city, y["food"], y["upkeep"])
+        self._grow(city, y["food"], y["upkeep"], y.get("amenity", 0))
         slot = city["prod"]
         if slot >= 0:
             city["prog"][slot] += y["prod"] * self.prod_multiplier(city["owner"], slot, city) + city["overflow"]
