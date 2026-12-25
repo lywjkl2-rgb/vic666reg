@@ -24,6 +24,7 @@ def parse_sim_args(parser, argv=None):
     parser.add_argument(
         "--obs-cities-columns", type=int, choices=OBS_CITIES_COLUMNS, default=16
     )
+    group.add_argument("--amenities", action="store_true")
     group.add_argument("--loyalty", action="store_true")
     group.add_argument("--peace-treaty", action="store_true")
     group.add_argument("--conquest-edge-fixes", action="store_true")
@@ -38,7 +39,17 @@ def parse_sim_args(parser, argv=None):
     return args
 
 
-def env_config(factory, stage, difficulty, *, v06=None, obs_cities_columns=16):
+def horizon(stage, max_turns):
+    if max_turns is None or max_turns == HORIZONS[stage]:
+        return HORIZONS[stage]
+    if stage == "medieval" and max_turns == 120:
+        return 120
+    raise ValueError("Only medieval supports a 120-turn extension")
+
+
+def env_config(
+    factory, stage, difficulty, *, v06=None, obs_cities_columns=16, max_turns=None
+):
     from sim.env import Civ6EraEnv
 
     if difficulty not in DIFFICULTIES:
@@ -46,7 +57,7 @@ def env_config(factory, stage, difficulty, *, v06=None, obs_cities_columns=16):
     config = {
         "stage": stage,
         "reward_mode": "sparse",
-        "max_turns": HORIZONS[stage],
+        "max_turns": horizon(stage, max_turns),
         "difficulty": difficulty,
     }
     if factory is Civ6EraEnv:
@@ -131,9 +142,10 @@ def pool_digest(path):
     return hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
 
 
-def validate(pool, stage, difficulty=None):
+def validate(pool, stage, difficulty=None, *, max_turns=None):
     if stage not in ("classical", "medieval") or not pool:
         raise ValueError("Expected a nonempty classical or medieval relay pool")
+    limit = horizon(stage, max_turns)
     turns = set()
     modes = set()
     levels = set()
@@ -155,16 +167,12 @@ def validate(pool, stage, difficulty=None):
             raise ValueError("Relay snapshot difficulty mismatch")
         if (
             cfg["stage"] != stage
-            or cfg["max_turns"] != HORIZONS[stage]
+            or cfg["max_turns"] != limit
             or cfg["reward_mode"] != "sparse"
         ):
             raise ValueError("Incompatible relay snapshot configuration")
         turn = snap["turn"]
-        if (
-            type(turn) is not int
-            or not 1 <= turn < HORIZONS[stage]
-            or snap["decision"]["done"]
-        ):
+        if type(turn) is not int or not 1 <= turn < limit or snap["decision"]["done"]:
             raise ValueError("Expected a live in-horizon snapshot")
         if "turns_before_capture" in snap:
             k = snap["turns_before_capture"]
@@ -181,11 +189,12 @@ def validate(pool, stage, difficulty=None):
     return pool
 
 
-def load_pool(path, stage, difficulty=None, relay_mode=None):
+def load_pool(path, stage, difficulty=None, relay_mode=None, *, max_turns=None):
     return validate(
         SnapshotPool.load(path, difficulty=difficulty, relay_mode=relay_mode),
         stage,
         difficulty,
+        max_turns=max_turns,
     )
 
 
@@ -213,16 +222,22 @@ def _metadata(path):
 
 
 def load_pools(
-    relay_pool, stage, difficulty=None, relay_mode=None, *, metadata_only=False
+    relay_pool,
+    stage,
+    difficulty=None,
+    relay_mode=None,
+    *,
+    metadata_only=False,
+    max_turns=None,
 ):
     if metadata_only:
         return [
-            validate(SnapshotPool(_metadata(p)), stage, difficulty)
+            validate(SnapshotPool(_metadata(p)), stage, difficulty, max_turns=max_turns)
             for p in parse_relay_pools(relay_pool)
         ]
 
     return [
-        load_pool(p, stage, difficulty, relay_mode=relay_mode)
+        load_pool(p, stage, difficulty, relay_mode=relay_mode, max_turns=max_turns)
         for p in parse_relay_pools(relay_pool)
     ]
 
@@ -346,6 +361,7 @@ def generate(
     max_dist=3,
     v06=None,
     obs_cities_columns=16,
+    max_turns=None,
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim import snapshot_pool
@@ -462,6 +478,7 @@ def generate(
             stage,
             difficulty,
             v06=v06,
+            max_turns=max_turns,
             obs_cities_columns=obs_cities_columns,
         )
     )
@@ -490,7 +507,7 @@ def generate(
         else:
             source = names[(seed - seed_start) % len(names)]
             policy = sources[source](seed)
-            limit = HORIZONS[stage] - 1
+            limit = env.max_turns - 1
             if countdown:
                 hits = snapshot_pool.play_to_capture_countdown(
                     env,
@@ -534,7 +551,7 @@ def generate(
             if (
                 snap is None
                 or snap["decision"]["done"]
-                or snap["turn"] >= HORIZONS[stage]
+                or snap["turn"] >= env.max_turns
             ):
                 continue
             if countdown and snap.get("turns_before_capture") != hp:
@@ -549,7 +566,7 @@ def generate(
     else:
         raise RuntimeError("Not enough games reached the requested relay target")
     for pool in pools.values():
-        validate(pool, stage, difficulty)
+        validate(pool, stage, difficulty, max_turns=max_turns)
     print("Policy rotation:", ",".join(names))
     for hp, path in paths.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -616,6 +633,12 @@ def main(argv=None):
     )
     parser.add_argument(
         "--stage", choices=["classical", "medieval"], default="classical"
+    )
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        choices=[120],
+        help="Extend medieval to T120 (must match PPO)",
     )
     parser.add_argument("--target-era", choices=[1, 2], type=int, default=1)
     generate(**vars(parse_sim_args(parser, argv)))

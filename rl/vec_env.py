@@ -50,7 +50,7 @@ class RelayEnv:
         for p in pools:
             if isinstance(p, SnapshotPool):
                 p.check_env(env)
-                validate(p, env.config["stage"])
+                validate(p, env.config["stage"], max_turns=env.config.get("max_turns"))
         self.pools = pools
         self.pool = pools[0]
         self.weights = parse_pool_weights(weights, len(pools))
@@ -196,7 +196,10 @@ class SyncVecEnv:
         self.envs = [factory(config) for _ in range(n * envs_per_worker)]
         if paths:
             pools = load_pools(
-                paths, config["stage"], config.get("difficulty", "deity")
+                paths,
+                config["stage"],
+                config.get("difficulty", "deity"),
+                max_turns=config.get("max_turns"),
             )
             self.envs = [
                 RelayEnv(env, pools, relay_ratio, relay_max_turns, weights=weights)
@@ -313,9 +316,9 @@ def _games(envs, factory, config, reset, items):
             envs[i] = factory(config)
             rows[i] = (envs[i].reset(seed=arg)[0], None)
         else:
-            obs, _, term, trunc, info = envs[i].step(arg)
+            obs, reward, term, trunc, info = envs[i].step(arg)
             if term or trunc:
-                rows[i] = (None, info)
+                rows[i] = (None, dict(info, terminal_reward=float(reward)))
                 del envs[i]
             else:
                 rows[i] = (obs, None)
