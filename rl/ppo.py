@@ -16,6 +16,7 @@ from .mock_env import MockEnv
 from .obs_layout import (
     OBS_CITIES_LAYOUTS,
     OBS_UNITS_LAYOUTS,
+    validate_cities_columns,
     validate_cities_layout,
     validate_layout,
     with_layouts,
@@ -260,6 +261,7 @@ class PPO:
         arch="v1",
         obs_units_layout="legacy",
         obs_cities_layout="legacy",
+        obs_cities_columns=16,
     ):
         import torch
 
@@ -304,14 +306,15 @@ class PPO:
         self.gae_lambda = None
         self.sil_max_per_episode = 64
         self.weight_decay = weight_decay
-        self._build(arch)
+        self._build(arch, obs_cities_columns)
 
-    def _build(self, arch):
+    def _build(self, arch, columns):
         import torch
 
         from .models import build_policy
 
-        self.model = build_policy(arch).to(self.device)
+        self.model = build_policy(arch, columns).to(self.device)
+        self.obs_cities_columns = columns
         self.arch = arch
         weight_decay = self.weight_decay
         self.rollout_model = None
@@ -354,6 +357,7 @@ class PPO:
                 "sil_max_per_episode": self.sil_max_per_episode,
                 "obs_units_layout": self.obs_units_layout,
                 "obs_cities_layout": self.obs_cities_layout,
+                "obs_cities_columns": self.obs_cities_columns,
                 "model": self.model.state_dict(),
                 "optimizer": self.opt.state_dict(),
                 "scaler": self.scaler.state_dict(),
@@ -362,7 +366,15 @@ class PPO:
             path,
         )
 
-    def restore(self, path, *, weights_only=False, requested_arch=None):
+    def restore(
+        self,
+        path,
+        *,
+        weights_only=False,
+        requested_arch=None,
+        requested_columns=None,
+        allow_expansion=True,
+    ):
         import torch
 
         data = torch.load(path, map_location=self.device, weights_only=True)
@@ -384,8 +396,30 @@ class PPO:
                     raise ValueError(f"Unexpected v7 parameter {key}")
                 state[key] = state[f"context.0.{suffix}"].clone()
             arch = requested_arch
-        if arch != self.arch:
-            self._build(arch)
+        saved = validate_cities_columns(data.get("obs_cities_columns", 16))
+        columns = (
+            self.obs_cities_columns
+            if requested_columns is None
+            else validate_cities_columns(requested_columns)
+        )
+        if saved != columns:
+            if not (weights_only and allow_expansion and saved == 16 and columns == 20):
+                raise ValueError(
+                    f"Checkpoint obs_cities_columns={saved} conflicts with requested {columns}"
+                )
+            if arch in ("v1", "v2"):
+                raise ValueError("obs_cities_columns=20 requires v3 or later")
+            keys = ["cities.0.weight"]
+            if arch in ("v6", "v7", "v8"):
+                keys.append("critic.cities.0.weight")
+            for key in keys:
+                data["model"][key] = torch.nn.functional.pad(data["model"][key], (0, 4))
+        if (
+            arch != self.arch
+            or columns != self.obs_cities_columns
+            or (weights_only and (self.iteration or self.opt.state))
+        ):
+            self._build(arch, columns)
         self.model.load_state_dict(data["model"], strict=True)
         if weights_only:
             return
@@ -400,6 +434,12 @@ class PPO:
         if self.scaler.is_enabled() and data.get("scaler"):
             self.scaler.load_state_dict(data["scaler"])
         self.iteration = data["iteration"]
+
+    def _check_city_width(self, obs):
+        if "cities" in obs and obs["cities"].shape[-1] != self.obs_cities_columns:
+            raise ValueError(
+                f"Expected obs_cities_columns={self.obs_cities_columns}, got {obs['cities'].shape[-1]}"
+            )
 
     @inference
     def collect(
@@ -423,6 +463,7 @@ class PPO:
             gamma = self.gamma if self.gamma is not None else 0.99
         if gae_lambda is None:
             gae_lambda = self.gae_lambda if self.gae_lambda is not None else 0.95
+        self._check_city_width(obs)
         forward = self.forward
         if self.rollout_model is not None:
             # Freeze one synchronized copy for this entire rollout, including GAE bootstrap.
@@ -755,6 +796,7 @@ class PPO:
             active = games.exchange(enumerate(seeds), reset=True)
             while active:
                 obs = stack([row[0] for row in active.values()])
+                self._check_city_width(obs)
                 if random:
                     actions = [
                         rngs[i].choice(np.flatnonzero(m))
@@ -868,6 +910,7 @@ class PPO:
                 + 24 * 9 * 9
                 + 32 * 5 * 5
                 + 32 * (64 + 128)
+                + 8 * (self.obs_cities_columns - 16)
                 + 4096
                 + (32 * 4 * 128 + 2 * 384 + 64 if self.arch == "v2" else 0)
                 + (
@@ -979,6 +1022,7 @@ def train(
     obs_units_layout=None,
     lr_max=None,
     obs_cities_layout=None,
+    obs_cities_columns=16,
     sil_eviction="score",
     sil_max_per_episode=64,
     entropy_coef: float | None = None,
@@ -1085,7 +1129,9 @@ def train(
         # In the draw objective the time limit itself is a scored outcome.
         bootstrap_on_truncation = default_bootstrap(stage, mode)
     v06 = v06_overrides(v06)
-    base_config = env_config(factory, stage, difficulty, v06=v06)
+    base_config = env_config(
+        factory, stage, difficulty, v06=v06, obs_cities_columns=obs_cities_columns
+    )
     if v06:
         if "timeout_reward_mode" in v06 and mode != "sparse":
             raise ValueError(
@@ -1107,6 +1153,10 @@ def train(
                 if previous.get("evaluated", True):
                     last_evaluation = previous
                 kl_stops += int(previous.get("kl_stopped", False))
+        if previous.get("obs_cities_columns", 16) != obs_cities_columns:
+            raise ValueError(
+                "Resume requires matching obs_cities_columns in log and CLI"
+            )
         if (
             previous.get("gamma_mode", "step") != gamma_mode
             or previous.get("gamma", gamma) != gamma
@@ -1151,6 +1201,8 @@ def train(
         rollout_device=rollout_device,
         weight_decay=weight_decay,
         arch=arch or previous.get("arch", "v1"),
+        # With an inferred warm-start architecture the temporary model is v1.
+        obs_cities_columns=16 if init_weights and not arch else obs_cities_columns,
     )
     path = out / "archive.json"
     archive = Archive()
@@ -1250,7 +1302,12 @@ def train(
     agent.entropy_coef_override = entropy_coef
     agent.sil_max_per_episode = sil_max_per_episode
     if init_weights:
-        agent.restore(init_weights, weights_only=True, requested_arch=arch)
+        agent.restore(
+            init_weights,
+            weights_only=True,
+            requested_arch=arch,
+            requested_columns=obs_cities_columns,
+        )
     # A warm start can deliberately change projection. A resume must keep
     # the original projection for the replay buffer and archived policies.
     for key, requested, validate in (
@@ -1453,6 +1510,7 @@ def train(
                 arch=agent.arch,
                 obs_units_layout=agent.obs_units_layout,
                 obs_cities_layout=agent.obs_cities_layout,
+                obs_cities_columns=agent.obs_cities_columns,
                 sil_coef=sil_coef,
                 critic_warmup=critic_warmup,
                 critic_warmup_updates=critic_warmup_updates,

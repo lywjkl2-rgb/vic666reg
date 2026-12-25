@@ -1,7 +1,14 @@
 """Observation projection metadata. Safe to import in Gate and spawn workers."""
 
 OBS_UNITS_LAYOUTS = ("legacy", "nearest_14_10")
+OBS_CITIES_COLUMNS = (16, 20)
 OBS_CITIES_LAYOUTS = ("legacy", "cap_reserve_1")
+
+
+def validate_cities_columns(columns):
+    if type(columns) is not int or columns not in OBS_CITIES_COLUMNS:
+        raise ValueError(f"Unknown obs_cities_columns: {columns!r}")
+    return columns
 
 
 def validate_layout(layout):

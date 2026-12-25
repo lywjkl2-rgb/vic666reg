@@ -9,6 +9,8 @@ from pathlib import Path
 
 from sim.snapshot_pool import SnapshotPool, play_to_era_relay
 
+from .obs_layout import OBS_CITIES_COLUMNS, validate_cities_columns
+
 DIFFICULTIES = ("prince", "king", "emperor", "deity")
 TRAIN_SEED_MIN = 1_000_000
 HORIZONS = {"ancient": 30, "classical": 55, "medieval": 80}
@@ -19,6 +21,10 @@ def parse_sim_args(parser, argv=None):
     from sim.env import TIMEOUT_REWARD_MODES, V06_DEFAULTS
 
     group = parser.add_argument_group("v0.6 simulator options")
+    parser.add_argument(
+        "--obs-cities-columns", type=int, choices=OBS_CITIES_COLUMNS, default=16
+    )
+    group.add_argument("--loyalty", action="store_true")
     group.add_argument("--peace-treaty", action="store_true")
     group.add_argument("--conquest-edge-fixes", action="store_true")
     group.add_argument("--rome-capture-effects", action="store_true")
@@ -32,7 +38,7 @@ def parse_sim_args(parser, argv=None):
     return args
 
 
-def env_config(factory, stage, difficulty, *, v06=None):
+def env_config(factory, stage, difficulty, *, v06=None, obs_cities_columns=16):
     from sim.env import Civ6EraEnv
 
     if difficulty not in DIFFICULTIES:
@@ -59,6 +65,8 @@ def env_config(factory, stage, difficulty, *, v06=None):
 
         if factory is MockEnv:
             raise ValueError("v0.6a options require --env sim")
+    if validate_cities_columns(obs_cities_columns) != 16:
+        config["obs_cities_columns"] = obs_cities_columns
     config.update(overrides)
     return config
 
@@ -219,7 +227,7 @@ def load_pools(
     ]
 
 
-def checkpoint_policy(path):
+def checkpoint_policy(path, obs_cities_columns=16):
     """Load once, then give each game its own sampling stream."""
     import torch
 
@@ -228,7 +236,12 @@ def checkpoint_policy(path):
 
     torch.set_num_threads(1)
     agent = PPO()
-    agent.restore(path, weights_only=True)
+    agent.restore(
+        path,
+        weights_only=True,
+        requested_columns=obs_cities_columns,
+        allow_expansion=False,
+    )
     agent.model.eval()
 
     def for_seed(seed):
@@ -332,6 +345,7 @@ def generate(
     min_units=2,
     max_dist=3,
     v06=None,
+    obs_cities_columns=16,
 ):
     from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim import snapshot_pool
@@ -439,10 +453,18 @@ def generate(
             raise ValueError("Expected unique policies from classic,conquest,random")
     if checkpoint:
         names.append("checkpoint")
-        sources["checkpoint"] = checkpoint_policy(checkpoint)
+        sources["checkpoint"] = checkpoint_policy(checkpoint, obs_cities_columns)
     if len(names) > size and (policies is not None or checkpoint):
         raise ValueError("Pool too small to include every requested policy")
-    env = Civ6EraEnv(env_config(Civ6EraEnv, stage, difficulty, v06=v06))
+    env = Civ6EraEnv(
+        env_config(
+            Civ6EraEnv,
+            stage,
+            difficulty,
+            v06=v06,
+            obs_cities_columns=obs_cities_columns,
+        )
+    )
     pools = {hp: SnapshotPool() for hp in paths}
     last_seed = {}
     if max_seeds is not None:
