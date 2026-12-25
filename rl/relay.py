@@ -18,7 +18,8 @@ def parse_sim_args(parser, argv=None):
     """Share simulator defaults across relay, training, evaluation and gates."""
     from sim.env import TIMEOUT_REWARD_MODES, V06_DEFAULTS
 
-    group = parser.add_argument_group("v0.6a/b1 simulator options")
+    group = parser.add_argument_group("v0.6 simulator options")
+    group.add_argument("--peace-treaty", action="store_true")
     group.add_argument("--conquest-edge-fixes", action="store_true")
     group.add_argument("--rome-capture-effects", action="store_true")
     group.add_argument("--ai-noncapital-walls", action="store_true")
