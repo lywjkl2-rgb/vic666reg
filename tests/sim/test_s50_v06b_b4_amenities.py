@@ -42,10 +42,10 @@ B3_DIGESTS = {
     "deity": "d92100031902b202a7ab9027cfb60225a3bb0be334196449cb7fdc5297dcaa4d",
 }
 LEVELS = [  # (surplus, yields, food, growth): both ends of every level
-    (9, 1.2, 1.2, 1.2),
-    (5, 1.2, 1.2, 1.2),
-    (4, 1.1, 1.1, 1.1),
-    (3, 1.1, 1.1, 1.1),
+    (9, 1.2, 1.0, 1.2),
+    (5, 1.2, 1.0, 1.2),
+    (4, 1.1, 1.0, 1.1),
+    (3, 1.1, 1.0, 1.1),
     (2, 1.0, 1.0, 1.0),
     (0, 1.0, 1.0, 1.0),
     (-1, 0.9, 1.0, 0.85),
@@ -119,6 +119,7 @@ def test_numbers_live_in_the_data_table() -> None:
     rule = const["amenities"]
     assert "amenities" in const["calibration_targets"]
     assert "⚠️ 확인 필요" in rule["_unverified"] and "1.05" in rule["_unverified"]
+    assert {lv["food"] for lv in rule["levels"]} == {1.0}  # S51 (H56 §1.2 #1)
     keys = ("free_citizens", "citizens_per_amenity", "luxury_cities", "palace", "bath")
     assert [rule[k] for k in keys] == [1, 2, 4, 2, 1]
 
