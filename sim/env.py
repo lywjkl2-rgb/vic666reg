@@ -103,9 +103,10 @@ V06_DEFAULTS: dict[str, Any] = {
     "rome_capture_effects": False,     # S47: trading post + capital road for captured cities (S45 §4.2)
     "peace_treaty": False,             # S48: propose peace with action 92 in PH_CITY, truces (S45 §1.4)
     "loyalty": False,                  # S49: citizen pressure, cities at 0 loyalty change sides (S45 §1.1)
+    "amenities": False,                # S50: happiness of the player's cities, yields and growth (S45 §1.2)
 }
 # in ``env.v06`` only when switched on
-_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects", "peace_treaty", "loyalty")
+_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects", "peace_treaty", "loyalty", "amenities")
 TIMEOUT_REWARD_MODES = ("sparse", "yield_gap")
 YIELD_GAP_BETA = 0.5  # |R_T| <= 0.5: loss (-1) < time-out < victory (+1)
 
@@ -136,9 +137,9 @@ DEFAULT_OBS_CITIES_LAYOUT = "cap_reserve_1"
 LEGACY_OBS_LAYOUTS: dict[str, str] = {"obs_units_layout": "legacy", "obs_cities_layout": "legacy"}
 
 # S49 (S45 §2): number of ``obs["cities"]`` columns. 16 (the default) is the CONTRACT table; 20 appends 16 ``loyalty``,
-# 17 ``loyalty_delta``, 18 ``amenity_surplus`` (0 until b4) and 19 ``weariness`` (own rows, 0 until b5) / ``diplo``
-# (foreign rows). A display option like the layouts: never in a snapshot or state_hash(), and in ``env.config`` only
-# when it is not the default.
+# 17 ``loyalty_delta``, 18 ``amenity_surplus`` (S50) and 19 ``weariness`` (own rows, 0 until b5) / ``diplo`` (foreign
+# rows); a column whose rule is off is 0. A display option like the layouts: never in a snapshot or state_hash(), and in
+# ``env.config`` only when it is not the default.
 OBS_CITIES_COLUMNS = (16, 20)
 DEFAULT_OBS_CITIES_COLUMNS = 16
 
@@ -201,7 +202,7 @@ def _dec(d: dict[str, Any]) -> np.ndarray:
 def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
     """Pop the S44 opt-in rule keys from ``cfg``, validate them and return the normalised values.
 
-    The four v0.6a keys are always returned, the S47 / S48 / S49 (b1, b2, b3) ones only when switched on.
+    The four v0.6a keys are always returned, the S47 ~ S50 (b1 ~ b4) ones only when switched on.
     """
     opt = {k: cfg.pop(k, v) for k, v in V06_DEFAULTS.items()}
     for k in ("ai_noncapital_walls", "continue_after_capital", *_V06B_KEYS):
@@ -872,19 +873,25 @@ class Civ6EraEnv:
         return buf.transpose(1, 2, 0).copy()
 
     def city_extra_features(self, *, own: dict[str, Any] | None = None, owner: int = -1,
-                            pressure: dict[int, tuple[float, float, int]] | None = None) -> list[float]:
+                            pressure: dict[int, tuple[float, float, int]] | None = None,
+                            amenity: int | None = None) -> list[float]:
         """S49 (S45 §2): columns 16.. of a city row -- ``own`` city, else a foreign one remembered as ``owner``'s.
 
         A foreign row shows the player's own diplomatic state with the remembered owner and nothing else. Of an own
         city's ``loyalty_delta`` only the total is shown, as in the game, never the pressure of single sources.
+        ``pressure`` / ``amenity``: the current values, for callers that have them.
         """
         if self.obs_cities_columns == 16:
             return []
         w = self._w()
         if own is not None:
-            if not w.loyalty:
-                return [0.0, 0.0, 0.0, 0.0]
-            return [own["loyalty"] / 100.0, min(1.5, max(-1.5, w.loyalty_change(own, pressure) / 20.0)), 0.0, 0.0]
+            f = [0.0, 0.0, 0.0, 0.0]
+            if w.loyalty:
+                f[0] = own["loyalty"] / 100.0
+                f[1] = min(1.5, max(-1.5, w.loyalty_change(own, pressure) / 20.0))
+            if w.amenities:
+                f[2] = min(2.0, max(-2.0, (w.amenity_surplus()[own["id"]] if amenity is None else amenity) / 5.0))
+            return f
         diplo = 0.0
         if 1 <= owner < w.n_major:
             pl = w.players[owner]
@@ -921,7 +928,7 @@ class Civ6EraEnv:
                 prog, 1.0 if "MONUMENT" in ct["bld"] else 0.0,
             ]
             if wide:
-                f += self.city_extra_features(own=ct, pressure=pressure)
+                f += self.city_extra_features(own=ct, pressure=pressure, amenity=y.get("amenity"))
             d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
             rows.append((0 if f[0] else 1, d, f, -1))
         foreign: list[tuple[int, int, list[float], int]] = []
