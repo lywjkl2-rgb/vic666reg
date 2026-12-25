@@ -28,6 +28,8 @@ def test_validate_checkpoint_blocks_forbidden_and_non_pt(tmp_path: Path) -> None
         "save.civ6save",
         "rules.xml",
         "kaggle.json",
+        "kaggle_api.pt",
+        "kaggle_key.pt",
         "secret_weights.pt",
         "api_key.pt",
         "train.jsonl",
@@ -221,6 +223,8 @@ def test_kaggle_eval_v06_passthrough_opt_in(
     assert "--conquest-edge-fixes" not in out_default
     assert "--peace-treaty" not in out_default
     assert "--loyalty" not in out_default
+    assert "--amenities" not in out_default
+    assert "--obs-cities-columns" not in out_default
     assert "--victory-capitals" not in out_default
 
     with mock.patch.object(
@@ -241,6 +245,9 @@ def test_kaggle_eval_v06_passthrough_opt_in(
                 "--rome-capture-effects",
                 "--peace-treaty",
                 "--loyalty",
+                "--amenities",
+                "--obs-cities-columns",
+                "20",
                 "--dry-run",
             ]
         )
@@ -255,6 +262,8 @@ def test_kaggle_eval_v06_passthrough_opt_in(
         "--rome-capture-effects",
         "--peace-treaty",
         "--loyalty",
+        "--amenities",
+        "--obs-cities-columns 20",
     ):
         assert flag in out_v06
 
@@ -320,3 +329,14 @@ def test_import_tar_rejects_traversal_and_empty_pt(tmp_path: Path) -> None:
         _add_tar_bytes(tf, "runs/g20_s128_v32_k8_bad/best_ppo.pt", b"")
     with pytest.raises(ValueError, match="empty checkpoint"):
         sync_ckpts.import_tar_checkpoints(bad_empty, tmp_path / "d2")
+
+
+def test_import_tar_allows_kaggle_run_dir_name(tmp_path: Path) -> None:
+    archive = tmp_path / "vic666_v06ab1_k1_s42.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        _add_tar_bytes(tf, "runs/kaggle_v06ab1_k1_s42/best_ppo.pt", b"b2-weights")
+    extracted = sync_ckpts.import_tar_checkpoints(archive, tmp_path / "d3")
+    assert len(extracted) == 1
+    alias, path = extracted[0]
+    assert alias == "kaggle_v06ab1_k1_s42"
+    assert path.read_bytes() == b"b2-weights"

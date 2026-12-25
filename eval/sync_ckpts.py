@@ -51,7 +51,8 @@ FORBIDDEN_SUFFIXES = frozenset(
     }
 )
 FORBIDDEN_NAME_TOKENS = (
-    "kaggle",
+    "kaggle_api",
+    "kaggle_key",
     "credential",
     "id_rsa",
     "api_key",
@@ -139,6 +140,7 @@ def read_safe_run_summary(run_dir: Path) -> dict[str, Any]:
         "arch",
         "obs_units_layout",
         "obs_cities_layout",
+        "obs_cities_columns",
         "best_iteration",
         "best_ppo_fitness",
         "iteration",
@@ -533,6 +535,7 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
         "rome_capture_effects",
         "peace_treaty",
         "loyalty",
+        "amenities",
     ):
         if getattr(args, flag, False):
             eval_cmd.append("--" + flag.replace("_", "-"))
@@ -540,6 +543,8 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
         eval_cmd.extend(["--victory-capitals", str(args.victory_capitals)])
     if getattr(args, "timeout_reward_mode", None) is not None:
         eval_cmd.extend(["--timeout-reward-mode", str(args.timeout_reward_mode)])
+    if getattr(args, "obs_cities_columns", 16) != 16:
+        eval_cmd.extend(["--obs-cities-columns", str(args.obs_cities_columns)])
     print("RUN:", " ".join(eval_cmd), flush=True)
     if args.dry_run:
         return 0
@@ -798,6 +803,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--loyalty",
         action="store_true",
         help="Opt-in S49 b3 flag (forwarded to rl.eval_compare; requires A50)",
+    )
+    p_kag.add_argument(
+        "--amenities",
+        action="store_true",
+        help="Opt-in S50 b4 flag (forwarded to rl.eval_compare; requires A51)",
+    )
+    p_kag.add_argument(
+        "--obs-cities-columns",
+        type=int,
+        choices=(16, 20),
+        default=16,
+        help="City observation width (16 default omitted; 20 forwarded to rl.eval_compare)",
     )
     p_kag.add_argument("--dry-run", action="store_true")
     p_kag.set_defaults(func=cmd_kaggle_eval)

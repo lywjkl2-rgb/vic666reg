@@ -141,6 +141,11 @@ def validate_observation(
             errors.append(
                 "Fog of War leak: foreign city rows contain non-zero values in columns 16..18"
             )
+        own = cmask & (cities[:, 1] >= 0.5)
+        if np.any(own) and np.any(np.abs(cities[own, 18]) > 2.0 + 1e-6):
+            errors.append(
+                "obs['cities'] own amenity_surplus (column 18) outside [-2.0, 2.0]"
+            )
 
     # Action mask invariants
     mask = obs["action_mask"]
