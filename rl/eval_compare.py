@@ -3,6 +3,7 @@
 import argparse
 import json
 import multiprocessing as mp
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -15,7 +16,7 @@ import torch
 
 from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
 from eval.ab_verifier import EpisodeOutcome, compare_strategies
-from sim.env import Civ6EraEnv
+from sim.env import A_DECLARE_WAR, A_FORTIFY, A_MOVE, A_PASS, Civ6EraEnv
 from sim.random_agent import VICRandomPolicy
 
 from .cli import positive_int
@@ -25,6 +26,65 @@ from .obs_layout import with_layouts
 from .ppo import PPO
 from .relay import DIFFICULTIES, HORIZONS, env_config, parse_sim_args, v06_overrides
 from .rewards import conquest_won, episode_metrics, terminal
+
+
+class T1DiagnosticsEnv:
+    """Collect public events before the evaluation pool discards terminal observations."""
+
+    def __init__(self, factory, config):
+        self.env = factory(config)
+
+    def observe(self, obs):
+        self.met |= bool(obs["global"][19] > 0)
+        if not self.capital:
+            for row in obs["cities"][obs["cities_mask"]]:
+                if row[1] < 0.5 and row[2] < 0.5:
+                    self.city = True
+                    if row[3] >= 0.5:
+                        self.capital = True
+                        break
+
+    def reset(self, *, seed):
+        self.met = self.city = self.capital = False
+        self.actions = Counter()
+        obs, info = self.env.reset(seed=seed)
+        self.observe(obs)
+        return obs, info
+
+    def step(self, action):
+        obs, reward, term, trunc, info = self.env.step(action)
+        self.actions[action] += 1
+        self.observe(obs)
+        if term or trunc:
+            a = self.actions
+            events = {
+                "met": self.met,
+                "enemy_city_sighted": self.city,
+                "enemy_capital_sighted": self.capital,
+                "declare_war": a[A_DECLARE_WAR] > 0,
+                "decisions": a.total(),
+                "move": sum(a[i] for i in range(A_MOVE, A_MOVE + 6)),
+                "fortify": a[A_FORTIFY],
+                "pass": a[A_PASS],
+            }
+            info = dict(info, t1_diagnostics=events)
+        return obs, reward, term, trunc, info
+
+
+def t1_summary(games):
+    """Pool action shares over decisions and event rates over games."""
+    totals = Counter()
+    for game in games:
+        totals.update(game["t1_diagnostics"])
+    rates = {
+        f"{key}_rate": totals[key] / len(games) for key in ("win", "loss", "timeout")
+    }
+    rates["fitness"] = rates["win_rate"] - rates["loss_rate"]
+    for key in ("met", "enemy_city_sighted", "enemy_capital_sighted", "declare_war"):
+        rates[f"{key}_rate"] = totals[key] / len(games)
+    for key in ("move", "fortify", "pass"):
+        rates[f"{key}_rate"] = totals[key] / totals["decisions"]
+    return rates
 
 
 def baseline(seed, name, config, factory):
@@ -86,6 +146,8 @@ def summarize(infos, rows, classical):
 
 def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
     name, path, policy = task
+    if config.get("stage") != "ancient":
+        factory = partial(T1DiagnosticsEnv, factory)
     torch.set_num_threads(1)
     if path is None:
         return [baseline(s, name, config, factory) for s in seeds]
@@ -321,6 +383,12 @@ def compare(
                 details[name] = [
                     {
                         "seed": seed,
+                        "t1_diagnostics": {
+                            **info["t1_diagnostics"],
+                            "win": row.score == 1,
+                            "loss": row.score == -1,
+                            "timeout": row.score == 0,
+                        },
                         **{
                             key: info["episode_metrics"][key]
                             for key in (
@@ -333,9 +401,11 @@ def compare(
                             )
                         },
                     }
-                    for seed, info in zip(seeds, infos, strict=True)
+                    for seed, info, row in zip(seeds, infos, rows, strict=True)
                 ]
             summaries[name] = summarize(infos, rows, classical)
+            if classical:
+                summaries[name]["t1_diagnostics"] = t1_summary(details[name])
 
             if name not in baselines:
                 summaries[name]["arch"] = infos[0]["arch"]
@@ -366,6 +436,11 @@ def compare(
     for name, rows in groups.items():
         summaries[name].update(behavior_summary(rows, groups["VIC-Classic"]))
         print(name, summaries[name], flush=True)
+    if classical:
+        print("T1 policy", *summaries["VIC-Classic"]["t1_diagnostics"], sep=" | ")
+        for name, summary in summaries.items():
+            values = summary["t1_diagnostics"].values()
+            print(name, *(f"{v:.4f}" for v in values), sep=" | ")
     if len(runs) == 2:
         for label in ("VIC-Zero", "VIC-Diversity"):
             for policy in policies:
