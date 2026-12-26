@@ -146,6 +146,12 @@ def validate_observation(
             errors.append(
                 "obs['cities'] own amenity_surplus (column 18) outside [-2.0, 2.0]"
             )
+        if np.any(own) and (
+            np.any(cities[own, 19] < -1e-6) or np.any(cities[own, 19] > 2.0 + 1e-6)
+        ):
+            errors.append(
+                "obs['cities'] own war_weariness (column 19) outside [0.0, 2.0]"
+            )
 
     # Action mask invariants
     mask = obs["action_mask"]

@@ -536,6 +536,7 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
         "peace_treaty",
         "loyalty",
         "amenities",
+        "war_weariness",
     ):
         if getattr(args, flag, False):
             eval_cmd.append("--" + flag.replace("_", "-"))
@@ -543,6 +544,8 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
         eval_cmd.extend(["--victory-capitals", str(args.victory_capitals)])
     if getattr(args, "timeout_reward_mode", None) is not None:
         eval_cmd.extend(["--timeout-reward-mode", str(args.timeout_reward_mode)])
+    if getattr(args, "max_turns", None) is not None:
+        eval_cmd.extend(["--max-turns", str(args.max_turns)])
     if getattr(args, "obs_cities_columns", 16) != 16:
         eval_cmd.extend(["--obs-cities-columns", str(args.obs_cities_columns)])
     print("RUN:", " ".join(eval_cmd), flush=True)
@@ -808,6 +811,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--amenities",
         action="store_true",
         help="Opt-in S50 b4 flag (forwarded to rl.eval_compare; requires A51)",
+    )
+    p_kag.add_argument(
+        "--war-weariness",
+        action="store_true",
+        help="Opt-in S51 b5 flag (forwarded to rl.eval_compare; requires --amenities and A52)",
+    )
+    p_kag.add_argument(
+        "--max-turns",
+        type=int,
+        choices=(120,),
+        help="Optional explicit medieval T120 horizon (forwarded to rl.eval_compare; requires A52)",
     )
     p_kag.add_argument(
         "--obs-cities-columns",
