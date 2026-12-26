@@ -70,6 +70,9 @@ def test_a53_stdout(dry_run):
             "--post-eval",
             "--stop-on-gate-pass",
         )
+        # A53 hashes use Windows paths only in the post-eval preview.
+        plan, marker, preview = out.partition("POST-EVAL preview")
+        out = plan + marker + preview.replace("/", "\\")
         assert hashlib.sha256(out.encode()).hexdigest() == digest
 
 

@@ -229,8 +229,17 @@ T120_STAGES = (
 )
 
 
-def gate_t120(init_weights=None, train_size=32, val_size=16, *, include_k48=False):
-    return countdown_gate(
+def gate_t120(
+    init_weights=None,
+    train_size=32,
+    val_size=16,
+    *,
+    include_k48=False,
+    include_t1=False,
+):
+    if include_t1 and not include_k48:
+        raise ValueError("include_t1 requires include_k48")
+    steps = countdown_gate(
         "t120",
         "prince",
         4700000,
@@ -240,6 +249,23 @@ def gate_t120(init_weights=None, train_size=32, val_size=16, *, include_k48=Fals
         val_size,
         init_weights,
     )
+    if include_t1:
+        # Keep the k48/k36 training mix, but evaluate only fresh games.
+        k48 = steps[-1]
+        name = f"{size_tag('t120', train_size, val_size)}_t1"
+        args = k48["args"].copy()
+        pos = args.index("--eval-relay-pool")
+        del args[pos : pos + 2]
+        for flag, value in (
+            ("--env-seed-start", str(int(option(args, "--env-seed-start")) + 1000000)),
+            ("--out", f"runs/{name}"),
+            ("--relay-max-turns", "120"),
+            ("--relay-ratio", "0.50"),
+            ("--init-weights", f"runs/{k48['name']}/best_ppo.pt"),
+        ):
+            args[args.index(flag) + 1] = value
+        steps.append({**k48, "name": name, "args": args, "min_best_fitness": 0.05})
+    return steps
 
 
 def countdown_gate(
@@ -920,6 +946,11 @@ def main(argv=None):
         help="Extend gate_t120 with k48 after k36 and increase pool search budgets",
     )
     parser.add_argument(
+        "--include-t1",
+        action="store_true",
+        help="After gate_t120 k48, train with 50% fresh starts and evaluate from T1",
+    )
+    parser.add_argument(
         "--train-size", type=int, default=32, help="Training snapshots per preset pool"
     )
     parser.add_argument(
@@ -1017,6 +1048,8 @@ def main(argv=None):
     opts = parse_sim_args(parser, argv)
     opts.v06 = v06_overrides(opts.v06)
     opts.sim_flags = []
+    if opts.include_t1 and (opts.preset != "gate_t120" or not opts.include_k48):
+        parser.error("--include-t1 requires --preset gate_t120 --include-k48")
     if opts.preset == "gate_t120":
         opts.max_turns = 120
     elif opts.include_k48:
@@ -1076,7 +1109,7 @@ def main(argv=None):
         builder = presets[opts.preset]
         kwargs = {"init_weights": opts.init_weights} if opts.init_weights else {}
         if opts.include_k48:
-            kwargs["include_k48"] = True
+            kwargs.update(include_k48=True, include_t1=opts.include_t1)
         steps = builder(train_size=opts.train_size, val_size=opts.val_size, **kwargs)
     else:
         if (opts.train_size, opts.val_size) != (32, 16):
@@ -1109,7 +1142,13 @@ def main(argv=None):
             and not opts.force
         ):
             # A standalone checkpoint need not come with T120 pools.
-            selected = [s for s in steps if s["module"] == "relay"] + selected
+            pools = [s for s in steps if s["module"] == "relay"]
+            if opts.include_t1 and selected[0] is steps[-1]:
+                # Fresh validation needs no saved games. Prepare only training inputs.
+                train = pools[0]["args"]
+                train[train.index("--turns-before-capture") + 1] = "36,48"
+                pools = pools[:1]
+            selected = pools + selected
         steps = selected
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if opts.dry_run:

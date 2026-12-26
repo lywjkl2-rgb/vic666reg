@@ -5,7 +5,7 @@ import json
 import multiprocessing as mp
 import sys
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
 
@@ -93,7 +93,9 @@ def _contact_pool(snaps, difficulty, stage):
     return {"snaps": snaps, "cids": cids}
 
 
-def saved_pool(path, difficulty, stage, *, max_turns=None, obs_cities_columns=16):
+def saved_pool(
+    path, difficulty, stage, *, max_turns=None, obs_cities_columns=16, jobs: int = 1
+):
     if stage in T120 and stage != "k8":
         max_turns = 120
     snaps = load_pool(
@@ -106,8 +108,10 @@ def saved_pool(path, difficulty, stage, *, max_turns=None, obs_cities_columns=16
         pool = _contact_pool(snaps, difficulty, stage)
     else:
         target = partial(countdown_target, columns=obs_cities_columns)
-        if len(snaps) > 3:
-            with ProcessPoolExecutor(4, mp_context=mp.get_context("spawn")) as workers:
+        if jobs > 1 and len(snaps) > 3:
+            with ProcessPoolExecutor(
+                min(jobs, len(snaps)), mp_context=mp.get_context("spawn")
+            ) as workers:
                 cids = list(workers.map(target, snaps))
         else:
             cids = list(map(target, snaps))
@@ -717,45 +721,38 @@ def main(argv=None):
         parser.error("Invalid Gate stage or sample size")
     if args.n < 1:
         parser.error("Invalid Gate stage or sample size")
-    # Overlap Torch startup with the independent, Torch-free JSONL replay.
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        pending = (
-            executor.submit(
-                saved_pool,
-                args.pool_file,
-                diff,
-                stage,
-                max_turns=args.max_turns,
-                obs_cities_columns=args.obs_cities_columns,
-            )
-            if args.pool_file
-            else None
+    import torch
+
+    from .eval_compare import parse_checkpoints
+
+    checkpoints = parse_checkpoints(args.checkpoints)
+    baselines = [x.strip() for x in args.baselines.split(",") if x.strip()]
+    if set(baselines) - set(siege.GATE_POLICIES) or set(checkpoints).intersection(
+        baselines
+    ):
+        parser.error("Unknown baseline or conflicting checkpoint name")
+    if args.json and args.json.resolve() in {
+        p.resolve() for p in [args.pool_file, *checkpoints.values()] if p
+    }:
+        parser.error("Output would overwrite an input")
+    torch.set_num_threads(1)
+    device = args.device
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.pool_file:
+        pool = saved_pool(
+            args.pool_file,
+            diff,
+            stage,
+            max_turns=args.max_turns,
+            obs_cities_columns=args.obs_cities_columns,
+            jobs=args.jobs,
         )
-        import torch
-
-        from .eval_compare import parse_checkpoints
-
-        checkpoints = parse_checkpoints(args.checkpoints)
-        baselines = [x.strip() for x in args.baselines.split(",") if x.strip()]
-        if set(baselines) - set(siege.GATE_POLICIES) or set(checkpoints).intersection(
-            baselines
-        ):
-            parser.error("Unknown baseline or conflicting checkpoint name")
-        if args.json and args.json.resolve() in {
-            p.resolve() for p in [args.pool_file, *checkpoints.values()] if p
-        }:
-            parser.error("Output would overwrite an input")
-        torch.set_num_threads(1)
-        device = args.device
-        if device == "auto":
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        if pending:
-            pool = pending.result()
-        elif diff == "deity":
-            pool = _deity_pool(stage, args.n)
-        else:
-            kind = "cd" if stage.startswith("k") else stage
-            pool = siege.collect_gate_pool(diff, "va", kind, args.n)[stage]
+    elif diff == "deity":
+        pool = _deity_pool(stage, args.n)
+    else:
+        kind = "cd" if stage.startswith("k") else stage
+        pool = siege.collect_gate_pool(diff, "va", kind, args.n)[stage]
     if not args.pool_file and args.obs_cities_columns != 16:
         pool = {**pool, "obs_cities_columns": args.obs_cities_columns}
     result = evaluate(
