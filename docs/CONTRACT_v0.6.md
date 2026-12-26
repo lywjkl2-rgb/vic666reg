@@ -1,6 +1,6 @@
 # 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.6 — 장기 정복 · 외교 · 내정 옵트인 규격 통합)
 
-> **문서 상태**: 확정 (`v0.6` · `H57` 통합 정리 · `S44~S51` / `A45~A51` / `H51~H57` 기준 · 2026-12-26)  
+> **문서 상태**: 확정 (`v0.6` · `H58` 갱신 · `S44~S52` / `A45~A52` / `H51~H58` 기준 · 2026-12-26)  
 > **상속 기준**: [CONTRACT v0.4](CONTRACT_v0.4.md) (및 `v0.1.1` · `v0.2.1` · `v0.3.5`)의 기본 규칙·관측 번들(`nearest_14_10`, `cap_reserve_1`)·`deity 90/90` 지문을 **100% 그대로 계승**합니다.  
 > **기본값 100% 하위 호환**: 모든 `v0.6` 옵션은 **기본 꺼짐(`False` / `"sparse"` / `"all"` / `16열`)** 이며, 기본 실행 시 스냅샷 `contract_version`, `state_hash()`, `Gate-F/G/H/I` 드라이런 SHA-256이 `v0.4`와 바이트 동일합니다.
 
@@ -21,9 +21,10 @@
 | `b2` | `peace_treaty=False` | `classical`/`medieval` | `PH_CITY`에서 **행동 `92`** 로 강화 제안, 휴전 턴 적용 | `S48` |
 | `b3` | `loyalty=False` | `classical`/`medieval` | 시민 충성도 압력, 0 도달 시 자유도시/전향 (`fog_defeat` 활성) | `S49` |
 | `b4` | `amenities=False` | `classical`/`medieval` (플레이어 도시 전용 `⚠️`) | 쾌적도 잉여 $A$에 따른 산출/성장 배율 (`food=1.0`, 양수 `growth=1.2/1.1`은 L2 재확인 `⚠️`) | `S50`·`S51` |
-| `b5` | `war_weariness=False` | `classical`/`medieval`, **`amenities=True` 필수** (플레이어 전용 `⚠️`) | 상대 주요 문명별 전쟁 피로도 $W_i$, 감쇠, 강화 시 `-min(2000, W_i)`, 도시 쾌적도 차감 | `S51` |
+| `b5` | `war_weariness=False` | `classical`/`medieval`, **`amenities=True` 필수** (플레이어 전용 `⚠️`) | 상대 주요 문명별 $W_i$, 감쇠, 강화 시 `-min(2000, W_i)`, **점령 도시 `4*N(pop)` 상한·우선 배분(`weary_at`)** | `S51`·`S52` |
 
-- **명시적 `T120` 확장 (`A51`)**: `stage="medieval"` 기본 상한은 **`T80`** 유지. `rl.relay`·`rl.ppo` 양쪽에 `--max-turns 120`을 명시할 때만 `T120`으로 확장되며, T80/T120 풀 혼용은 거부됩니다.
+- **명시적 `T120` 확장 (`A51`·`A52`)**: `stage="medieval"` 기본 상한은 **`T80`** 유지. `rl.relay`·`rl.ppo`·`rl.eval_compare`에 `--max-turns 120`을 명시할 때만 `T120`으로 확장되며, T80/T120 풀 혼용은 거부됩니다.
+- **결정론적 병렬 풀 생성 (`A52`)**: `rl.relay --jobs 1..64` (기본 `1`, 워커 내 `torch` 미임포트 보장, 오름차순 시드 결정론 유지) 및 `rl.run_gate --relay-jobs`.
 - **`CONTRACT v0.2` 문서 정정 메모**: `CONTRACT_v0.2.md` §2.2 L39의 `MONUMENT` / `BATH` 슬롯 설명 중 `BATH`의 쾌적도 `+1` 효과는 `amenities=True` 옵션에서만 적용됩니다.
 
 ---
@@ -62,9 +63,9 @@
    - 외국 도시 행 `16..18`열은 항상 `0.0` 고정 (`eval/contract_checker.py` 자동 검사).
 2. **비대칭·미검증 수치 (`⚠️ 확인 필요`, L2 실기 대조 대기)**:
    - `amenities`: 양수 단계 `food=1.0, growth=1.2/1.1` vs GS 위키 `All yields +20%/+10%`, 필요 쾌적도 식 `floor((pop-1)/2)` vs `ceil(pop/2)`, 플레이어 전용 비대칭(AI 중립 고정), 사치 자원 3그룹 제한.
-   - `war_weariness`: 점령 도시 **4배 상한** 및 우선순위 배분(`S52` 보정 예정), 도시 전투 2배, 다중 전쟁 최댓값, 기습 전쟁 구분, 온라인 속도 보정 배율, 플레이어 전용 비대칭(AI 미적용).
+   - `war_weariness`: `S52`에서 **점령 도시 4배 상한(`occupied_cap_mult=4`) + 우선순위 배분(타 문명 창건→인구→최근 전투 `weary_at` 거리→id)** 반영 완료(`🔄 의도된 변경`). **남은 L2 확인 항목(`S52 §6` 9건, 최우선 #1 필요 쾌적도 · #4 인구 1~2 점령 도시 상한)**: 도시 전투 2배, 다중 전쟁 최댓값, 기습 전쟁 구분, 온라인 속도 보정 배율, 충성도 전향 도시 4배 여부, 플레이어 전용 비대칭(AI 미적용).
    - `peace_treaty`: 온라인 속도 휴전 턴 스케일링.
    - `rome_capture_effects`: `K=2` 패배 증가(`43→55`) 원인 L2 확인.
 3. **풀 호환성 주의**:
    - `war_weariness` 등 상태 변경 옵션이 다른 스냅샷 풀은 자동 거부됩니다.
-   - `amenities=True`로 `S51` 이전에 생성된 풀이 있다면 식량 교정 전후를 메타데이터로 구별하지 못하므로 새로 생성해야 합니다.
+   - `amenities=True`(`S51` 이전) 또는 `war_weariness=True`(`S52` 이전)로 생성된 기존 풀은 메타데이터로 구별되지 않으므로 새로 생성해야 합니다.

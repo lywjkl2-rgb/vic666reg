@@ -1,11 +1,12 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `H57` (**`Gate-I` `emperor` 5단계 전 단계 통과 돌파! `i1_hp150 37.5% > 교사 31.2%` + `i1_k8 pass 0.5%` 확보 · `B-3` 4시드 진단 반영 → `B-4` `T120` 장기 카운트다운 브릿지 신설**) · `origin/main` (PR #163 `A51` · #164 `S51` · `H57` 병합 후) · 2026-12-26  
-> **목적**: 실측 결과 우리 프로젝트는 **GPU 병목이 아닌 CPU 병목**(`VRAM 48~116 MiB`, `params 194k`)입니다. Kaggle 무료 CPU-only(`4 vCPU`, `RAM ≤ 1.30 GB`)로 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 를 3연속 돌파했으므로, 주력 학습·대규모 검증 85%를 Kaggle 무료 백그라운드(`Save Version → Save & Run All`)로 운용합니다.
+> **최신화 기준**: `H58` (**`A52` `rl.relay --jobs 4` 병렬화 + `S52` `b5` 4배 상한 반영 + `B-4` 파국적 망각 진단 → `B-5` 순차 역방향 커리큘럼 `k16→k24→k36` 신설**) · `origin/main` (PR #166 `A52` · #167 `S52` · `H58` 병합 후) · 2026-12-26  
+> **목적**: CPU 병목(`VRAM 48~116 MiB`, `params 194k`)인 우리 프로젝트는 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 를 모두 Kaggle 무료 CPU-only(`4 vCPU`, `RAM ≤ 1.30 GB`)로 돌파했습니다. `A52`의 **`--jobs 4`** 병렬화로 풀 생성도 **~3배 단축**되었습니다.
 
 > [!IMPORTANT]
-> 1. 아래 Kaggle 셀은 **내 컴퓨터 PowerShell/CMD가 아니라**, 웹 브라우저에서 접속한 **https://www.kaggle.com → `+ Create` → `New Notebook`의 코드 셀**에 붙여넣고 실행합니다.
-> 2. 장시간 실행은 반드시 편집기에서 `▶`가 아니라 우측 상단 **`Save Version → Save & Run All (Commit)`** 으로 실행하세요! *(초안 대화형 세션은 창 최소화·유휴 시 `Kernel died unexpectedly`로 종료됩니다.)*
+> 1. 아래 Kaggle 셀은 **내 컴퓨터 PowerShell/CMD가 아니라**, 웹 브라우저의 **https://www.kaggle.com → `+ Create` → `New Notebook`의 코드 셀**에서 실행합니다.
+> 2. 장시간 실행은 반드시 우측 상단 **`Save Version → Save & Run All (Commit)`** 으로 실행하세요!
+> 3. **GPU 대기열 안내**: `Accelerator: GPU T4 x2`는 대기열(`Queued...`)에서 5~20분 이상 걸릴 수 있습니다. 즉시 시작하고 주당 30시간 GPU 쿼터를 아끼려면 **`Accelerator: None`** (CPU 전용, `--no-amp` 추가)을 권장합니다.
 
 ---
 
@@ -13,40 +14,20 @@
 
 | 환경 | 실측 사양 | 연속 실행 | 전담 역할 |
 |---|---|---|---|
-| **Kaggle Notebooks 무료** *(주력)* | **4 vCPU (`Intel Xeon @ 2.20GHz`)**, **31 GiB RAM** (`available 30 GiB`), GPU: T4×2 / P100 *(신규 계정은 GPU 일시 제한)* | **12시간 백그라운드 (`Save & Run All`)**, 노트북 2~3개 동시 병렬 가능 | ✅ **① 본학습(`B-4 T1→T120` · `v0.6b` 통합)** · **② 대규모 검증(200~500시드)** |
-| **로컬 노트북 (RTX 3050)** *(보조)* | **Ryzen 5 5600H (6C/12T)**, 4GB VRAM, 16GB RAM | 무제한 | ✅ `git`/PR · `--dry-run` · L1 `pytest` · 3분 `rl.tactical_eval` · `eval.sync_ckpts` 회수·업로드 |
-| **Google Colab 무료** | **2 vCPU**, T4 16GB, 12GB RAM | ~2~4시간(유휴 끊김) | ⚠️ 비추천 (2 vCPU라 2~3배 느림) |
+| **Kaggle Notebooks 무료** *(주력)* | **4 vCPU (`Intel Xeon @ 2.20GHz`)**, **31 GiB RAM** | **12시간 백그라운드 (`Save & Run All`)**, 2~3병렬 가능 | ✅ **① 본학습(`B-5`·`B-5b` `k16→k24→k36`)** · **② 대규모 검증(200~500시드)** |
+| **로컬 노트북 (RTX 3050)** *(보조)* | **Ryzen 5 5600H (6C/12T)**, 4GB VRAM, 16GB RAM | 무제한 | ✅ `git`/PR · `--dry-run` · L1 `pytest` · `rl.tactical_eval` · `eval.sync_ckpts` 회수·업로드 |
+| **Google Colab 무료** | **2 vCPU**, T4 16GB, 12GB RAM | ~2~4시간 | ⚠️ 비추천 (2 vCPU라 2~3배 느림) |
 
 ---
 
-## 2. Kaggle 노트북 기본 세팅 (우측 `Session options` 패널)
-
-1. **Accelerator**: CPU 전용 **`None`** (`--no-amp` 포함) · GPU 해금 후에는 `GPU T4 x2` / `P100` (`--no-amp`만 제거)
-2. **Internet**: **`On`** (`git clone` 및 패키지·체크포인트 다운로드용)
-3. **보안 주의 (`AGENTS.md §1.3`)**: 원본 게임 파일, 개인 API 키, 실제 플레이 원본 로그·세이브·DB는 절대 업로드하지 않습니다.
-
----
-
-## 3. [필수 선행 · 내 컴퓨터 CMD/PowerShell] `I-1` (`Gate-I emperor`) `ckpt-latest` 승격
-
-`I-1`의 **`hp150.pt`** 가 `emperor va_hp150`에서 **`12/32 (37.5%)`** 로 교사(`31.2%`)를 추월했고, **`k8.pt`** 는 **`pass 0.4~0.9%`** 로 수동화가 전혀 없어 **`B-4` 출발 가중치**로 최적입니다. 아래 **1줄**을 **내 컴퓨터 CMD**에서 실행해 `ckpt-latest`에 올리세요.
-
-```bat
-cd /d C:\Users\User\vic666reg
-.venv\Scripts\python.exe -m eval.sync_ckpts import-tar C:\Users\User\Downloads\vic666_kag_i_v8_lr1e4.tar.gz --dest runs\imported_ckpts --push --run-tag kag_i_v8_ml2_l2_lr1e4
-```
-*(위 승격 완료 후 Downloads의 `vic666_kag_i_v8_lr1e4.tar.gz`와 진단 완료된 `vic666_b3_v06ab1_k1_bridge_s42.tar.gz`는 삭제해도 됩니다. 참고: `i22_s128_v32_*` 풀 재사용이 필요하면 `vic666_kag_i_v8_lr1e4.tar.gz`만 보관하세요.)*
-
----
-
-## 4. 주력 트랙 (`B-4` · `--max-turns 120` + `k8.pt` 출발 + 장기 카운트다운 브릿지)
+## 2. 주력 트랙 (`B-5` · `fresh T1` 제거 + 순차 역방향 커리큘럼 `k16 → k24 → k36`)
 
 > [!NOTE]
-> **`B-3` 실패 교훈 (`H57` 4시드 해부)**: ① `k8 ↔ T1` 60턴 행동 단절로 `PASS` 로짓 고착(`pass 97%`), ② 출발 `h1_hp150` 초기 수동화(`pass 67.1%`), ③ `--max-turns 120` 누락(`T80` 기본 실행).  
-> **`B-4` 해결책**: `A51` **`--max-turns 120`** + `I-1` **`k8.pt` (`pass 0.5%`) 출발** + **`k24/k16/k8` 장기 카운트다운 혼합 브릿지** (`A52`의 `rl.relay --jobs 4` 병합 후에는 `--jobs 4` 추가로 풀 생성 시간 ~3.5배 단축!).
+> **`B-4` X-Ray 교훈 (`H58`)**: 초반 10업데이트(`b4_e10`)는 `k8 93.8% / k16 50.0% / k24 31.2%`로 급등했으나, **50% 조기 혼합한 `fresh T1`** 에서 패배(`-1.0`)를 맞은 뒤 PPO가 **`FORTIFY 99.6% / PASS 78.7%`** 로 도피하며 기존 공성 능력까지 망각했습니다.  
+> **`B-5` 해법**: **`relay_ratio = 1.0`** (`fresh T1` 조기 혼합 완전 제거) · **`k8.pt` (`I-1`, `pass 0.5%`) 출발** · **`k16 (80/20 k8) → k24 (80/20 k16) → k36 (80/20 k24)`** 3단계 순차 돌파! *(예상 소요: 풀 생성 ~2분 + 3단계 학습 ~1.5~2시간)*
 
-### 셀 B-4. [`v0.6a + b1 K=1` · `T120` 장기 카운트다운(`k24/k16/k8`) 브릿지 · `Save & Run All`]
-*(PR #163 `A51` · #164 `S51` · `H57` 병합 및 위 3절 `I-1` 승격 직후 실행 가능)*
+### 셀 B-5. [트랙 1 · `v0.6a + b1 K=1` · `T120` 순차 `k16 → k24 → k36` · `Save & Run All`]
+*(PR `#166 A52` · `#167 S52` · `H58` 병합 직후 실행)*
 
 ```python
 import os
@@ -58,34 +39,53 @@ else:
 %cd /kaggle/working/vic666reg
 !git log -n 1 --oneline
 !python -m eval.sync_ckpts pull --aliases k8 --dest runs/synced_ckpts
-!python -m rl.relay --stage medieval --max-turns 120 --difficulty prince \
-  --continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap \
-  --conquest-edge-fixes --rome-capture-effects \
-  --target capture_countdown --policies conquest --size 64 --seed-start 4600000 \
-  --turns-before-capture 8,16,24 --max-seeds 2560 --output-prefix runs/b4_tr_cd
-!python -m rl.ppo --stage medieval --max-turns 120 --difficulty prince --env sim --profile local_rtx3050 \
-  --continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap \
-  --conquest-edge-fixes --rome-capture-effects \
-  --relay-pool runs/b4_tr_cd_k24.jsonl,runs/b4_tr_cd_k16.jsonl,runs/b4_tr_cd_k8.jsonl \
-  --relay-pool-weights 0.50,0.30,0.20 --relay-ratio 0.5 --relay-max-turns 48 \
-  --workers 4 --envs-per-worker 3 --steps 1024 --mode sparse \
-  --arch v8 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 \
-  --init-weights runs/synced_ckpts/k8.pt \
-  --gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 \
-  --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 \
-  --logit-mean-l2-coef 0.01 --logit-l2-coef 0.0002 --eval-at-start \
-  --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 \
-  --lr 1e-4 --lr-schedule adaptive --lr-max 1.5e-4 --target-kl 0.02 \
-  --eval-jobs 4 --eval-interval 10 --eval-seeds 32 --eval-policy greedy \
-  --compact-log --updates 120 --env-seed-start 72000000 --seed 42 \
-  --out runs/kaggle_b4_v06ab1_k1_cd24_s42
-!tar -czf /kaggle/working/vic666_b4_v06ab1_k1_cd24_s42.tar.gz runs/kaggle_b4_v06ab1_k1_cd24_s42/ runs/b4_tr_cd_*.jsonl
+
+COMMON = "--stage medieval --max-turns 120 --difficulty prince --continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap --conquest-edge-fixes --rome-capture-effects"
+PPO_BASE = f"{COMMON} --env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 --mode sparse --arch v8 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 --gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 --logit-mean-l2-coef 0.01 --logit-l2-coef 0.0002 --eval-at-start --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 --lr 1e-4 --lr-schedule adaptive --lr-max 1.5e-4 --target-kl 0.02 --eval-jobs 4 --eval-interval 5 --eval-seeds 32 --eval-policy greedy --compact-log --min-stage-updates 15 --updates 50 --seed 42"
+
+!python -m rl.relay {COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 8,16,24,36 --max-seeds 2560 --output-prefix runs/b5_tr_cd
+!python -m rl.relay {COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 4750000 --turns-before-capture 16,24,36 --max-seeds 1000 --output-prefix runs/b5_va_cd
+
+# Stage 1: k16 (80/20 k8), gate >= 0.45
+!python -m rl.ppo {PPO_BASE} --relay-pool runs/b5_tr_cd_k16.jsonl,runs/b5_tr_cd_k8.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 32 --eval-relay-pool runs/b5_va_cd_k16.jsonl --init-weights runs/synced_ckpts/k8.pt --stop-best-fitness 0.45 --env-seed-start 73000000 --out runs/kaggle_b5_k16_v06ab1_k1_s42
+# Stage 2: k24 (80/20 k16), gate >= 0.35
+!python -m rl.ppo {PPO_BASE} --relay-pool runs/b5_tr_cd_k24.jsonl,runs/b5_tr_cd_k16.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 48 --eval-relay-pool runs/b5_va_cd_k24.jsonl --init-weights runs/kaggle_b5_k16_v06ab1_k1_s42/best_ppo.pt --stop-best-fitness 0.35 --env-seed-start 74000000 --out runs/kaggle_b5_k24_v06ab1_k1_s42
+# Stage 3: k36 (80/20 k24), gate >= 0.25
+!python -m rl.ppo {PPO_BASE} --relay-pool runs/b5_tr_cd_k36.jsonl,runs/b5_tr_cd_k24.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 72 --eval-relay-pool runs/b5_va_cd_k36.jsonl --init-weights runs/kaggle_b5_k24_v06ab1_k1_s42/best_ppo.pt --stop-best-fitness 0.25 --env-seed-start 75000000 --out runs/kaggle_b5_k36_v06ab1_k1_s42
+
+!tar -czf /kaggle/working/vic666_b5_v06ab1_k1_seq_s42.tar.gz runs/kaggle_b5_*_v06ab1_k1_s42/ runs/b5_tr_cd_*.jsonl runs/b5_va_cd_*.jsonl
 ```
-*(주의: `A51`에서 `--max-turns 120` 필수. `--eval-relay-pool` 생략 → **검증은 100% 순수 `T1→T120`**, `eval_reward`로 종료 보상 동시 추적! `A52` 병합 후에는 `rl.relay`에 `--jobs 4`를 추가하세요.)*
+
+### 셀 B-5b. [트랙 2 · 병렬 선택 · `v0.6a + b1~b5 K=1` **20열** · `T120` 순차 `k16 → k24 → k36`]
+*(동일 구조에 `b2~b5` + `--obs-cities-columns 20` 추가; `k8.pt` 16열→20열 무손실 자동 확장)*
+
+```python
+import os
+if not os.path.exists("/kaggle/working/vic666reg/.git"):
+    !git clone https://github.com/lywjkl2-rgb/vic666reg.git /kaggle/working/vic666reg
+    !pip install -q gymnasium numpy psutil pytest ruff
+else:
+    !git -C /kaggle/working/vic666reg pull --ff-only
+%cd /kaggle/working/vic666reg
+!git log -n 1 --oneline
+!python -m eval.sync_ckpts pull --aliases k8 --dest runs/synced_ckpts
+
+COMMON = "--stage medieval --max-turns 120 --difficulty prince --obs-cities-columns 20 --continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap --conquest-edge-fixes --rome-capture-effects --peace-treaty --loyalty --amenities --war-weariness --ai-noncapital-walls"
+PPO_BASE = f"{COMMON} --env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 --mode sparse --arch v8 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 --gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 --no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 --logit-mean-l2-coef 0.01 --logit-l2-coef 0.0002 --eval-at-start --sil-coef 0 --shaping-coef 0.05 --weight-decay 0.0001 --lr 1e-4 --lr-schedule adaptive --lr-max 1.5e-4 --target-kl 0.02 --eval-jobs 4 --eval-interval 5 --eval-seeds 32 --eval-policy greedy --compact-log --min-stage-updates 15 --updates 50 --seed 42"
+
+!python -m rl.relay {COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4800000 --turns-before-capture 8,16,24,36 --max-seeds 2560 --output-prefix runs/b5b_tr_cd
+!python -m rl.relay {COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 4850000 --turns-before-capture 16,24,36 --max-seeds 1000 --output-prefix runs/b5b_va_cd
+
+!python -m rl.ppo {PPO_BASE} --relay-pool runs/b5b_tr_cd_k16.jsonl,runs/b5b_tr_cd_k8.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 32 --eval-relay-pool runs/b5b_va_cd_k16.jsonl --init-weights runs/synced_ckpts/k8.pt --stop-best-fitness 0.40 --env-seed-start 76000000 --out runs/kaggle_b5b_k16_v06b5_k1_s42
+!python -m rl.ppo {PPO_BASE} --relay-pool runs/b5b_tr_cd_k24.jsonl,runs/b5b_tr_cd_k16.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 48 --eval-relay-pool runs/b5b_va_cd_k24.jsonl --init-weights runs/kaggle_b5b_k16_v06b5_k1_s42/best_ppo.pt --stop-best-fitness 0.30 --env-seed-start 77000000 --out runs/kaggle_b5b_k24_v06b5_k1_s42
+!python -m rl.ppo {PPO_BASE} --relay-pool runs/b5b_tr_cd_k36.jsonl,runs/b5b_tr_cd_k24.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 72 --eval-relay-pool runs/b5b_va_cd_k36.jsonl --init-weights runs/kaggle_b5b_k24_v06b5_k1_s42/best_ppo.pt --stop-best-fitness 0.20 --env-seed-start 78000000 --out runs/kaggle_b5b_k36_v06b5_k1_s42
+
+!tar -czf /kaggle/working/vic666_b5b_v06b5_k1_seq_s42.tar.gz runs/kaggle_b5b_*_v06b5_k1_s42/ runs/b5b_tr_cd_*.jsonl runs/b5b_va_cd_*.jsonl
+```
 
 ---
 
-## 5. 보조 검증 셀 (200시드 자동 A/B 비교)
+## 3. 보조 검증 셀 (200시드 자동 A/B 비교)
 
 ### 셀 B-1. [`v0.6a + b1~b5` 200시드 기준선 비교 (`eval.sync_ckpts kaggle-eval`)]
 ```python
@@ -97,36 +97,35 @@ else:
     !git -C /kaggle/working/vic666reg pull --ff-only
 %cd /kaggle/working/vic666reg
 !python -m eval.sync_ckpts kaggle-eval \
-  --stage medieval --difficulty prince \
+  --stage medieval --max-turns 120 --difficulty prince --obs-cities-columns 20 \
   --continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap \
-  --conquest-edge-fixes --rome-capture-effects \
+  --conquest-edge-fixes --rome-capture-effects --peace-treaty --loyalty --amenities --war-weariness \
   --seed-start 276000 --episodes 200 --eval-policy greedy --jobs 4 \
-  --output /kaggle/working/ab_v06ab1_k1_s276000.json
+  --output /kaggle/working/ab_v06b5_k1_s276000.json
 ```
-*(옵트인 플래그 지원: `--peace-treaty` (`A49`) · `--loyalty`/`--obs-cities-columns 20` (`A50`) · `--amenities` (`A51`) · `--war-weariness`/`--max-turns 120` (`A52` 병합 후))*
 
 ---
 
-## 6. [완료 기록] `Gate-G` · `Gate-H` · `Gate-I` 3연속 돌파 실측 (2026-12-26)
+## 4. [완료 기록] `Gate-G` · `Gate-H` · `Gate-I` 돌파 및 `B-2~B-4` 진단 (2026-12-26)
 
-| 노트북 / 난이도 | `k1` | `k2` | `k4` | `k8` | `hp150` | `assembly` | `contact` | 최대 RAM |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`50a1b` (`Gate-G prince`)** | `0.90625` | `0.84375` | `0.8750` | `0.6250` | — | `0.59375` | **`0.21875 (@u20)`** | `1.26 GB` |
-| **`H-1` (`Gate-H king`)** | `0.96875` | `0.96875` | `0.8750` | `0.7500` | **`0.59375`** | `0.40625` | **`0.09375 (@u55)`** | `1.30 GB` |
-| **`I-1` (`Gate-I emperor`)** | **`1.0000`** | **`0.96875`** | **`0.9375`** | **`0.6250`** | **`0.34375 (@u20)`** | — | — | `1.30 GB` |
+| 트랙 | 핵심 결과 | 판정 |
+|---|---|---|
+| **`50a1b` (`Gate-G prince`)** | `k1 0.906` · `k4 0.875` · `k8 0.625` · `asm 0.594` · **`contact 0.219 (@u20)`** (`RAM 1.26 GB`) | ✅ 통과 |
+| **`H-1` (`Gate-H king`)** | `k1/k2 0.969` · `k4 0.875` · `k8 0.750` · **`hp150 0.594`** · `contact 0.094` (`h_hp150 15.6% > 교사 12.5%`) | ✅ 통과 |
+| **`I-1` (`Gate-I emperor`)** | `k1 1.000` · `k2 0.969` · `k4 0.938` · `k8 0.625` · **`hp150 0.344 (@u20)`** (`i1_hp150 37.5% > 교사 31.2%`, `i1_k8 pass 0.5%`) | ✅ 통과 |
+| `B-2` (`T1` 100%) | 내정 `+37.6%`, `rollout_conquests 0/414` | ❌ 실패 |
+| `B-3` (`50:50 k8+T1`, `T80`) | `fresh` 정복 1건(`iter 3`), 검증 `0/32` (`pass 97%` 고착) | ❌ 실패 |
+| `B-4` (`50:50 k24/16/8+T1`, `T120`) | `u10`에 `k8 93.8%/k16 50%/k24 31.2%` 급등 후 `fresh T1` 패배 충격으로 **`FT 99.6%/PASS 78.7%` 파국적 망각** | ❌ 실패 |
 
-- **`H-1` `king contact` (32시드)**: **`h_hp150` `5/32 (15.6%)`** > `conquest` 교사 `4/32 (12.5%)`.
-- **`I-1` `emperor va_hp150` (32시드)**: **`i1_hp150` `12/32 (37.5%)`** > `conquest` 교사 `10/32 (31.2%)` · **`i1_k8` `pass 0.4~0.9%`**.
-- **`B-3` (`v0.6a+b1 K=1`, 50:50 `k8+T1`, `T80` 기본)**: 최초 `fresh` 롤아웃 정복 1건(`iter 3`), 순수 T1 검증 `0/32`(`pass 97%` 고착) → **`B-4` (`T120` + `k8.pt` + `k24/k16/k8`)** 로 대체.
+- *Downloads 정리*: 진단 완료된 `vic666_b4_v06ab1_k1_cd24_s42.tar.gz`는 **삭제 가능**합니다.
 
 ---
 
-## 7. 자주 겪는 오류 (트러블슈팅)
+## 5. 자주 겪는 오류 (트러블슈팅)
 
 | 오류 메시지 | 원인 | 해결 |
 |---|---|---|
-| `Gate-I` 풀 생성만 **~9시간** 소요 | `rl/relay.py`가 **1코어 직렬** (`emperor` 예산 `max(n*130, 4200)`) | `A52` 병합 후 `--relay-jobs 4` 사용 또는 기존 `i22_s128_v32_*` 풀 재사용 |
-| `Kernel died unexpectedly` | 초안 대화형(`▶`) 세션의 유휴/최소화 끊김 | 우측 상단 **`Save Version → Save & Run All (Commit)`** 으로 실행 |
-| `unrecognized arguments: --war-weariness` | `A52` 병합 전 실행 | `A52` 병합 후 `!git pull` 실행 |
-| `No module named 'rl'` | 작업 디렉터리가 `/kaggle/working/vic666reg`가 아님 | 셀 상단에 `%cd /kaggle/working/vic666reg` 유지 |
-| `Your account is too new to use accelerators` | 신규 계정의 일시 GPU 제한 | 오른쪽 `Session options → Accelerator`를 **`None`**으로 변경 후 CPU-only 셀 실행 |
+| `Queued...` 10분 이상 지속 | `Accelerator: GPU T4 x2` 무료 GPU 대기열 | **`Accelerator: None`** (CPU 전용, `--no-amp` 추가)으로 변경하면 즉시 시작 |
+| `Gate-I` 풀 생성만 ~9시간 | 구버전 `rl.relay` 1코어 직렬 | `A52` 병합 후 **`--relay-jobs 4`** (또는 `rl.relay --jobs 4`) 사용 (~3배 단축) |
+| `Kernel died unexpectedly` | 초안 대화형(`▶`) 세션 유휴 끊김 | 우측 상단 **`Save Version → Save & Run All (Commit)`** 사용 |
+| `unrecognized arguments: --jobs` | `A52` 병합 전 실행 | PR `#166` 병합 후 `!git pull` 실행 |
