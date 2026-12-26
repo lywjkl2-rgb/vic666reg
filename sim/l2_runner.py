@@ -46,8 +46,15 @@ from sim.replay_inspector import (
 from sim.rules import DIFFICULTY_CHOICES
 
 L2_SCHEMA = "vic666reg.sim_l2_trajectory/1"
-OUTCOME_FIELDS = ("survived", "won", "ended_turn", "cities_count", "techs_completed", "civics_completed",
-                  "era_score")
+OUTCOME_FIELDS = (
+    "survived",
+    "won",
+    "ended_turn",
+    "cities_count",
+    "techs_completed",
+    "civics_completed",
+    "era_score",
+)
 
 PolicyFn = Callable[[Mapping[str, np.ndarray]], int]
 
@@ -64,15 +71,23 @@ def check_public(payload: Any) -> None:
     validate_no_forbidden_keys(payload)
 
 
-def run_l2_trajectory(env: Civ6EraEnv, policy_fn: PolicyFn, seed: int, *, policy_name: str = "",
-                      max_turns: int | None = None) -> dict[str, Any]:
+def run_l2_trajectory(
+    env: Civ6EraEnv,
+    policy_fn: PolicyFn,
+    seed: int,
+    *,
+    policy_name: str = "",
+    max_turns: int | None = None,
+) -> dict[str, Any]:
     """Play from ``env.reset(seed=seed)`` and collect every turn-end ``l2_turn_summary``.
 
     Stops at the end of the episode, or once the summary of turn ``max_turns`` has been recorded. Read-only: the
     runner only calls ``reset`` / ``step`` with the policy's actions and reads ``info``.
     """
     obs, info = env.reset(seed=seed)
-    summaries: list[dict[str, Any]] = [dict(s) for s in info.get("l2_turn_summaries") or []]
+    summaries: list[dict[str, Any]] = [
+        dict(s) for s in info.get("l2_turn_summaries") or []
+    ]
     done = False
     steps = 0
     while not done:
@@ -98,7 +113,10 @@ def run_l2_trajectory(env: Civ6EraEnv, policy_fn: PolicyFn, seed: int, *, policy
         "steps": steps,
         "fields": list(summaries[0]) if summaries else [],
         "l2_turn_summaries": summaries,
-        "outcome": {k: (bool(metrics[k]) if k in ("survived", "won") else int(metrics[k])) for k in OUTCOME_FIELDS},
+        "outcome": {
+            k: (bool(metrics[k]) if k in ("survived", "won") else int(metrics[k]))
+            for k in OUTCOME_FIELDS
+        },
     }
     check_public(payload)
     return payload
@@ -118,13 +136,17 @@ def load_real_summaries(path: str | Path) -> list[dict[str, Any]]:
         for key in ("l2_turn_summaries", "turn_summaries"):
             if key in data:
                 return list(data[key])
-        raise ValueError(f"{path}: JSON object without 'l2_turn_summaries' / 'turn_summaries'")
+        raise ValueError(
+            f"{path}: JSON object without 'l2_turn_summaries' / 'turn_summaries'"
+        )
     if isinstance(data, list):
         return list(data)
     raise ValueError(f"{path}: unsupported JSON payload")
 
 
-def calibrate(payload: Mapping[str, Any], real_summaries: Sequence[Mapping[str, Any]]) -> Any:
+def calibrate(
+    payload: Mapping[str, Any], real_summaries: Sequence[Mapping[str, Any]]
+) -> Any:
     """``bridge.l2_calibrator.calibrate_trajectories(sim, real)`` for a runner payload."""
     from bridge.l2_calibrator import calibrate_trajectories
 
@@ -132,22 +154,48 @@ def calibrate(payload: Mapping[str, Any], real_summaries: Sequence[Mapping[str, 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Export the simulator's per-turn L2 summary trajectory (JSON).")
-    ap.add_argument("--stage", default="classical", choices=("ancient", "classical", "medieval"))
+    ap = argparse.ArgumentParser(
+        description="Export the simulator's per-turn L2 summary trajectory (JSON)."
+    )
+    ap.add_argument(
+        "--stage", default="classical", choices=("ancient", "classical", "medieval")
+    )
     ap.add_argument("--policy", default="classic", choices=POLICIES)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--max-turns", type=int, default=None, help="stop after this turn's summary")
-    ap.add_argument("--out", default=None, help="JSON output path (parent folders are created); default stdout")
-    ap.add_argument("--real", default=None, help="vic666idle summaries (JSON or VIC666 stream log) to calibrate")
-    ap.add_argument("--difficulty", default="deity", type=str.lower, choices=DIFFICULTY_CHOICES,
-                    help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity")
+    ap.add_argument(
+        "--max-turns", type=int, default=None, help="stop after this turn's summary"
+    )
+    ap.add_argument(
+        "--out",
+        default=None,
+        help="JSON output path (parent folders are created); default stdout",
+    )
+    ap.add_argument(
+        "--real",
+        default=None,
+        help="vic666idle summaries (JSON or VIC666 stream log) to calibrate",
+    )
+    ap.add_argument(
+        "--difficulty",
+        default="deity",
+        type=str.lower,
+        choices=DIFFICULTY_CHOICES,
+        help="S11 curriculum difficulty (CONTRACT v0.3.2 §5.3); default deity",
+    )
     add_layout_args(ap)
     args = ap.parse_args(argv)
     # S33: L2 (vic666idle) continuity -- the CLI keeps the pre-v0.4 "legacy" observation layouts explicitly.
     # S34: the v0.4 bundle is an opt-in (--obs-units-layout / --obs-cities-layout); the default stays legacy.
-    env = Civ6EraEnv({"stage": args.stage, "difficulty": args.difficulty, **layout_config(args)})
-    payload = run_l2_trajectory(env, builtin_policy(args.policy, args.seed), args.seed, policy_name=args.policy,
-                                max_turns=args.max_turns)
+    env = Civ6EraEnv(
+        {"stage": args.stage, "difficulty": args.difficulty, **layout_config(args)}
+    )
+    payload = run_l2_trajectory(
+        env,
+        builtin_policy(args.policy, args.seed),
+        args.seed,
+        policy_name=args.policy,
+        max_turns=args.max_turns,
+    )
     tag = layout_tag(args)
     if tag:
         payload.update(tag)
@@ -157,10 +205,12 @@ def main(argv: list[str] | None = None) -> int:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text + "\n", encoding="utf-8")
-        sys.stderr.write(f"wrote {len(payload['l2_turn_summaries'])} turn summaries "
-                         f"(T{payload['l2_turn_summaries'][0]['turn'] if payload['l2_turn_summaries'] else '-'}"
-                         f"~T{payload['l2_turn_summaries'][-1]['turn'] if payload['l2_turn_summaries'] else '-'})"
-                         f" -> {out}\n")
+        sys.stderr.write(
+            f"wrote {len(payload['l2_turn_summaries'])} turn summaries "
+            f"(T{payload['l2_turn_summaries'][0]['turn'] if payload['l2_turn_summaries'] else '-'}"
+            f"~T{payload['l2_turn_summaries'][-1]['turn'] if payload['l2_turn_summaries'] else '-'})"
+            f" -> {out}\n"
+        )
     elif not args.real:
         sys.stdout.write(text + "\n")
     if args.real:
