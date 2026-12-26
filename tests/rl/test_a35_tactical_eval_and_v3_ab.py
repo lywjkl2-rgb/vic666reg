@@ -195,4 +195,6 @@ def test_batched_geometry_matches_serial(pool, checkpoints):
     )
     actual = tactical_eval.batched_tactics(agent, pairs, "prince", expected["limit"], 2)
     assert actual.pop("split")["runs"] == len(pairs)
+    groups = actual.pop("subgroups")
+    assert groups["pre_contact"]["n"] + groups["post_contact"]["n"] == len(pairs)
     assert actual == expected["policies"]["v2"]

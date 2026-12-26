@@ -4,16 +4,53 @@ import argparse
 import json
 import multiprocessing as mp
 import sys
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
 from sim import siege_anatomy as siege
+from sim.env import A_DECLARE_WAR, A_FORTIFY, A_MOVE, A_PASS, V06_DEFAULTS, Civ6EraEnv
 from sim.replay_inspector import forbidden_keys_in
-from sim.snapshot_pool import _player_ai_capitals, siege_contact
+from sim.snapshot_pool import play_to_capture_countdown
 
-from .relay import DIFFICULTIES, load_pool
+from .obs_layout import OBS_CITIES_COLUMNS
+from .relay import DIFFICULTIES, env_config, load_pool
+from .run_gate import T120_STAGES
+
+T120 = {label: (limit, threshold) for label, limit, threshold in T120_STAGES}
+
+
+def _stage_spec(pool, difficulty, stage):
+    if pool["snaps"][0]["config"]["max_turns"] == 120:
+        return T120[stage]
+    ref = _reference(difficulty)
+    return siege.gate_stage_limit(ref, stage), siege.gate_thresholds(ref)[stage]
+
+
+def _config(snap, difficulty, columns=16):
+    # Use only the simulation settings. In particular, never load a data path
+    # from a pool. load_snapshot checks every start against the same rules.
+    cfg = snap["config"]
+    return env_config(
+        Civ6EraEnv,
+        "medieval",
+        difficulty,
+        max_turns=cfg["max_turns"],
+        obs_cities_columns=columns,
+        v06={k: cfg[k] for k in V06_DEFAULTS if k in cfg},
+    )
+
+
+def _pool_env(pool, difficulty, layout="legacy"):
+    cfg = _config(pool["snaps"][0], difficulty, pool.get("obs_cities_columns", 16))
+    if layout == "bundle":
+        cfg["obs_units_layout"], cfg["obs_cities_layout"] = siege.BUNDLE_LAYOUTS
+    elif layout != "legacy":
+        raise ValueError(f"Unknown layout {layout}")
+    return Civ6EraEnv(cfg)
 
 
 def _reference(difficulty):
@@ -44,67 +81,128 @@ def _deity_pool(stage, n):
 def _contact_pool(snaps, difficulty, stage):
     cids = []
     env = siege.relay_env(difficulty=difficulty)
+    units, dist, hp = siege.GATE_POOL_FLAGS[stage]
     for snap in snaps:
-        env.load_snapshot(snap)
-        hit = siege_contact(env.world, *siege.GATE_POOL_FLAGS[stage])
+        # Resolve the legacy S35 target in the simulator without playing a turn.
+        hit = siege.cliff_rollout(
+            env, snap, lambda _: A_PASS, hp, horizon=0, min_units=units, max_dist=dist
+        )
         if hit is None:
             raise ValueError(f"Missing {stage} contact")
         cids.append(hit["city_id"])
     return {"snaps": snaps, "cids": cids}
 
 
-def saved_pool(path, difficulty, stage):
-    snaps = load_pool(path, "medieval", difficulty, relay_mode="siege_contact").snaps
-    cids = []
+def saved_pool(path, difficulty, stage, *, max_turns=None, obs_cities_columns=16):
+    if stage in T120 and stage != "k8":
+        max_turns = 120
+    snaps = load_pool(
+        path, "medieval", difficulty, relay_mode="siege_contact", max_turns=max_turns
+    ).snaps
     k = int(stage[1:]) if stage.startswith("k") else None
     if any(snap.get("turns_before_capture") != k for snap in snaps):
         raise ValueError(f"Pool does not match {stage}")
-    if k is not None:
+    if k is None:
+        pool = _contact_pool(snaps, difficulty, stage)
+    else:
+        target = partial(countdown_target, columns=obs_cities_columns)
         if len(snaps) > 3:
             with ProcessPoolExecutor(4, mp_context=mp.get_context("spawn")) as workers:
-                cids = list(workers.map(countdown_target, snaps))
+                cids = list(workers.map(target, snaps))
         else:
-            cids = list(map(countdown_target, snaps))
-    else:
-        return _contact_pool(snaps, difficulty, stage)
-    return {"snaps": snaps, "cids": cids}
+            cids = list(map(target, snaps))
+        pool = {"snaps": snaps, "cids": cids}
+    if obs_cities_columns != 16:
+        pool["obs_cities_columns"] = obs_cities_columns
+    return pool
 
 
-def countdown_target(snap):
-    env = siege.relay_env(difficulty=snap["config"]["difficulty"].lower())
+def countdown_target(snap, *, columns=16):
+    env = Civ6EraEnv(_config(snap, snap["config"]["difficulty"].lower(), columns))
     env.load_snapshot(snap)
     k = snap["turns_before_capture"]
     # Countdown JSONL omits the captured city. Reproduce only accepted
     # seeds from T1 because conquest carries production history.
     expected = env.state_hash()
-    # We know the requested start turn, so no ring buffer or per-turn
-    # snapshot compression is needed. Verify the exact start before using it.
-    act = siege.countdown_policy("conquest", env)
-    obs, _ = env.reset(seed=snap["seed"])
-    while not env.done and env.world.turn < snap["turn"]:
-        obs, *_ = env.step(act(obs))
-    if env.done or env.state_hash() != expected:
+    info = {}
+    start = play_to_capture_countdown(
+        env,
+        siege.countdown_policy("conquest", env),
+        snap["seed"],
+        turns_before_capture=[k],
+        max_turn=snap["turn"] + k,
+        info=info,
+    )[k]
+    if start is None or info.get("city_id") is None:
+        raise ValueError("Cannot reproduce countdown capture")
+    env.load_snapshot(start)
+    if env.state_hash() != expected:
         raise ValueError("Countdown start differs from conquest replay")
-    w = env.world
-    held = _player_ai_capitals(w)
-    before = w.p["captured_ai_capitals"]
-    deadline = snap["turn"] + k
-    while not env.done and w.turn <= deadline:
-        turn = w.turn
-        obs, *_ = env.step(act(obs))
-        if w.p["captured_ai_capitals"] > before:
-            captured = _player_ai_capitals(w) - held
-            if turn == deadline and captured:
-                return min(captured)
-            break
-    raise ValueError("Cannot reproduce countdown capture")
+    return info["city_id"]
+
+
+def _tracked_rollout(rollout, env, snap, act, cid, limit):
+    """Freeze the two public start flags before the first action, even if obs is reused."""
+    groups = None
+    actions = Counter()
+
+    def tracked(obs):
+        nonlocal groups
+        if groups is None:
+            g = obs["global"]
+            groups = (
+                "post_contact" if g[19] > 0.0 else "pre_contact",
+                "at_war" if g[24] > 0.0 else "pre_war",
+            )
+        action = int(act(obs))
+        actions[action] += 1
+        return action
+
+    row = rollout(env, snap, tracked, cid, limit)
+    if row is None or groups is None:
+        raise ValueError("Invalid Gate start")
+    row["groups"] = groups
+    row["activity"] = {
+        "n": 1,
+        "won": int(row["won"]),
+        "declared_war": int(actions[A_DECLARE_WAR] > 0),
+        "decisions": sum(actions.values()),
+        "move": sum(actions[a] for a in range(A_MOVE, A_MOVE + 6)),
+        "fortify": actions[A_FORTIFY],
+        "pass": actions[A_PASS],
+    }
+    return row
+
+
+def summarize_subgroups(rows):
+    """Wins and declarations per episode, action shares pooled over all decisions."""
+    totals = {
+        key: Counter() for key in ("pre_contact", "post_contact", "pre_war", "at_war")
+    }
+    for row in rows:
+        for group in row["groups"]:
+            totals[group].update(row["activity"])
+    result = {}
+    for group, counts in totals.items():
+        n, decisions = counts["n"], counts["decisions"]
+        result[group] = {
+            "n": n,
+            "won": counts["won"],
+            "win_rate": round(counts["won"] / n, 4) if n else None,
+            "declared_war": counts["declared_war"],
+            "declare_war_rate": round(counts["declared_war"] / n, 4) if n else None,
+            "decisions": decisions,
+            **{
+                f"{a}_rate": round(counts[a] / decisions, 4) if decisions else None
+                for a in ("move", "fortify", "pass")
+            },
+        }
+    return result
 
 
 def greedy_shard(pipe, config, limit, contact=False):
     """Run diagnostics in Torch-free workers. Only public observations go to inference."""
     import sys
-
-    from sim.env import Civ6EraEnv
 
     def act(obs):
         pipe.send(obs)
@@ -118,15 +216,14 @@ def greedy_shard(pipe, config, limit, contact=False):
         try:
             while (pair := pipe.recv()) is not None:
                 index, (snap, cid) = pair
-                row = rollout(env, snap, act, cid, limit)
-                if row is None:
-                    raise ValueError("Invalid Gate start")
+                row = _tracked_rollout(rollout, env, snap, act, cid, limit)
                 if "torch" in sys.modules:
                     raise RuntimeError("Torch imported during tactical rollout")
                 if contact:
                     pipe.send((index, {**row, "start": index, "rep": 0}))
                 else:
-                    pipe.send((index, (row["won"], row["tactics"], row["split"])))
+                    keys = ("won", "tactics", "split", "groups", "activity")
+                    pipe.send((index, {key: row[key] for key in keys}))
         except EOFError:
             return
         except Exception as exc:  # noqa: BLE001 - propagate simulator failures
@@ -143,10 +240,7 @@ def batched_runs(agent, pairs, difficulty, limit, jobs, *, contact=False):
     from .vec_env import stack
 
     config = {
-        "stage": "medieval",
-        "difficulty": difficulty,
-        "max_turns": 80,
-        "reward_mode": "sparse",
+        **_config(pairs[0][0], difficulty, agent.obs_cities_columns),
         "obs_units_layout": agent.obs_units_layout,
         "obs_cities_layout": agent.obs_cities_layout,
     }
@@ -197,13 +291,18 @@ def batched_runs(agent, pairs, difficulty, limit, jobs, *, contact=False):
 
 def batched_tactics(agent, pairs, difficulty, limit, jobs):
     rows = batched_runs(agent, pairs, difficulty, limit, jobs)
-    won = sum(int(win) for win, _, _ in rows)
+    return _tactics_summary(rows)
+
+
+def _tactics_summary(rows):
+    won = sum(int(row["won"]) for row in rows)
     return {
         "runs": len(rows),
         "won": won,
         "win_rate": round(won / len(rows), 4) if rows else None,
-        **siege.summarize_tactics([counts for _, counts, _ in rows]),
-        "split": siege.summarize_split([{"split": split} for _, _, split in rows]),
+        **siege.summarize_tactics([row["tactics"] for row in rows]),
+        "split": siege.summarize_split(rows),
+        "subgroups": summarize_subgroups(rows),
     }
 
 
@@ -221,6 +320,7 @@ def policy_factory(agent, mode, seeds):
         env.obs_cities_layout = env.config["obs_cities_layout"] = (
             agent.obs_cities_layout
         )
+        env.obs_cities_columns = agent.obs_cities_columns
         rng = np.random.default_rng([7, next(seeds)])
 
         @torch.inference_mode()
@@ -240,13 +340,55 @@ def policy_factory(agent, mode, seeds):
     return factory
 
 
-def serial_tactics(pool, stage, **kwargs):
-    """Keep the S35 output contract, adding only the pooled S37 diagnostics."""
-    result = siege.run_failure_split(pool, stage, **kwargs)
-    result["schema"] = result.pop("tactics_schema")
-    for row in result["policies"].values():
-        del row["failed_starts"]
-    return result
+def _serial_runs(
+    env, pairs, limit, policies, extra=None, random_repeats=4, *, contact=False
+):
+    """Match S37/S39 policy creation and repeat order, recording actions in one pass."""
+    rollout = siege.contact_rollout if contact else siege.split_rollout
+    factories = {
+        name: (
+            lambda e, rep, name=name: siege.countdown_policy(name, e, rep),
+            random_repeats if name in siege.STOCHASTIC_POLICIES else 1,
+        )
+        for name in policies
+    }
+    factories.update({name: (factory, 1) for name, factory in (extra or {}).items()})
+    runs = {name: [] for name in factories}
+    for i, (snap, cid) in enumerate(pairs):
+        for name, (factory, repeats) in factories.items():
+            for rep in range(repeats):
+                row = _tracked_rollout(
+                    rollout, env, snap, factory(env, rep), cid, limit
+                )
+                runs[name].append({**row, "start": i, "rep": rep})
+    return runs
+
+
+def serial_tactics(
+    pool,
+    stage,
+    *,
+    difficulty="prince",
+    policies=siege.TACTICS_POLICIES,
+    random_repeats=4,
+    layout="legacy",
+    limit=None,
+    extra=None,
+):
+    if limit is None:
+        limit, _ = _stage_spec(pool, difficulty, stage)
+    pairs = zip(pool["snaps"], pool["cids"], strict=True)
+    env = _pool_env(pool, difficulty, layout)
+    runs = _serial_runs(env, pairs, limit, policies, extra, random_repeats)
+    return {
+        "schema": siege.TACTICS_SCHEMA,
+        "difficulty": difficulty,
+        "stage": stage,
+        "limit": limit,
+        "layout": layout,
+        "starts": len(pool["snaps"]),
+        "policies": {name: _tactics_summary(rows) for name, rows in runs.items()},
+    }
 
 
 def evaluate(
@@ -311,28 +453,38 @@ def evaluate(
     return result
 
 
-def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device, jobs):
+def _checkpoint_agents(checkpoints, pool, device):
     from .ppo import PPO
 
+    agent = PPO(device=device)
+    for name, path in checkpoints.items():
+        agent.restore(
+            path,
+            weights_only=True,
+            requested_columns=pool.get("obs_cities_columns", 16),
+            allow_expansion=False,
+        )
+        agent.model.eval()
+        yield name, agent
+
+
+def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device, jobs):
     # S39 computes contact_start_physics once per start. Keep it out of the
     # worker payload and pair every policy with the same ordered snapshots.
-    data = siege.contact_stage_runs(
-        pool,
-        stage,
-        difficulty=difficulty,
-        policies=baselines,
-        limit=siege.gate_stage_limit(_reference(difficulty), stage),
-    )
-    starts, runs, limit = data["starts"], data["runs"], data["limit"]
+    limit, theta = _stage_spec(pool, difficulty, stage)
+    env = _pool_env(pool, difficulty)
+    starts = [st for *_, st in siege._contact_starts(env, pool, limit)]
+    # S39's physics helper assumes an 80-turn horizon.
+    for start in starts:
+        start["turns_left"] = env.max_turns - start["turn"] + 1
+        start["horizon_short"] = start["turns_left"] < limit
     if len(starts) != len(pool["snaps"]):
         raise ValueError("Invalid contact start")
     pairs = list(zip(pool["snaps"], pool["cids"], strict=True))
+    runs = _serial_runs(env, pairs, limit, baselines, contact=True)
     seeds = [snap["seed"] for snap, _ in pairs]
-    agent = PPO(device=device)
     metadata = {}
-    for name, path in checkpoints.items():
-        agent.restore(path, weights_only=True)
-        agent.model.eval()
+    for name, agent in _checkpoint_agents(checkpoints, pool, device):
         metadata[name] = {
             "arch": agent.arch,
             "obs_units_layout": agent.obs_units_layout,
@@ -343,21 +495,17 @@ def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device
                 agent, pairs, difficulty, limit, jobs, contact=True
             )
         else:
-            env = siege.relay_env("legacy", difficulty=difficulty)
             factory = policy_factory(agent, mode, seeds)
-            runs[name] = []
-            for i, (snap, cid) in enumerate(pairs):
-                row = siege.contact_rollout(env, snap, factory(env, 0), cid, limit)
-                if row is None:
-                    raise ValueError("Invalid contact rollout")
-                runs[name].append({**row, "start": i, "rep": 0})
+            runs.update(
+                _serial_runs(env, pairs, limit, (), {name: factory}, contact=True)
+            )
 
-    theta = siege.gate_thresholds(_reference(difficulty))[stage]
     policies = {}
     for name, records in runs.items():
         if len({r["start"] for r in records}) != len(starts):
             raise ValueError(f"Incomplete contact evaluation for {name}")
         summary = siege.summarize_contact(starts, records, theta)
+        summary["subgroups"] = summarize_subgroups(records)
         summary.update(metadata.get(name, {}))
         summary["front_peak"] = float(
             np.mean([r["split"]["front_peak"] for r in records])
@@ -377,17 +525,12 @@ def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device
 def checkpoint_rows(
     checkpoints, pool, difficulty, stage, device, mode, jobs, failures=None
 ):
-    from .ppo import PPO
-
-    limit = siege.gate_stage_limit(_reference(difficulty), stage)
+    limit, _ = _stage_spec(pool, difficulty, stage)
     pairs = list(zip(pool["snaps"], pool["cids"], strict=True))
 
     seeds = [s["seed"] for s, _ in pairs]
     rows = {}
-    agent = PPO(device=device)
-    for name, path in checkpoints.items():
-        agent.restore(path, weights_only=True)
-        agent.model.eval()
+    for name, agent in _checkpoint_agents(checkpoints, pool, device):
         layout = (
             "bundle"
             if (agent.obs_units_layout, agent.obs_cities_layout) == siege.BUNDLE_LAYOUTS
@@ -427,6 +570,23 @@ def checkpoint_rows(
     return rows
 
 
+def _subgroup_table(result, pct):
+    lines = [
+        "### subgroups",
+        "",
+        "| policy | subgroup | n | won | win_rate | declare_war% | move% | fortify% | pass% |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name, row in result["policies"].items():
+        for group, cell in row["subgroups"].items():
+            lines.append(
+                f"| {name} | {group} | {cell['n']} | {cell['won']} | "
+                f"{pct(cell['win_rate'])} | {pct(cell['declare_war_rate'])} | "
+                f"{pct(cell['move_rate'])} | {pct(cell['fortify_rate'])} | {pct(cell['pass_rate'])} |"
+            )
+    return lines
+
+
 def contact_markdown(result, pct):
     lines = [
         f"### {result['difficulty']} {result['stage']} · S39 (official=false)",
@@ -448,7 +608,7 @@ def contact_markdown(result, pct):
             f"{pct(tactics['ranged_atk_rate'])} | {pct(tactics['march_by_dist']['>=9']['closer_of_moves'])} | "
             f"{pct(flags['vanguard_burn'])} | {pct(flags['followup_fail'])} | {row['won_starts']} |"
         )
-    lines.extend(["", "#### start_table", ""])
+    lines.extend(["", *_subgroup_table(result, pct), "", "#### start_table", ""])
     keys = [k for k in result["start_table"][0] if k != "wins"]
     columns = [*keys, *result["policies"]]
     lines.extend(["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)])
@@ -498,6 +658,7 @@ def markdown(result):
     )
     if "failures" in result:
         lines.append(siege.format_failure_table({label: result["failures"]}))
+    lines.extend(["", *_subgroup_table(result, pct)])
     return "\n".join(lines)
 
 
@@ -508,6 +669,15 @@ def main(argv=None):
     parser.add_argument("--pool-file", type=Path)
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="prince")
     parser.add_argument("--stage", default="k8")
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        choices=[120],
+        help="Use a saved gate_t120 pool (implicit for k16 through k48)",
+    )
+    parser.add_argument(
+        "--obs-cities-columns", type=int, choices=OBS_CITIES_COLUMNS, default=16
+    )
     parser.add_argument(
         "--n",
         type=int,
@@ -538,12 +708,26 @@ def main(argv=None):
     if args.jobs > 1 and (args.eval_policy != "greedy" or args.assembly_failures):
         parser.error("--jobs > 1 supports greedy geometry only")
     diff, stage = args.difficulty, args.stage
-    if stage not in siege.gate_thresholds(_reference(diff)) or args.n < 1:
+    if args.max_turns or (stage in T120 and stage != "k8"):
+        if diff != "prince" or stage not in T120 or not args.pool_file:
+            parser.error("gate_t120 requires a prince countdown --pool-file")
+        if args.assembly_failures:
+            parser.error("Use --contact-anatomy for gate_t120 failure diagnostics")
+    elif stage not in siege.gate_thresholds(_reference(diff)):
+        parser.error("Invalid Gate stage or sample size")
+    if args.n < 1:
         parser.error("Invalid Gate stage or sample size")
     # Overlap Torch startup with the independent, Torch-free JSONL replay.
     with ThreadPoolExecutor(max_workers=1) as executor:
         pending = (
-            executor.submit(saved_pool, args.pool_file, diff, stage)
+            executor.submit(
+                saved_pool,
+                args.pool_file,
+                diff,
+                stage,
+                max_turns=args.max_turns,
+                obs_cities_columns=args.obs_cities_columns,
+            )
             if args.pool_file
             else None
         )
@@ -572,6 +756,8 @@ def main(argv=None):
         else:
             kind = "cd" if stage.startswith("k") else stage
             pool = siege.collect_gate_pool(diff, "va", kind, args.n)[stage]
+    if not args.pool_file and args.obs_cities_columns != 16:
+        pool = {**pool, "obs_cities_columns": args.obs_cities_columns}
     result = evaluate(
         pool,
         diff,
