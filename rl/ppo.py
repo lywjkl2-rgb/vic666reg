@@ -867,6 +867,11 @@ class PPO:
             if classical
             else 0.0,
         }
+        # Simulator R_T includes yield_gap on timeout. Keep selection scores separate.
+        if all("terminal_reward" in info for info in infos):
+            self.eval_metrics["eval_reward"] = float(
+                np.mean([info["terminal_reward"] for info in infos])
+            )
         if classical:
             self.eval_metrics.update(diagnostics(metrics, progress))
         self.eval_metrics["eval_tie"] = self.eval_metrics.get(
@@ -938,11 +943,19 @@ def adaptive_lr(lr, approx_kl, target_kl, fraction=1.0, *, max_lr=3e-4):
 
 
 def _inspect_relay_pools(
-    pool_paths, eval_relay_pool, stage, difficulty, *, include_countdowns=False
+    pool_paths,
+    eval_relay_pool,
+    stage,
+    difficulty,
+    *,
+    include_countdowns=False,
+    max_turns=None,
 ):
     """Extract pool metadata and seed overlap, then let training pools leave scope."""
     loaded_pools = (
-        load_pools(pool_paths, stage, difficulty, metadata_only=True)
+        load_pools(
+            pool_paths, stage, difficulty, metadata_only=True, max_turns=max_turns
+        )
         if pool_paths
         else []
     )
@@ -958,7 +971,7 @@ def _inspect_relay_pools(
     overlap = None
     hold = None
     if eval_relay_pool:
-        hold = load_pool(eval_relay_pool, stage, difficulty)
+        hold = load_pool(eval_relay_pool, stage, difficulty, max_turns=max_turns)
         training_seeds = {s["seed"] for pool in loaded_pools for s in pool}
         overlap = len(training_seeds & {s["seed"] for s in hold})
     result = pool_modes, pool_versions, overlap, hold
@@ -1036,6 +1049,7 @@ def train(
     eval_at_start=False,
     v06=None,
     logit_mean_l2_coef=0.0,
+    max_turns=None,
 ):
     import torch
 
@@ -1089,7 +1103,12 @@ def train(
     overlap = None
     validation_factory = factory
     pool_modes, pool_versions, overlap, hold, countdowns = _inspect_relay_pools(
-        pool_paths, eval_relay_pool, stage, difficulty, include_countdowns=True
+        pool_paths,
+        eval_relay_pool,
+        stage,
+        difficulty,
+        include_countdowns=True,
+        max_turns=max_turns,
     )
     if hold is not None:
         validation_factory = partial(
@@ -1130,7 +1149,12 @@ def train(
         bootstrap_on_truncation = default_bootstrap(stage, mode)
     v06 = v06_overrides(v06)
     base_config = env_config(
-        factory, stage, difficulty, v06=v06, obs_cities_columns=obs_cities_columns
+        factory,
+        stage,
+        difficulty,
+        v06=v06,
+        obs_cities_columns=obs_cities_columns,
+        max_turns=max_turns,
     )
     if v06:
         if "timeout_reward_mode" in v06 and mode != "sparse":
@@ -1239,6 +1263,7 @@ def train(
         )
         if (
             previous.get("environment") != factory.__name__
+            or previous.get("max_turns", HORIZONS[stage]) != base_config["max_turns"]
             or previous.get("v06", {}) != v06
             or previous.get("stage", "ancient") != stage
             or previous.get("difficulty", "deity") != difficulty
@@ -1259,7 +1284,7 @@ def train(
             or previous.get("eval_seeds") != eval_seeds
         ):
             raise ValueError(
-                "Resume with matching stage, difficulty, relay pool/weights, relay ratio, relay_max_turns, eval_relay_pool, classical reward mode, draw_penalty and evaluation settings (including v06)"
+                "Resume with matching stage, difficulty, max_turns, relay pool/weights, relay ratio, relay_max_turns, eval_relay_pool, classical reward mode, draw_penalty and evaluation settings (including v06)"
             )
         best_tie = previous.get("best_tie", 0.0)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
@@ -1412,10 +1437,12 @@ def train(
             return score, bd, improved
 
         initial_fitness = previous.get("initial_ppo_fitness")
+        initial_reward = previous.get("initial_eval_reward")
         if eval_at_start and not resume:
             agent.opt.param_groups[0]["lr"] = lr
             agent.eval_metrics = {}
             initial_fitness, _, _ = evaluate_candidate(0.0)
+            initial_reward = agent.eval_metrics.get("eval_reward")
 
         for local_iteration in range(1, updates + 1):
             if sil is not None:
@@ -1552,6 +1579,11 @@ def train(
                 best_ppo_fitness=best_score if np.isfinite(best_score) else None,
                 best_iteration=best_iteration,
                 initial_ppo_fitness=initial_fitness,
+                **(
+                    {"initial_eval_reward": initial_reward}
+                    if initial_reward is not None
+                    else {}
+                ),
                 logit_l2_coef=logit_l2_coef,
                 logit_mean_l2_coef=logit_mean_l2_coef,
                 logit_l2_loss=agent.logit_l2_loss,
@@ -1635,6 +1667,7 @@ def train(
                 loss=loss,
                 fitness=score,
                 reward=float(np.mean(scores)) if scores else None,
+                **({"max_turns": max_turns} if max_turns is not None else {}),
                 **({"v06": v06} if v06 else {}),
                 **archive.stats(),
                 **agent.profile(batch, targets),
@@ -1834,6 +1867,12 @@ def main(argv=None):
         "--steps",
         type=int,
         help="Rollout per environment (ancient 256, classical/medieval 512)",
+    )
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        choices=[120],
+        help="Extend medieval to T120 (must match relay pools)",
     )
     parser.add_argument("--eval-seeds", type=int, default=8)
     parser.add_argument("--out", default="runs/a03")
