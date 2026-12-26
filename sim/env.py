@@ -104,9 +104,11 @@ V06_DEFAULTS: dict[str, Any] = {
     "peace_treaty": False,             # S48: propose peace with action 92 in PH_CITY, truces (S45 §1.4)
     "loyalty": False,                  # S49: citizen pressure, cities at 0 loyalty change sides (S45 §1.1)
     "amenities": False,                # S50: happiness of the player's cities, yields and growth (S45 §1.2)
+    "war_weariness": False,            # S51: combat with majors costs amenities (S45 §1.3), needs amenities
 }
 # in ``env.v06`` only when switched on
-_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects", "peace_treaty", "loyalty", "amenities")
+_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects", "peace_treaty", "loyalty", "amenities",
+             "war_weariness")
 TIMEOUT_REWARD_MODES = ("sparse", "yield_gap")
 YIELD_GAP_BETA = 0.5  # |R_T| <= 0.5: loss (-1) < time-out < victory (+1)
 
@@ -137,7 +139,7 @@ DEFAULT_OBS_CITIES_LAYOUT = "cap_reserve_1"
 LEGACY_OBS_LAYOUTS: dict[str, str] = {"obs_units_layout": "legacy", "obs_cities_layout": "legacy"}
 
 # S49 (S45 §2): number of ``obs["cities"]`` columns. 16 (the default) is the CONTRACT table; 20 appends 16 ``loyalty``,
-# 17 ``loyalty_delta``, 18 ``amenity_surplus`` (S50) and 19 ``weariness`` (own rows, 0 until b5) / ``diplo`` (foreign
+# 17 ``loyalty_delta``, 18 ``amenity_surplus`` (S50) and 19 ``weariness`` (own rows, S51) / ``diplo`` (foreign
 # rows); a column whose rule is off is 0. A display option like the layouts: never in a snapshot or state_hash(), and in
 # ``env.config`` only when it is not the default.
 OBS_CITIES_COLUMNS = (16, 20)
@@ -202,7 +204,7 @@ def _dec(d: dict[str, Any]) -> np.ndarray:
 def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
     """Pop the S44 opt-in rule keys from ``cfg``, validate them and return the normalised values.
 
-    The four v0.6a keys are always returned, the S47 ~ S50 (b1 ~ b4) ones only when switched on.
+    The four v0.6a keys are always returned, the S47 ~ S51 (b1 ~ b5) ones only when switched on.
     """
     opt = {k: cfg.pop(k, v) for k, v in V06_DEFAULTS.items()}
     for k in ("ai_noncapital_walls", "continue_after_capital", *_V06B_KEYS):
@@ -211,6 +213,8 @@ def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
         opt[k] = bool(opt[k])
         if opt[k] and cfg["stage"] == "ancient":
             raise ValueError(f"{k}=True needs stage='classical' or 'medieval'")
+    if opt["war_weariness"] and not opt["amenities"]:
+        raise ValueError("war_weariness=True needs amenities=True")
     k_cap = opt["victory_capitals"]
     if isinstance(k_cap, str):
         k_cap = k_cap.strip().lower()
@@ -874,12 +878,13 @@ class Civ6EraEnv:
 
     def city_extra_features(self, *, own: dict[str, Any] | None = None, owner: int = -1,
                             pressure: dict[int, tuple[float, float, int]] | None = None,
-                            amenity: int | None = None) -> list[float]:
+                            amenity: int | None = None, weary: dict[int, int] | None = None) -> list[float]:
         """S49 (S45 §2): columns 16.. of a city row -- ``own`` city, else a foreign one remembered as ``owner``'s.
 
         A foreign row shows the player's own diplomatic state with the remembered owner and nothing else. Of an own
         city's ``loyalty_delta`` only the total is shown, as in the game, never the pressure of single sources.
-        ``pressure`` / ``amenity``: the current values, for callers that have them.
+        ``pressure`` / ``amenity`` / ``weary`` (``World.city_weariness()``): the current values, for callers that have
+        them.
         """
         if self.obs_cities_columns == 16:
             return []
@@ -891,6 +896,8 @@ class Civ6EraEnv:
                 f[1] = min(1.5, max(-1.5, w.loyalty_change(own, pressure) / 20.0))
             if w.amenities:
                 f[2] = min(2.0, max(-2.0, (w.amenity_surplus()[own["id"]] if amenity is None else amenity) / 5.0))
+            if w.war_weariness:
+                f[3] = min(2.0, (w.city_weariness() if weary is None else weary).get(own["id"], 0) / 5.0)
             return f
         diplo = 0.0
         if 1 <= owner < w.n_major:
@@ -905,6 +912,7 @@ class Civ6EraEnv:
         w = self._w()
         wide = self.obs_cities_columns != 16
         pressure = w._loyalty_pressure() if wide and w.loyalty else None  # once for all own rows
+        weary = w.city_weariness() if wide and w.war_weariness else None
         # row = (sort class, distance, features, capital rank); the rank is only read by the S30 opt-in layout:
         # -1 = not a remembered major-AI capital, 0 = one of an AI the player is at war with, 1 = otherwise
         rows: list[tuple[int, int, list[float], int]] = []
@@ -928,7 +936,7 @@ class Civ6EraEnv:
                 prog, 1.0 if "MONUMENT" in ct["bld"] else 0.0,
             ]
             if wide:
-                f += self.city_extra_features(own=ct, pressure=pressure, amenity=y.get("amenity"))
+                f += self.city_extra_features(own=ct, pressure=pressure, amenity=y.get("amenity"), weary=weary)
             d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
             rows.append((0 if f[0] else 1, d, f, -1))
         foreign: list[tuple[int, int, list[float], int]] = []

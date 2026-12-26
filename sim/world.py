@@ -121,7 +121,8 @@ class World:
     def __init__(self, rules: Rules, max_turns: int, *, ai_noncapital_walls: bool = False,
                  continue_after_capital: bool = False, track_yield_gap: bool = False,
                  conquest_edge_fixes: bool = False, rome_capture_effects: bool = False,
-                 peace_treaty: bool = False, loyalty: bool = False, amenities: bool = False) -> None:
+                 peace_treaty: bool = False, loyalty: bool = False, amenities: bool = False,
+                 war_weariness: bool = False) -> None:
         self.r = rules
         # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
         self.ai_noncapital_walls = bool(ai_noncapital_walls)
@@ -136,6 +137,8 @@ class World:
         self.loyalty = bool(loyalty)
         # ---- S50 (S45 §5.1 b4) opt-in rule, off by default as well; derived from the state, no state keys ----
         self.amenities = bool(amenities)
+        # ---- S51 (S45 §5.1 b5) opt-in rule, off by default as well; needs ``amenities`` ----
+        self.war_weariness = bool(war_weariness)
         self._loy_cache: tuple[Any, ...] | None = None  # derived pressure table, see _loyalty_pressure
         # eliminations go through _check_elimination and stay hidden in the fog (loyalty eliminates civs as well)
         self.fog_defeat = self.conquest_edge_fixes or self.loyalty
@@ -388,6 +391,10 @@ class World:
                 pl.update(war_since=-1, truce_until=0, peace_retry=0)
         if self.loyalty:  # S49: metrics of the option only
             self.p.update(loyalty_cities_lost=0, loyalty_cities_gained=0)
+        if self.war_weariness:  # S51: points per major civ / a combat with a major this turn
+            self.p["weary_combat"] = False
+            for pl in self.players[1:self.n_major]:
+                pl["weariness"] = 0
         self._recompute_tile_yields()
 
         # ---- spawn starting units ----
@@ -787,14 +794,23 @@ class World:
             self._place(u, nr, nc)
             self._after_enter(u, nr, nc)
         elif kind == MK_ATTACK_UNIT:
-            self._melee_unit(u, self.units[int(self.mil[nr, nc])])
+            foe = self.units[int(self.mil[nr, nc])]
+            fight = self._fight_begin(u["owner"], foe["owner"], nr, nc)
+            self._melee_unit(u, foe)
+            self._fight_end(fight)
         elif kind == MK_ATTACK_CITY:
-            self._melee_city(u, self.cities[int(self.city_at[nr, nc])])
+            city = self.cities[int(self.city_at[nr, nc])]
+            fight = self._fight_begin(u["owner"], city["owner"], nr, nc)
+            self._melee_city(u, city)
+            self._fight_end(fight)
         elif kind == MK_CAPTURE_CITY:
             u["mp"] = 0
             u["acted"] = True
             u["fort"] = False
-            self._take_city(u, self.cities[int(self.city_at[nr, nc])])
+            city = self.cities[int(self.city_at[nr, nc])]
+            fight = self._fight_begin(u["owner"], city["owner"], nr, nc)
+            self._take_city(u, city)
+            self._fight_end(fight)
         else:  # pragma: no cover - guarded by callers
             raise ValueError("illegal move kind")
 
@@ -998,6 +1014,7 @@ class World:
         ca = int(self.city_at[tr, tc])
         if mid >= 0 and (ca < 0 or self.units[mid]["owner"] != self.cities[ca]["owner"]):
             dfn = self.units[mid]
+            fight = self._fight_begin(att["owner"], dfn["owner"], tr, tc)
             sa = self.unit_strength(att, False, dfn["owner"], ranged=True)
             if self.it_bombard[att["type"]]:  # GS: bombard units are weak against units
                 sa -= float(self.wall_dmg["bombard_vs_units_penalty"])
@@ -1006,12 +1023,15 @@ class World:
             self._gain_xp(att, self._xp_amount(dfn["owner"], "xp_attack"))
             if dfn["hp"] <= 0:
                 self._kill(dfn, att["owner"], att)
+            self._fight_end(fight)
         elif ca >= 0:
             city = self.cities[ca]
+            fight = self._fight_begin(att["owner"], city["owner"], tr, tc)
             sd = self.city_strength(city)
             self._damage_city(city, self._damage(sa, sd), att["owner"], ranged=True,
                               bombard=self.it_bombard[att["type"]])
             self._gain_xp(att, self._xp_amount(city["owner"], "xp_attack"))
+            self._fight_end(fight)
 
     def ranged_targets(self, u: dict[str, Any]) -> list[tuple[int, int, int]]:
         """Legal ranged targets as (offset_index 0..17, row, col)."""
@@ -1592,22 +1612,97 @@ class World:
         lowest id); further copies of a kind give nothing.
         """
         rule = self.C["amenities"]
-        free, per = int(rule["free_citizens"]), int(rule["citizens_per_amenity"])
+        weary = self.city_weariness() if self.war_weariness else {}
         out: dict[int, int] = {}
         for cid in self.owner_alive_cities(PLAYER):
             ct = self.cities[cid]
-            # b5 (war weariness) subtracts the city's W here, before the luxuries are handed out
             out[cid] = (int(rule["palace"]) * ("PALACE" in ct["bld"]) + int(rule["bath"]) * ("BATH" in ct["bld"])
-                        - max(0, (ct["pop"] - free) // per))
+                        - self._amenity_need(ct) - weary.get(cid, 0))
         n = int(rule["luxury_cities"])
         for _ in self.connected_luxuries():
             for cid in sorted(out, key=lambda i: (out[i], i))[:n]:
                 out[cid] += 1
         return out
 
+    def _amenity_need(self, city: dict[str, Any]) -> int:
+        rule = self.C["amenities"]
+        return max(0, (city["pop"] - int(rule["free_citizens"])) // int(rule["citizens_per_amenity"]))
+
     def _amenity_level(self, surplus: int) -> dict[str, Any]:
         """The first entry of ``amenities.levels`` whose ``min`` is reached (``None``: no lower limit)."""
         return next(lv for lv in self.C["amenities"]["levels"] if lv["min"] is None or surplus >= lv["min"])
+
+    # ------------------------------------------------- S51 (S45 §1.3, §5.1 b5) opt-in war weariness
+    def _fight_begin(self, a: int, b: int, r: int, c: int) -> tuple[int, int, int] | None:
+        """Call before a combat of ``a`` and ``b`` over tile (r, c) is resolved (a capture changes the tile's owner).
+
+        Returns what :meth:`_fight_end` needs, ``None`` if the combat does not weary the player: rule off, the player
+        not involved, or against barbarians / a city-state.
+        """
+        if not self.war_weariness or PLAYER not in (a, b):
+            return None
+        foe = b if a == PLAYER else a
+        if not 1 <= foe < self.n_major:
+            return None
+        rule = self.C["war_weariness"]
+        return foe, int(rule["home" if self.tile_owner.item(r, c) == PLAYER else "away"]), self.p["units_lost"]
+
+    def _fight_end(self, fight: tuple[int, int, int] | None) -> None:
+        if fight is None:
+            return
+        foe, mult, lost = fight
+        rule = self.C["war_weariness"]
+        if self.p["units_lost"] > lost:  # once per combat, however many units shared the tile
+            mult += int(rule["own_unit_lost"])
+        before = self.weariness_amenities()
+        self.players[foe]["weariness"] += int(rule["era_base"][self.p["era"]]) * mult
+        self.p["weary_combat"] = True
+        if self.weariness_amenities() != before:
+            self.yields_dirty = True
+
+    def weariness_amenities(self) -> int:
+        """Amenities the player's cities lose together, before the limit of each city."""
+        return sum(pl["weariness"] for pl in self.players[1:self.n_major]) \
+            // int(self.C["war_weariness"]["points_per_amenity"])
+
+    def city_weariness(self) -> dict[int, int]:
+        """Player city id -> amenities lost to war weariness (cities that lose none may be missing).
+
+        1 per city from the most populous one on (ties: lowest id), round by round, at most the city's need.
+        """
+        left = self.weariness_amenities()
+        out: dict[int, int] = {}
+        if left <= 0:
+            return out
+        need = {cid: self._amenity_need(self.cities[cid]) for cid in self.owner_alive_cities(PLAYER)}
+        order = sorted(need, key=lambda i: (-self.cities[i]["pop"], i))
+        while order := [cid for cid in order if out.get(cid, 0) < need[cid]]:
+            for cid in order[:left]:
+                out[cid] = out.get(cid, 0) + 1
+            left -= len(order)
+            if left <= 0:
+                break
+        return out
+
+    def _weariness_turn(self) -> None:
+        """End of turn: weariness fades, faster when the player is at war with no major (public knowledge only)."""
+        rule = self.C["war_weariness"]
+        majors = self.players[1:self.n_major]
+        fought, self.p["weary_combat"] = self.p["weary_combat"], False
+        if not any(pl["at_war"] and self._publicly_alive(pl) for pl in majors):
+            cut = int(rule["peace_decay"])
+        else:
+            cut = 0 if fought else int(rule["idle_decay"])
+        total = sum(pl["weariness"] for pl in majors)
+        cut = min(cut, total)
+        if cut <= 0:
+            return
+        # in proportion to W_i, in whole points: rounded down, the rest to the largest remainders (ties: lowest id)
+        share = [divmod(cut * pl["weariness"], total) for pl in majors]
+        rest = cut - sum(q for q, _ in share)
+        extra = sorted(range(len(majors)), key=lambda i: (-share[i][1], i))[:rest]
+        for i, pl in enumerate(majors):
+            pl["weariness"] -= share[i][0] + (i in extra)
 
     # -------------------------------------------------------------- yields
     def housing(self, city: dict[str, Any]) -> float:
@@ -2703,6 +2798,8 @@ class World:
         for pid in range(1, self.BARB):
             self._units_heal_reset(pid)
         self._units_heal_reset(self.BARB)
+        if self.war_weariness:
+            self._weariness_turn()
         if self.loyalty:
             self._loyalty_turn()
 
@@ -2844,11 +2941,13 @@ class World:
                 self._strike(city, best)
 
     def _strike(self, city: dict[str, Any], target: dict[str, Any]) -> None:
+        fight = self._fight_begin(city["owner"], target["owner"], target["r"], target["c"])
         sa = self.city_strength(city)
         sd = self.unit_strength(target, True, city["owner"])
         target["hp"] = round(target["hp"] - self._damage(sa, sd))
         if target["hp"] <= 0:
             self._kill(target, city["owner"], None)
+        self._fight_end(fight)
 
     # ------------------------------------------------- CONTRACT v0.2 actions
     def strike_target(self, city: dict[str, Any]) -> dict[str, Any] | None:
@@ -2948,6 +3047,9 @@ class World:
             return False
         pl.update(at_war=False, war_since=-1, truce_until=self.turn + int(rule["truce_turns"]))
         self.p["peace_count"] += 1
+        if self.war_weariness:  # only the weariness of this war goes, not that of the others
+            pl["weariness"] -= min(int(self.C["war_weariness"]["treaty_relief"]), pl["weariness"])
+            self.yields_dirty = True
         for u in self.units_of(pid).values():  # the raiders stand down
             if u["role"] == "war":
                 u["role"] = ""
