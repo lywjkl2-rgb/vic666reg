@@ -658,9 +658,9 @@
     ]
   },
   "war_weariness": {
-    "_note": "S51 (S45 §1.3), used only with config war_weariness=true (needs amenities=true); the player only. Points W_i are kept per major civ i. Every combat between the player and civ i adds era_base[player era] * (home or away + own_unit_lost if the player lost a unit in it); home = the attacked tile is the player's territory. End of turn: no combat with a major -> -idle_decay, no war with any major -> -peace_decay instead, shared in proportion to W_i. A treaty takes min(treaty_relief, W_i) from that civ only. The player's cities together lose floor(sum(W_i) / points_per_amenity) amenities: 1 per city from the most populous one on (ties: lowest city id), round by round, at most the city's own need. Barbarian and city-state combat does not count.",
-    "_unverified": "⚠️ 확인 필요: every number and the online-speed correction (the source says it 'scales with game speed' without a factor; none is applied). The source differs from this model in: combat at a city always counts as away (2), also at an own city; surprise wars use era_base 16 / 25 / 34; with several wars only the highest total of the turn counts; cities are filled one after the other (foreign origin, population, distance to the fighting) instead of round by round; conquered cities take up to 4 times their need. Not modeled: Casus Belli, policy cards, weariness of AI civs.",
-    "_sources": "https://civilization.fandom.com/wiki/War_weariness_(Civ6) (points per era, place and death, 400 per amenity, -50 / -200 / -2000, limit); https://www.civilopedia.net/en-US/gathering-storm/concepts/combat_3/ (rule without numbers); split by civ, proportional decay and round-by-round order are simulator proposals (S45 §1.3)",
+    "_note": "S51 (S45 §1.3), used only with config war_weariness=true (needs amenities=true); the player only. Points W_i are kept per major civ i. Every combat between the player and civ i adds era_base[player era] * (home or away + own_unit_lost if the player lost a unit in it); home = the attacked tile is the player's territory. End of turn: no combat with a major -> -idle_decay, no war with any major -> -peace_decay instead, shared in proportion to W_i. A treaty takes min(treaty_relief, W_i) from that civ only. The player's cities together lose floor(sum(W_i) / points_per_amenity) amenities. S52: cities are filled one after the other up to their limit: founded by another civ first, then by population, then by distance to the tile attacked in the player's latest combat with a major (ties or no combat yet: lowest city id). Limit = the city's own need, occupied_cap_mult times that in a city founded by another civ (also one that joined by loyalty); what is over all limits stays in W_i and has no effect. Barbarian and city-state combat does not count.",
+    "_unverified": "⚠️ 확인 필요: every number and the online-speed correction (the source says it 'scales with game speed' without a factor; none is applied). The source differs from this model in: combat at a city always counts as away (2), also at an own city; surprise wars use era_base 16 / 25 / 34; with several wars only the highest total of the turn counts. The source does not define 'distance to the fighting' (here: hex distance to the latest combat) nor whether a city that joined by loyalty counts as occupied. Not modeled: Casus Belli, policy cards, weariness of AI civs.",
+    "_sources": "https://civilization.fandom.com/wiki/War_weariness_(Civ6) (points per era, place and death, 400 per amenity, -50 / -200 / -2000, limit); https://www.civilopedia.net/en-US/gathering-storm/concepts/combat_3/ (rule without numbers); order of the cities and 4 times the need in occupied cities: same page (read in S51 §1.2); split by civ and proportional decay are simulator proposals (S45 §1.3)",
     "era_base": [16, 22, 28],
     "home": 1,
     "away": 2,
@@ -668,7 +668,8 @@
     "idle_decay": 50,
     "peace_decay": 200,
     "treaty_relief": 2000,
-    "points_per_amenity": 400
+    "points_per_amenity": 400,
+    "occupied_cap_mult": 4
   },
   "gold": {
     "min_gold": 0.0,
