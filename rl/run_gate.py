@@ -220,13 +220,22 @@ def gate_i(init_weights=None, train_size=32, val_size=16):
     )
 
 
-def gate_t120(init_weights=None, train_size=32, val_size=16):
+T120_STAGES = (
+    ("k8", 16, 0.50),
+    ("k16", 32, 0.45),
+    ("k24", 48, 0.35),
+    ("k36", 72, 0.25),
+    ("k48", 96, 0.15),
+)
+
+
+def gate_t120(init_weights=None, train_size=32, val_size=16, *, include_k48=False):
     return countdown_gate(
         "t120",
         "prince",
         4700000,
         72000000,
-        [("k8", 16, 0.50), ("k16", 32, 0.45), ("k24", 48, 0.35), ("k36", 72, 0.25)],
+        T120_STAGES if include_k48 else T120_STAGES[:-1],
         train_size,
         val_size,
         init_weights,
@@ -258,7 +267,8 @@ def countdown_gate(
         king = difficulty == "king"
         emperor = difficulty == "emperor"
         if countdown_only:
-            cd_budget, contact_budget = max(1000, n * 20), None
+            cd_budget = max(1500, n * 30) if "48" in keys else max(1000, n * 20)
+            contact_budget = None
         elif emperor:
             cd_budget, contact_budget = max(n * 130, 4200), max(n * 30, 1000)
         elif king:
@@ -905,6 +915,11 @@ def main(argv=None):
     src.add_argument("--preset", choices=list(presets))
     src.add_argument("--config", type=Path)
     parser.add_argument(
+        "--include-k48",
+        action="store_true",
+        help="Extend gate_t120 with k48 after k36 and increase pool search budgets",
+    )
+    parser.add_argument(
         "--train-size", type=int, default=32, help="Training snapshots per preset pool"
     )
     parser.add_argument(
@@ -1004,6 +1019,8 @@ def main(argv=None):
     opts.sim_flags = []
     if opts.preset == "gate_t120":
         opts.max_turns = 120
+    elif opts.include_k48:
+        parser.error("--include-k48 requires --preset gate_t120")
     if opts.max_turns is not None:
         opts.sim_flags.extend(["--max-turns", str(opts.max_turns)])
     if opts.obs_cities_columns != 16:
@@ -1058,6 +1075,8 @@ def main(argv=None):
     if opts.preset:
         builder = presets[opts.preset]
         kwargs = {"init_weights": opts.init_weights} if opts.init_weights else {}
+        if opts.include_k48:
+            kwargs["include_k48"] = True
         steps = builder(train_size=opts.train_size, val_size=opts.val_size, **kwargs)
     else:
         if (opts.train_size, opts.val_size) != (32, 16):
@@ -1089,7 +1108,7 @@ def main(argv=None):
             and selected[0]["module"] == "ppo"
             and not opts.force
         ):
-            # A standalone k8 checkpoint need not come with T120 pools.
+            # A standalone checkpoint need not come with T120 pools.
             selected = [s for s in steps if s["module"] == "relay"] + selected
         steps = selected
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
