@@ -93,6 +93,17 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--sil-eviction episode_uniform" in b6_script
     assert "turns-before-capture 16,24,36,48" in b6_script
 
+    rc_b7 = kaggle_runner.main(
+        ["push", "--track", "b7", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b7 == 0
+    b7_script = (jobs_dir / "vic666-b7-v06ab1-t1-bridge" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--release-tag ckpt-b6 --aliases b6_k48" in b7_script
+    assert "--relay-ratio 0.50" in b7_script
+    assert "--relay-ratio 0.20" in b7_script
+
 
 def test_parse_kernel_status_variants() -> None:
     assert (

@@ -162,6 +162,34 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
             "runs/b6b_va_cd_*.jsonl",
         ),
     ),
+    "b7": TrackSpec(
+        slug="vic666-b7-v06ab1-t1-bridge",
+        title="vic666 B7 v06ab1 T1 bridge",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b6 --aliases b6_k48 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B5_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b7_tr_cd",
+            f"python -m rl.ppo {B5_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b7_tr_cd_k48.jsonl,runs/b7_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-max-turns 120 --init-weights runs/synced_ckpts/b6_k48.pt --stop-best-fitness 0.25 --env-seed-start 85000000 --out runs/kaggle_b7_t1mix50_v06ab1_k1_s42",
+            f"python -m rl.ppo {B5_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b7_tr_cd_k48.jsonl,runs/b7_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.20 --relay-max-turns 120 --init-weights runs/kaggle_b7_t1mix50_v06ab1_k1_s42/best_ppo.pt --stop-best-fitness 0.35 --env-seed-start 86000000 --out runs/kaggle_b7_t1mix20_v06ab1_k1_s42",
+        ),
+        tar_name="vic666_b7_v06ab1_t1_s42.tar.gz",
+        tar_paths=("runs/kaggle_b7_*_v06ab1_k1_s42",),
+    ),
+    "b7b": TrackSpec(
+        slug="vic666-b7b-v06b5-t1-bridge",
+        title="vic666 B7b v06b5 T1 bridge",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b6 --aliases b6b_k48 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B5B_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4900000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b7b_tr_cd",
+            f"python -m rl.relay {B5B_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 5000000 --turns-before-capture 48 --max-seeds 1500 --output-prefix runs/b7b_va_cd",
+            f"python -m rl.ppo {B5B_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b7b_tr_cd_k48.jsonl,runs/b7b_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 96 --eval-relay-pool runs/b7b_va_cd_k48.jsonl --init-weights runs/synced_ckpts/b6b_k48.pt --stop-best-fitness 0.45 --env-seed-start 87000000 --out runs/kaggle_b7b_k48full_v06b5_k1_s42",
+            f"python -m rl.ppo {B5B_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b7b_tr_cd_k48.jsonl,runs/b7b_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-max-turns 120 --init-weights runs/kaggle_b7b_k48full_v06b5_k1_s42/best_ppo.pt --stop-best-fitness 0.25 --env-seed-start 88000000 --out runs/kaggle_b7b_t1mix50_v06b5_k1_s42",
+        ),
+        tar_name="vic666_b7b_v06b5_t1_s42.tar.gz",
+        tar_paths=(
+            "runs/kaggle_b7b_*_v06b5_k1_s42",
+            "runs/b7b_va_cd_*.jsonl",
+        ),
+    ),
     "b1-eval": TrackSpec(
         slug="vic666-b1-v06b5-eval",
         title="vic666 B1 v06b5 eval",
