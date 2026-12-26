@@ -1,6 +1,6 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `H62` (**`B-5`/`B-5b` 망각 해소 확인 → `SIL=0.10` 기반 `B-6`/`B-6b` (`k24→k36→k48`) 신설 + `kaggle_runner` `/tmp` 클론 경량화 + `A54` `tactical_eval` `k36`/`k48` 서브그룹 진단 반영**) · `origin/main` · 2026-12-26  
+> **최신화 기준**: `H63` (**`B-6`/`B-6b` `k48` 돌파 + `B-6` 순수 `T1→T120` 최초 제로샷 4/32 정복 달성 → 대망의 `T1` 본학습 `B-7`/`B-7b` 투입**) · `origin/main` · 2026-12-27  
 > **목적**: CPU 병목(`VRAM 48~116 MiB`, `params 194k`)인 우리 프로젝트는 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 를 모두 Kaggle 무료 CPU-only(`4 vCPU`, `RAM ≤ 1.30 GB`)로 돌파했습니다. `A52`의 **`--jobs 4`** 병렬화로 풀 생성도 **~3배 단축**되었습니다.
 
 ## 0. 무브라우저 CLI 자동 실행 (`eval.kaggle_runner` · 무료, 부가 비용 0원)
@@ -17,17 +17,13 @@
      ```
 2. **자동 제출 / 상태 확인 / 자동 회수·정리 (Gemini가 직접 대행 가능)**:
    ```powershell
-   # B-6 (16열 b1 + SIL) 및 B-6b (20열 b1~b5 + SIL) k24->k36->k48 백그라운드 즉시 제출 (CPU-only, 대기열 없음)
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b6
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b6b
+   # B-7 (16열 b1 · T1 50% -> 80% 본학습) 및 B-7b (20열 b1~b5 · k48 50u 집중 -> T1 50% 연결)
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b7
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b7b
 
-   # 상태 확인 또는 완료 시까지 대기 후 자동 회수 + .pt 추출 + Release 업로드 + .tar.gz 자동 삭제
-   # (H62부터 /tmp/vic666reg 클론을 사용해 /kaggle/working/*.tar.gz만 내려받으므로 회수 수 초 내 완료)
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner status --track b6
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner pull --track b6 --wait --push-release
-
-   # 회수 후 A54 서브그룹(pre_contact/pre_war) 전술 진단 예시 (b1은 16열, b1~b5는 --obs-cities-columns 20; 규칙별 풀 분리 필수)
-   .\.venv\Scripts\python.exe -m rl.tactical_eval --stage k36 --pool-file runs/b6_va_cd_k36.jsonl --checkpoints b6=runs/imported_ckpts/.../best_ppo.pt --jobs 2 --json runs/b6_k36.json
+   # 상태 확인 또는 완료 시까지 대기 후 자동 회수 + .pt 추출 + Release 업로드 + .tar.gz 자동 삭제 (약 10~20초 완료)
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner status --track b7
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner pull --track b7 --wait --push-release
    ```
 
 > [!IMPORTANT]
