@@ -3,6 +3,7 @@
 import argparse
 import json
 import multiprocessing as mp
+import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
@@ -12,7 +13,44 @@ from sim import siege_anatomy as siege
 from sim.replay_inspector import forbidden_keys_in
 from sim.snapshot_pool import _player_ai_capitals, siege_contact
 
-from .relay import load_pool
+from .relay import DIFFICULTIES, load_pool
+
+
+def _reference(difficulty):
+    # Deity has no Gate ladder. Use Gate-I deadlines and contact headroom
+    # only as diagnostic references, never to select the simulation rules.
+    return "emperor" if difficulty == "deity" else difficulty
+
+
+def _deity_pool(stage, n):
+    kind = "cd" if stage.startswith("k") else stage
+    options = {
+        "difficulty": "deity",
+        "n": n,
+        "seed_start": siege.gate_pool_seed("emperor", "va", kind, n),
+        "max_seeds": siege.gate_pool_budget("emperor", "va", kind, n),
+    }
+    if kind == "cd":
+        snaps, cids = siege.collect_countdown_snapshots(ks=(int(stage[1:]),), **options)
+        return {"snaps": snaps[stage], "cids": cids[stage]}
+    units, dist, hp = siege.GATE_POOL_FLAGS[stage]
+    point = None if hp is None else int(hp)
+    snaps = siege.collect_cliff_snapshots(
+        points=(point,), min_units=units, max_dist=dist, **options
+    )
+    return _contact_pool(snaps[siege.cliff_label(point)], "deity", stage)
+
+
+def _contact_pool(snaps, difficulty, stage):
+    cids = []
+    env = siege.relay_env(difficulty=difficulty)
+    for snap in snaps:
+        env.load_snapshot(snap)
+        hit = siege_contact(env.world, *siege.GATE_POOL_FLAGS[stage])
+        if hit is None:
+            raise ValueError(f"Missing {stage} contact")
+        cids.append(hit["city_id"])
+    return {"snaps": snaps, "cids": cids}
 
 
 def saved_pool(path, difficulty, stage):
@@ -28,13 +66,7 @@ def saved_pool(path, difficulty, stage):
         else:
             cids = list(map(countdown_target, snaps))
     else:
-        env = siege.relay_env(difficulty=difficulty)
-        for snap in snaps:
-            env.load_snapshot(snap)
-            hit = siege_contact(env.world, *siege.GATE_POOL_FLAGS[stage])
-            if hit is None:
-                raise ValueError(f"Missing {stage} contact")
-            cids.append(hit["city_id"])
+        return _contact_pool(snaps, difficulty, stage)
     return {"snaps": snaps, "cids": cids}
 
 
@@ -236,6 +268,8 @@ def evaluate(
     ):
         raise ValueError("Expected nonempty pool with a target for each start")
     args = {"difficulty": difficulty, "policies": baselines}
+    if difficulty == "deity":
+        args["limit"] = siege.gate_stage_limit("emperor", stage)
     if contact_anatomy:
         if failures or (jobs > 1 and mode != "greedy"):
             raise ValueError("Incompatible contact diagnostics")
@@ -270,6 +304,8 @@ def evaluate(
     result["baseline_layout"] = result.pop("layout")
     result["eval_policy"] = mode
     result["official"] = False
+    if difficulty == "deity":
+        result["gate_reference"] = "emperor"
     if forbidden_keys_in(result):
         raise ValueError("Forbidden keys in diagnostics")
     return result
@@ -281,7 +317,11 @@ def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device
     # S39 computes contact_start_physics once per start. Keep it out of the
     # worker payload and pair every policy with the same ordered snapshots.
     data = siege.contact_stage_runs(
-        pool, stage, difficulty=difficulty, policies=baselines
+        pool,
+        stage,
+        difficulty=difficulty,
+        policies=baselines,
+        limit=siege.gate_stage_limit(_reference(difficulty), stage),
     )
     starts, runs, limit = data["starts"], data["runs"], data["limit"]
     if len(starts) != len(pool["snaps"]):
@@ -312,7 +352,7 @@ def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device
                     raise ValueError("Invalid contact rollout")
                 runs[name].append({**row, "start": i, "rep": 0})
 
-    theta = siege.gate_thresholds(difficulty)[stage]
+    theta = siege.gate_thresholds(_reference(difficulty))[stage]
     policies = {}
     for name, records in runs.items():
         if len({r["start"] for r in records}) != len(starts):
@@ -339,7 +379,7 @@ def checkpoint_rows(
 ):
     from .ppo import PPO
 
-    limit = siege.gate_stage_limit(difficulty, stage)
+    limit = siege.gate_stage_limit(_reference(difficulty), stage)
     pairs = list(zip(pool["snaps"], pool["cids"], strict=True))
 
     seeds = [s["seed"] for s, _ in pairs]
@@ -360,6 +400,7 @@ def checkpoint_rows(
                 pool,
                 stage,
                 difficulty=difficulty,
+                limit=limit,
                 layout=layout,
                 policies=(),
                 extra={name: policy_factory(agent, mode, seeds)},
@@ -465,7 +506,7 @@ def main(argv=None):
     parser.add_argument("--checkpoints", required=True)
     parser.add_argument("--baselines", default="conquest")
     parser.add_argument("--pool-file", type=Path)
-    parser.add_argument("--difficulty", choices=("prince", "king"), default="prince")
+    parser.add_argument("--difficulty", choices=DIFFICULTIES, default="prince")
     parser.add_argument("--stage", default="k8")
     parser.add_argument(
         "--n",
@@ -497,7 +538,7 @@ def main(argv=None):
     if args.jobs > 1 and (args.eval_policy != "greedy" or args.assembly_failures):
         parser.error("--jobs > 1 supports greedy geometry only")
     diff, stage = args.difficulty, args.stage
-    if stage not in siege.gate_thresholds(diff) or args.n < 1:
+    if stage not in siege.gate_thresholds(_reference(diff)) or args.n < 1:
         parser.error("Invalid Gate stage or sample size")
     # Overlap Torch startup with the independent, Torch-free JSONL replay.
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -526,6 +567,8 @@ def main(argv=None):
             device = "cuda" if torch.cuda.is_available() else "cpu"
         if pending:
             pool = pending.result()
+        elif diff == "deity":
+            pool = _deity_pool(stage, args.n)
         else:
             kind = "cd" if stage.startswith("k") else stage
             pool = siege.collect_gate_pool(diff, "va", kind, args.n)[stage]
@@ -546,8 +589,12 @@ def main(argv=None):
         args.json.write_text(
             json.dumps(result, allow_nan=False, indent=2), encoding="utf-8"
         )
+    if diff == "deity":
+        print("Deity diagnostics use emperor reference limits and thresholds.")
     print(markdown(result))
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     main()

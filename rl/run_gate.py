@@ -543,6 +543,8 @@ def execute(steps, opts, emit, stamp):
             module = step["module"]
             args = [*step["args"], *opts.sim_flags]
             train = module == "ppo"
+            if not train and opts.relay_jobs is not None:
+                args.extend(["--jobs", str(opts.relay_jobs)])
             if opts.v06:
                 from sim.env import Civ6EraEnv
 
@@ -846,6 +848,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, choices=range(1, 65))
     parser.add_argument("--envs-per-worker", type=positive_int)
+    parser.add_argument("--relay-jobs", type=int, choices=range(1, 65))
     parser.add_argument("--eval-jobs", type=positive_int)
     parser.add_argument(
         "--eval-interval", type=positive_int, help="PPO updates between evaluations"
