@@ -392,7 +392,7 @@ class World:
         if self.loyalty:  # S49: metrics of the option only
             self.p.update(loyalty_cities_lost=0, loyalty_cities_gained=0)
         if self.war_weariness:  # S51: points per major civ / a combat with a major this turn
-            self.p["weary_combat"] = False
+            self.p.update(weary_combat=False, weary_at=None)  # S52: weary_at = [r, c] attacked in the latest one
             for pl in self.players[1:self.n_major]:
                 pl["weariness"] = 0
         self._recompute_tile_yields()
@@ -1633,7 +1633,7 @@ class World:
         return next(lv for lv in self.C["amenities"]["levels"] if lv["min"] is None or surplus >= lv["min"])
 
     # ------------------------------------------------- S51 (S45 §1.3, §5.1 b5) opt-in war weariness
-    def _fight_begin(self, a: int, b: int, r: int, c: int) -> tuple[int, int, int] | None:
+    def _fight_begin(self, a: int, b: int, r: int, c: int) -> tuple[int, int, int, list[int]] | None:
         """Call before a combat of ``a`` and ``b`` over tile (r, c) is resolved (a capture changes the tile's owner).
 
         Returns what :meth:`_fight_end` needs, ``None`` if the combat does not weary the player: rule off, the player
@@ -1645,19 +1645,22 @@ class World:
         if not 1 <= foe < self.n_major:
             return None
         rule = self.C["war_weariness"]
-        return foe, int(rule["home" if self.tile_owner.item(r, c) == PLAYER else "away"]), self.p["units_lost"]
+        mult = int(rule["home" if self.tile_owner.item(r, c) == PLAYER else "away"])
+        return foe, mult, self.p["units_lost"], [int(r), int(c)]
 
-    def _fight_end(self, fight: tuple[int, int, int] | None) -> None:
+    def _fight_end(self, fight: tuple[int, int, int, list[int]] | None) -> None:
         if fight is None:
             return
-        foe, mult, lost = fight
+        foe, mult, lost, at = fight
         rule = self.C["war_weariness"]
         if self.p["units_lost"] > lost:  # once per combat, however many units shared the tile
             mult += int(rule["own_unit_lost"])
         before = self.weariness_amenities()
         self.players[foe]["weariness"] += int(rule["era_base"][self.p["era"]]) * mult
         self.p["weary_combat"] = True
-        if self.weariness_amenities() != before:
+        moved, self.p["weary_at"] = self.p.get("weary_at") != at, at
+        after = self.weariness_amenities()
+        if after != before or (moved and after > 0):  # the place decides between equally populous cities
             self.yields_dirty = True
 
     def weariness_amenities(self) -> int:
@@ -1668,18 +1671,26 @@ class World:
     def city_weariness(self) -> dict[int, int]:
         """Player city id -> amenities lost to war weariness (cities that lose none may be missing).
 
-        1 per city from the most populous one on (ties: lowest id), round by round, at most the city's need.
+        S52: one city after the other, each up to its limit: cities founded by another civ first, then the most
+        populous, then the nearest to the player's latest combat with a major (none yet: lowest id). The limit is the
+        city's need, ``occupied_cap_mult`` times that in a city founded by another civ. Uses only what the player
+        knows: own cities with their founder, and the place of an own combat.
         """
         left = self.weariness_amenities()
         out: dict[int, int] = {}
         if left <= 0:
             return out
-        need = {cid: self._amenity_need(self.cities[cid]) for cid in self.owner_alive_cities(PLAYER)}
-        order = sorted(need, key=lambda i: (-self.cities[i]["pop"], i))
-        while order := [cid for cid in order if out.get(cid, 0) < need[cid]]:
-            for cid in order[:left]:
-                out[cid] = out.get(cid, 0) + 1
-            left -= len(order)
+        mult, at = int(self.C["war_weariness"]["occupied_cap_mult"]), self.p.get("weary_at")
+        order = []
+        for cid in self.owner_alive_cities(PLAYER):
+            ct = self.cities[cid]
+            own = ct["orig_owner"] == PLAYER
+            cap = self._amenity_need(ct) * (1 if own else mult)
+            if cap > 0:
+                order.append((own, -ct["pop"], dist(ct["r"], ct["c"], *at) if at else 0, cid, cap))
+        for *_, cid, cap in sorted(order):
+            out[cid] = min(cap, left)
+            left -= out[cid]
             if left <= 0:
                 break
         return out

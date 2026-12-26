@@ -163,6 +163,7 @@ def test_numbers_live_in_the_data_table() -> None:
         "peace_decay": 200,
         "treaty_relief": 2000,
         "points_per_amenity": 400,
+        "occupied_cap_mult": 4,  # S52
     }
 
 
@@ -354,6 +355,7 @@ def test_a_fall_out_of_sight_is_not_peace() -> None:
 
 # ---------------------------------------------------------------- ② distribution
 def test_populous_cities_first_up_to_their_need() -> None:
+    """S52: one own city after the other instead of round by round (without a combat: ties to the lowest id)."""
     w = _war(**WEARY).world
     _clear_luxuries(w)
     cap = _capital(w, PLAYER)
@@ -363,10 +365,10 @@ def test_populous_cities_first_up_to_their_need() -> None:
         0: (0, 0, 0),
         399: (0, 0, 0),
         400: (1, 0, 0),  # equal population: the lowest id
-        800: (1, 1, 0),
-        1200: (1, 1, 1),
-        1600: (2, 1, 1),
-        2000: (2, 2, 1),
+        800: (2, 0, 0),
+        1200: (3, 0, 0),
+        1600: (3, 1, 0),
+        2400: (3, 3, 0),
         2800: (3, 3, 1),
         99999: (3, 3, 1),
     }
