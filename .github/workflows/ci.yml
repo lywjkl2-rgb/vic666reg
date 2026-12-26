@@ -1,0 +1,98 @@
+name: L1 CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-eval:
+    name: Ruff & Eval L1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies (CPU PyTorch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install gymnasium numpy psutil networkx cloudpickle pytest pytest-xdist ruff
+
+      - name: Ruff lint check
+        run: ruff check sim rl eval bridge tests
+
+      - name: Ruff format check (rl + touched Python files)
+        run: |
+          ruff format --check rl tests/rl
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED_PY=$(git diff --name-only --diff-filter=AM "origin/${{ github.base_ref }}...HEAD" -- '*.py' || true)
+            if [ -n "$CHANGED_PY" ]; then
+              echo "$CHANGED_PY" | xargs ruff format --check
+            fi
+          fi
+
+      - name: PR ownership & forbidden-file check
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          python -m eval.gh_merge check-files --title "$PR_TITLE" $CHANGED
+
+      - name: Run tests/eval L1
+        run: python -m pytest -q -n 2 -m "not slow" tests/eval
+
+  sim-l1:
+    name: Simulator L1 (fast)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install gymnasium numpy psutil networkx pytest pytest-xdist
+
+      - name: Run tests/sim L1 (-n 4, not slow)
+        run: python -m pytest -q -n 4 -m "not slow" tests/sim
+
+  rl-l1:
+    name: RL L1 (serial fast)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies (CPU PyTorch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install gymnasium numpy psutil networkx cloudpickle pytest
+
+      - name: Run tests/rl L1 (serial, not slow)
+        run: python -m pytest -q -m "not slow" tests/rl

@@ -1,0 +1,177 @@
+"""Unit tests for eval.kaggle_runner (credential privacy, staging, safe tar ingest, auto-cleanup)."""
+
+from __future__ import annotations
+
+import io
+import json
+import tarfile
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from eval import kaggle_runner
+
+
+def _make_kaggle_tar(
+    tar_path: Path,
+    *,
+    run_dir: str = "kaggle_b5_k16_v06ab1_k1_s42",
+    ckpt_bytes: bytes = b"trained-pt-weights",
+    train_rows: list[dict[str, object]] | None = None,
+) -> Path:
+    tar_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = train_rows or [
+        {"iteration": 5, "best_iteration": 5, "best_ppo_fitness": 0.25, "arch": "v8"},
+        {
+            "iteration": 20,
+            "best_iteration": 15,
+            "best_ppo_fitness": 0.50,
+            "arch": "v8",
+            "obs_cities_columns": 16,
+            "local_secret_path": r"C:\Users\PrivateName\secret.txt",
+        },
+    ]
+    jsonl_bytes = ("\n".join(json.dumps(r) for r in rows) + "\n").encode("utf-8")
+    with tarfile.open(tar_path, mode="w:gz") as tf:
+        ti_pt = tarfile.TarInfo(f"runs/{run_dir}/best_ppo.pt")
+        ti_pt.size = len(ckpt_bytes)
+        tf.addfile(ti_pt, io.BytesIO(ckpt_bytes))
+
+        ti_log = tarfile.TarInfo(f"runs/{run_dir}/train.jsonl")
+        ti_log.size = len(jsonl_bytes)
+        tf.addfile(ti_log, io.BytesIO(jsonl_bytes))
+    return tar_path
+
+
+def test_resolve_username_never_exposes_secret_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = tmp_path / ".kaggle"
+    cfg_dir.mkdir()
+    secret_key = "SUPER_SECRET_KAGGLE_KEY_999"
+    (cfg_dir / "kaggle.json").write_text(
+        json.dumps({"username": "civ_researcher", "key": secret_key}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KAGGLE_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.delenv("KAGGLE_USERNAME", raising=False)
+    monkeypatch.delenv("KAGGLE_KEY", raising=False)
+    monkeypatch.delenv("KAGGLE_API_TOKEN", raising=False)
+
+    has_creds, src = kaggle_runner.has_kaggle_credentials(tmp_path)
+    assert has_creds and src == "file:kaggle.json"
+    user = kaggle_runner.resolve_kaggle_username(home_dir=tmp_path)
+    assert user == "civ_researcher"
+
+    jobs_dir = tmp_path / "jobs"
+    rc = kaggle_runner.main(
+        ["push", "--track", "b5", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc == 0
+    staged = jobs_dir / "vic666-b5-v06ab1-seq"
+    meta_raw = (staged / "kernel-metadata.json").read_text(encoding="utf-8")
+    script_raw = (staged / "script.py").read_text(encoding="utf-8")
+    assert secret_key not in meta_raw
+    assert secret_key not in script_raw
+    meta = json.loads(meta_raw)
+    assert meta["id"] == "civ_researcher/vic666-b5-v06ab1-seq"
+    assert meta["enable_gpu"] is False
+    assert meta["enable_internet"] is True
+    assert meta["is_private"] is True
+    assert "vic666_b5_v06ab1_k1_seq_s42.tar.gz" in script_raw
+
+
+def test_parse_kernel_status_variants() -> None:
+    assert (
+        kaggle_runner.parse_kernel_status(
+            'u/vic666-b5 has status "KernelWorkerStatus.COMPLETE"'
+        )
+        == "complete"
+    )
+    assert (
+        kaggle_runner.parse_kernel_status('u/vic666-b5 has status "running"')
+        == "running"
+    )
+    assert (
+        kaggle_runner.parse_kernel_status('u/vic666-b5 has status "queued"') == "queued"
+    )
+    assert (
+        kaggle_runner.parse_kernel_status('u/vic666-b5 has status "error"') == "error"
+    )
+
+
+def test_process_downloaded_outputs_extracts_pt_strips_paths_and_deletes_tar(
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "outputs" / "vic666-b5-v06ab1-seq"
+    tar_path = _make_kaggle_tar(out_dir / "vic666_b5_v06ab1_k1_seq_s42.tar.gz")
+    ckpt_dest = tmp_path / "imported"
+
+    summary = kaggle_runner.process_downloaded_outputs(
+        out_dir,
+        ckpt_dest=ckpt_dest,
+        keep_tar=False,
+    )
+    assert not tar_path.exists(), ".tar.gz must be auto-deleted by default"
+    assert summary["removed_archives"] == ["vic666_b5_v06ab1_k1_seq_s42.tar.gz"]
+    assert len(summary["checkpoints"]) == 1
+    assert summary["checkpoints"][0]["alias"] == "kaggle_b5_k16_v06ab1_k1_s42"
+    extracted_pt = ckpt_dest / "kaggle_b5_k16_v06ab1_k1_s42" / "best_ppo.pt"
+    assert extracted_pt.read_bytes() == b"trained-pt-weights"
+
+    summary_raw = (out_dir / "summary.json").read_text(encoding="utf-8")
+    assert "PrivateName" not in summary_raw
+    assert summary["runs"][0]["best_ppo_fitness"] == 0.50
+    assert summary["runs"][0]["logged_updates"] == 2
+
+    md = kaggle_runner.format_summary_markdown("user/vic666-b5", summary)
+    assert "kaggle_b5_k16_v06ab1_k1_s42" in md
+    assert "0.5" in md
+
+
+def test_pull_waits_and_collects_via_mocked_kaggle_cli(tmp_path: Path) -> None:
+    out_root = tmp_path / "kaggle_outputs"
+    ckpt_root = tmp_path / "imported_ckpts"
+    slug = kaggle_runner.BUILTIN_TRACKS["b5"].slug
+    calls: list[list[str]] = []
+
+    def fake_run_kaggle(kaggle_bin: str, args: list[str]):
+        calls.append(args)
+        if args[:2] == ["kernels", "status"]:
+            status_str = "running" if len(calls) == 1 else "complete"
+            return mock.Mock(
+                returncode=0, stdout=f'u/{slug} has status "{status_str}"', stderr=""
+            )
+        if args[:2] == ["kernels", "output"]:
+            dest = Path(args[args.index("-p") + 1])
+            _make_kaggle_tar(dest / "vic666_b5_v06ab1_k1_seq_s42.tar.gz")
+            return mock.Mock(returncode=0, stdout="Downloaded output", stderr="")
+        raise AssertionError(f"unexpected args: {args}")
+
+    with (
+        mock.patch.object(
+            kaggle_runner, "find_kaggle_cli", return_value="/fake/kaggle"
+        ),
+        mock.patch.object(kaggle_runner, "_run_kaggle", side_effect=fake_run_kaggle),
+    ):
+        rc = kaggle_runner.main(
+            [
+                "pull",
+                "--track",
+                "b5",
+                "--username",
+                "civ_user",
+                "--wait",
+                "--poll-seconds",
+                "0",
+                "--out-dir",
+                str(out_root),
+                "--ckpt-dest",
+                str(ckpt_root),
+            ]
+        )
+    assert rc == 0
+    assert len(calls) == 3
+    assert (ckpt_root / slug / "kaggle_b5_k16_v06ab1_k1_s42" / "best_ppo.pt").is_file()
+    assert not (out_root / slug / "vic666_b5_v06ab1_k1_seq_s42.tar.gz").exists()

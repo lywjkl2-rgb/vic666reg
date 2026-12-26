@@ -33,6 +33,8 @@ private_logs/
 raw_game_assets/
 .env
 *.local.json
+kaggle.json
+access_token
 
 # OS / Editor
 .DS_Store
