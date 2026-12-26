@@ -4,6 +4,11 @@ import argparse
 import hashlib
 import json
 import math
+import multiprocessing as mp
+import os
+import sys
+from collections import deque
+from contextlib import nullcontext
 from itertools import pairwise
 from pathlib import Path
 
@@ -24,6 +29,7 @@ def parse_sim_args(parser, argv=None):
     parser.add_argument(
         "--obs-cities-columns", type=int, choices=OBS_CITIES_COLUMNS, default=16
     )
+    group.add_argument("--war-weariness", action="store_true")
     group.add_argument("--amenities", action="store_true")
     group.add_argument("--loyalty", action="store_true")
     group.add_argument("--peace-treaty", action="store_true")
@@ -35,6 +41,11 @@ def parse_sim_args(parser, argv=None):
     group.add_argument("--timeout-reward-mode", choices=TIMEOUT_REWARD_MODES)
     parser.set_defaults(**V06_DEFAULTS)
     args = parser.parse_args(argv)
+    if args.war_weariness:
+        if getattr(args, "stage", None) == "ancient":
+            raise ValueError("--war-weariness requires classical or medieval")
+        if not args.amenities:
+            raise ValueError("--war-weariness requires --amenities")
     args.v06 = {key: vars(args).pop(key) for key in V06_DEFAULTS}
     return args
 
@@ -340,6 +351,61 @@ def countdown_keys(spec):
     return keys
 
 
+def _sources():
+    from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
+    from sim.random_agent import VICRandomPolicy
+
+    return {
+        "classic": lambda seed: VICClassicPolicy().select_action,
+        "conquest": lambda seed: VICClassicConquestPolicy().select_action,
+        "random": lambda seed: VICRandomPolicy(seed).select_action,
+    }
+
+
+def _play(
+    env,
+    policy,
+    seed,
+    keys,
+    *,
+    target,
+    target_era,
+    ladder,
+    min_units,
+    max_dist,
+    min_known_hp,
+    max_known_hp,
+):
+    from sim import snapshot_pool
+
+    if target == "era":
+        return {None: play_to_era_relay(env, policy, seed, target_era=target_era)}
+    limit = env.max_turns - 1
+    if target == "capture_countdown":
+        return snapshot_pool.play_to_capture_countdown(
+            env, policy, seed, turns_before_capture=list(keys), max_turn=limit
+        )
+    kwargs = {"min_units": min_units, "max_dist": max_dist, "max_turn": limit}
+    if ladder:
+        return snapshot_pool.play_to_siege_ladder(
+            env, policy, seed, thresholds=list(keys), **kwargs
+        )
+    if min_known_hp is not None:
+        kwargs["min_known_hp"] = min_known_hp
+    return {
+        keys[0]: snapshot_pool.play_to_siege_contact(
+            env, policy, seed, max_known_hp=max_known_hp, **kwargs
+        )
+    }
+
+
+def _worker(config, source, seed, keys, options):
+    from sim.env import Civ6EraEnv
+
+    hits = _play(Civ6EraEnv(config), _sources()[source](seed), seed, keys, **options)
+    return os.getpid(), "torch" in sys.modules, hits
+
+
 def generate(
     output=None,
     size=40,
@@ -362,11 +428,13 @@ def generate(
     v06=None,
     obs_cities_columns=16,
     max_turns=None,
+    jobs=1,
 ):
-    from bridge.classic_policy import VICClassicConquestPolicy, VICClassicPolicy
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
-    from sim.random_agent import VICRandomPolicy
+
+    if type(jobs) is not int or not 1 <= jobs <= 64:
+        raise ValueError("jobs must be in 1..64")
 
     if ladder_hp is not None and ladder_bands is not None:
         raise ValueError("Choose --ladder-hp or --ladder-bands, not both")
@@ -452,11 +520,7 @@ def generate(
     for path in paths.values():
         if path.exists():
             raise FileExistsError(path)
-    sources = {
-        "classic": lambda seed: VICClassicPolicy().select_action,
-        "conquest": lambda seed: VICClassicConquestPolicy().select_action,
-        "random": lambda seed: VICRandomPolicy(seed).select_action,
-    }
+    sources = _sources()
     if policies is None:
         names = (
             []
@@ -472,16 +536,15 @@ def generate(
         sources["checkpoint"] = checkpoint_policy(checkpoint, obs_cities_columns)
     if len(names) > size and (policies is not None or checkpoint):
         raise ValueError("Pool too small to include every requested policy")
-    env = Civ6EraEnv(
-        env_config(
-            Civ6EraEnv,
-            stage,
-            difficulty,
-            v06=v06,
-            max_turns=max_turns,
-            obs_cities_columns=obs_cities_columns,
-        )
+    config = env_config(
+        Civ6EraEnv,
+        stage,
+        difficulty,
+        v06=v06,
+        max_turns=max_turns,
+        obs_cities_columns=obs_cities_columns,
     )
+    env = Civ6EraEnv(config)
     pools = {hp: SnapshotPool() for hp in paths}
     last_seed = {}
     if max_seeds is not None:
@@ -496,77 +559,77 @@ def generate(
     else:
         # S14 measured only 12 HP25 hits per 200 king starts. Keep the legacy single-pool budget.
         attempts = (100 if ladder else 10) * size
-    for seed in range(seed_start, seed_start + attempts):
-        if target == "era":
-            source = names[len(pools[None]) % len(names)]
-            hits = {
-                None: play_to_era_relay(
-                    env, sources[source](seed), seed, target_era=target_era
-                )
-            }
-        else:
-            source = names[(seed - seed_start) % len(names)]
-            policy = sources[source](seed)
-            limit = env.max_turns - 1
-            if countdown:
-                hits = snapshot_pool.play_to_capture_countdown(
-                    env,
-                    policy,
-                    seed,
-                    turns_before_capture=[k for k in paths if k not in last_seed],
-                    max_turn=limit,
-                )
-            elif ladder:
-                hits = snapshot_pool.play_to_siege_ladder(
-                    env,
-                    policy,
-                    seed,
-                    min_units=min_units,
-                    max_dist=max_dist,
-                    thresholds=[t for t in paths if t not in last_seed],
-                    max_turn=limit,
-                )
+    options = {
+        "target": target,
+        "target_era": target_era,
+        "ladder": ladder,
+        "min_units": min_units,
+        "max_dist": max_dist,
+        "min_known_hp": min_known_hp,
+        "max_known_hp": max_known_hp,
+    }
+    # Torch inference stays in the parent, including mixed policy rotations.
+    workers = 1 if names == ["checkpoint"] else min(jobs, attempts)
+    worker_torch = {}
+    context = mp.get_context("spawn").Pool(workers) if workers > 1 else nullcontext()
+    with context as pool:
+        pending = deque()
+        seeds = iter(range(seed_start, seed_start + attempts))
+        for seed in range(seed_start, seed_start + attempts):
+            index = len(pools[None]) if target == "era" else seed - seed_start
+            source = names[index % len(names)]
+            keys = tuple(k for k in paths if k not in last_seed)
+            if pool is None:
+                hits = _play(env, sources[source](seed), seed, keys, **options)
             else:
-                extra = (
-                    {"min_known_hp": min_known_hp} if min_known_hp is not None else {}
-                )
-                key = (
-                    (min_known_hp, max_known_hp)
-                    if min_known_hp is not None
-                    else max_known_hp
-                )
-                hits = {
-                    key: contact(
-                        env,
-                        policy,
-                        seed,
-                        min_units=min_units,
-                        max_dist=max_dist,
-                        max_known_hp=max_known_hp,
-                        max_turn=limit,
-                        **extra,
+                # Predict successful era starts. A miss changes the next policy,
+                # so replay any stale prediction before accepting its result.
+                while len(pending) < 2 * workers:
+                    future_seed = next(seeds, None)
+                    if future_seed is None:
+                        break
+                    predicted = names[(index + len(pending)) % len(names)]
+                    result = None
+                    if predicted != "checkpoint":
+                        result = pool.apply_async(
+                            _worker, (config, predicted, future_seed, keys, options)
+                        )
+                    pending.append((predicted, result))
+                predicted, result = pending.popleft()
+                if predicted != source and source != "checkpoint":
+                    result = pool.apply_async(
+                        _worker, (config, source, seed, keys, options)
                     )
-                }
-        for hp, snap in hits.items():
-            if (
-                snap is None
-                or snap["decision"]["done"]
-                or snap["turn"] >= env.max_turns
-            ):
-                continue
-            if countdown and snap.get("turns_before_capture") != hp:
-                raise ValueError("Countdown snapshot does not match requested k")
-            if snap.get("relay_mode", "era") != mode:
-                raise ValueError("Unexpected generated relay_mode")
-            pools[hp].add(snap)
-            if len(pools[hp]) == size:
-                last_seed[hp] = seed
-        if len(last_seed) == len(paths):
-            break
-    else:
-        raise RuntimeError("Not enough games reached the requested relay target")
+                if source == "checkpoint":
+                    hits = _play(env, sources[source](seed), seed, keys, **options)
+                else:
+                    pid, imported, hits = result.get()
+                    worker_torch[pid] = imported
+                    if imported:
+                        raise RuntimeError("Unexpected torch import in relay worker")
+            for hp, snap in hits.items():
+                if (
+                    hp in last_seed
+                    or snap is None
+                    or snap["decision"]["done"]
+                    or snap["turn"] >= env.max_turns
+                ):
+                    continue
+                if countdown and snap.get("turns_before_capture") != hp:
+                    raise ValueError("Countdown snapshot does not match requested k")
+                if snap.get("relay_mode", "era") != mode:
+                    raise ValueError("Unexpected generated relay_mode")
+                pools[hp].add(snap)
+                if len(pools[hp]) == size:
+                    last_seed[hp] = seed
+            if len(last_seed) == len(paths):
+                break
+        else:
+            raise RuntimeError("Not enough games reached the requested relay target")
     for pool in pools.values():
         validate(pool, stage, difficulty, max_turns=max_turns)
+    if worker_torch:
+        print(f"worker_torch={list(worker_torch.values())}")
     print("Policy rotation:", ",".join(names))
     for hp, path in paths.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -622,6 +685,7 @@ def main(argv=None):
         help="Comma-separated disjoint public HP bands, e.g. 0:25,25:50,50:100,none. Plain contact (none) can share seeds with HP bands.",
     )
     parser.add_argument("--output-prefix", type=Path)
+    parser.add_argument("--jobs", type=int, choices=range(1, 65), default=1)
     parser.add_argument("--size", type=int, default=40)
     parser.add_argument(
         "--max-seeds",
@@ -631,9 +695,7 @@ def main(argv=None):
     parser.add_argument(
         "--seed-start", type=int, help="Default T31 1100000, T56 1200000"
     )
-    parser.add_argument(
-        "--stage", choices=["classical", "medieval"], default="classical"
-    )
+    parser.add_argument("--stage", choices=HORIZONS, default="classical")
     parser.add_argument(
         "--max-turns",
         type=int,
@@ -641,7 +703,10 @@ def main(argv=None):
         help="Extend medieval to T120 (must match PPO)",
     )
     parser.add_argument("--target-era", choices=[1, 2], type=int, default=1)
-    generate(**vars(parse_sim_args(parser, argv)))
+    args = parse_sim_args(parser, argv)
+    if args.stage == "ancient":
+        parser.error("relay requires classical or medieval")
+    generate(**vars(args))
 
 
 if __name__ == "__main__":

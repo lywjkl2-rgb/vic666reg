@@ -238,6 +238,7 @@ def compare(
     episodes=30,
     v06=None,
     obs_cities_columns=16,
+    max_turns=None,
 ):
     if ppo_checkpoint not in ("latest.pt", "best_ppo.pt"):
         raise ValueError("Invalid PPO checkpoint")
@@ -256,7 +257,12 @@ def compare(
     classical = stage != "ancient"
     v06 = v06_overrides(v06)
     config = env_config(
-        factory, stage, difficulty, v06=v06, obs_cities_columns=obs_cities_columns
+        factory,
+        stage,
+        difficulty,
+        v06=v06,
+        obs_cities_columns=obs_cities_columns,
+        max_turns=max_turns,
     )
     if v06:
         # Validate before reading archives or spawning jobs.
@@ -379,6 +385,8 @@ def compare(
                         asdict(compare_strategies(a, groups[a], b, groups[b]))
                     )
     extra = {"v06": v06} if v06 else {}
+    if max_turns is not None:
+        extra["max_turns"] = max_turns
     if obs_cities_columns != 16:
         extra["obs_cities_columns"] = obs_cities_columns
     if strategy_card_out:
@@ -425,6 +433,7 @@ def main(argv=None):
     parser.add_argument("--strategy-card-out", type=Path)
     parser.add_argument("--output", type=Path, default=Path("runs/comparison.json"))
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
+    parser.add_argument("--max-turns", type=int, choices=[120])
     parser.add_argument("--stage", choices=HORIZONS, default="ancient")
     parser.add_argument(
         "--eval-policy", choices=["greedy", "stochastic", "both"], default="greedy"
@@ -454,6 +463,7 @@ def main(argv=None):
                 card_seeds=args.card_seeds,
                 difficulty=args.difficulty,
                 v06=args.v06,
+                max_turns=args.max_turns,
                 obs_cities_columns=args.obs_cities_columns,
                 ppo_checkpoint=args.ppo_checkpoint,
                 extra_checkpoints=args.extra_checkpoints,
