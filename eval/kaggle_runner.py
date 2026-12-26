@@ -65,6 +65,19 @@ B5_PPO_FLAGS = (
     "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 50 --seed 42"
 )
 
+B6_PPO_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode sparse --arch v8 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 "
+    "--logit-mean-l2-coef 0.01 --logit-l2-coef 0.0002 --eval-at-start "
+    "--sil-coef 0.10 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 1e-4 --lr-schedule adaptive "
+    "--lr-max 1.5e-4 --target-kl 0.02 --eval-jobs 4 --eval-interval 5 --eval-seeds 32 "
+    "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 50 --seed 42"
+)
+
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
     "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
@@ -113,6 +126,40 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
             "runs/kaggle_b5b_*_v06b5_k1_s42",
             "runs/b5b_tr_cd_*.jsonl",
             "runs/b5b_va_cd_*.jsonl",
+        ),
+    ),
+    "b6": TrackSpec(
+        slug="vic666-b6-v06ab1-sil-k48",
+        title="vic666 B6 v06ab1 SIL k48",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b5 --aliases b5_k16 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B5_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 16,24,36,48 --max-seeds 3840 --output-prefix runs/b6_tr_cd",
+            f"python -m rl.relay {B5_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 4800000 --turns-before-capture 24,36,48 --max-seeds 1500 --output-prefix runs/b6_va_cd",
+            f"python -m rl.ppo {B5_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b6_tr_cd_k24.jsonl,runs/b6_tr_cd_k16.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 48 --eval-relay-pool runs/b6_va_cd_k24.jsonl --init-weights runs/synced_ckpts/b5_k16.pt --stop-best-fitness 0.35 --env-seed-start 79000000 --out runs/kaggle_b6_k24_v06ab1_k1_s42",
+            f"python -m rl.ppo {B5_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b6_tr_cd_k36.jsonl,runs/b6_tr_cd_k24.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 72 --eval-relay-pool runs/b6_va_cd_k36.jsonl --init-weights runs/kaggle_b6_k24_v06ab1_k1_s42/best_ppo.pt --stop-best-fitness 0.25 --env-seed-start 80000000 --out runs/kaggle_b6_k36_v06ab1_k1_s42",
+            f"python -m rl.ppo {B5_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b6_tr_cd_k48.jsonl,runs/b6_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 96 --eval-relay-pool runs/b6_va_cd_k48.jsonl --init-weights runs/kaggle_b6_k36_v06ab1_k1_s42/best_ppo.pt --stop-best-fitness 0.15 --env-seed-start 81000000 --out runs/kaggle_b6_k48_v06ab1_k1_s42",
+        ),
+        tar_name="vic666_b6_v06ab1_sil_k48_s42.tar.gz",
+        tar_paths=(
+            "runs/kaggle_b6_*_v06ab1_k1_s42",
+            "runs/b6_va_cd_*.jsonl",
+        ),
+    ),
+    "b6b": TrackSpec(
+        slug="vic666-b6b-v06b5-sil-k48",
+        title="vic666 B6b v06b5 SIL k48",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b5 --aliases b5b_k16 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B5B_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4900000 --turns-before-capture 16,24,36,48 --max-seeds 3840 --output-prefix runs/b6b_tr_cd",
+            f"python -m rl.relay {B5B_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 5000000 --turns-before-capture 24,36,48 --max-seeds 1500 --output-prefix runs/b6b_va_cd",
+            f"python -m rl.ppo {B5B_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b6b_tr_cd_k24.jsonl,runs/b6b_tr_cd_k16.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 48 --eval-relay-pool runs/b6b_va_cd_k24.jsonl --init-weights runs/synced_ckpts/b5b_k16.pt --stop-best-fitness 0.30 --env-seed-start 82000000 --out runs/kaggle_b6b_k24_v06b5_k1_s42",
+            f"python -m rl.ppo {B5B_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b6b_tr_cd_k36.jsonl,runs/b6b_tr_cd_k24.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 72 --eval-relay-pool runs/b6b_va_cd_k36.jsonl --init-weights runs/kaggle_b6b_k24_v06b5_k1_s42/best_ppo.pt --stop-best-fitness 0.20 --env-seed-start 83000000 --out runs/kaggle_b6b_k36_v06b5_k1_s42",
+            f"python -m rl.ppo {B5B_COMMON} {B6_PPO_FLAGS} --relay-pool runs/b6b_tr_cd_k48.jsonl,runs/b6b_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 96 --eval-relay-pool runs/b6b_va_cd_k48.jsonl --init-weights runs/kaggle_b6b_k36_v06b5_k1_s42/best_ppo.pt --stop-best-fitness 0.15 --env-seed-start 84000000 --out runs/kaggle_b6b_k48_v06b5_k1_s42",
+        ),
+        tar_name="vic666_b6b_v06b5_sil_k48_s42.tar.gz",
+        tar_paths=(
+            "runs/kaggle_b6b_*_v06b5_k1_s42",
+            "runs/b6b_va_cd_*.jsonl",
         ),
     ),
     "b1-eval": TrackSpec(
@@ -244,7 +291,7 @@ import time
 from pathlib import Path
 
 WORK_ROOT = Path("/kaggle/working")
-REPO_DIR = WORK_ROOT / "vic666reg"
+REPO_DIR = Path("/tmp/vic666reg")
 REPO_URL = {repo_url!r}
 GIT_REF = {git_ref!r}
 COMMANDS = {cmds_json}
@@ -444,6 +491,10 @@ def process_downloaded_outputs(
         if not keep_tar:
             tar_path.unlink(missing_ok=True)
             removed_archives.append(tar_path.name)
+
+    stray_clone = out_dir / "vic666reg"
+    if stray_clone.is_dir():
+        shutil.rmtree(stray_clone, ignore_errors=True)
 
     report_files = sorted(
         p.name

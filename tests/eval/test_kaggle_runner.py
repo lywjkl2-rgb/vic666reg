@@ -79,7 +79,19 @@ def test_resolve_username_never_exposes_secret_key(
     assert meta["enable_gpu"] is False
     assert meta["enable_internet"] is True
     assert meta["is_private"] is True
+    assert 'Path("/tmp/vic666reg")' in script_raw
     assert "vic666_b5_v06ab1_k1_seq_s42.tar.gz" in script_raw
+
+    rc_b6 = kaggle_runner.main(
+        ["push", "--track", "b6", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b6 == 0
+    b6_script = (jobs_dir / "vic666-b6-v06ab1-sil-k48" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--sil-coef 0.10" in b6_script
+    assert "--sil-eviction episode_uniform" in b6_script
+    assert "turns-before-capture 16,24,36,48" in b6_script
 
 
 def test_parse_kernel_status_variants() -> None:
