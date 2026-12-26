@@ -124,6 +124,7 @@ def test_contract_checker_v06_cities_columns_20_fow() -> None:
     obs["cities"][0, 16] = 0.85  # loyalty
     obs["cities"][0, 17] = -0.25  # loyalty_delta
     obs["cities"][0, 18] = 0.4  # amenity_surplus in [-2, 2]
+    obs["cities"][0, 19] = 0.6  # own war_weariness in [0, 2]
     obs["cities_mask"][1] = True
     obs["cities"][1, 1] = 0.0  # foreign city
     obs["cities"][1, 19] = 1.0  # public diplo (at war)
@@ -133,6 +134,12 @@ def test_contract_checker_v06_cities_columns_20_fow() -> None:
     errs_amen = validate_observation(obs, contract_version="0.6", cities_columns=20)
     assert any("column 18" in e for e in errs_amen)
     obs["cities"][0, 18] = 0.4
+    # Own war_weariness out of [0.0, 2.0] rejected
+    for bad_ww in (-0.1, 2.1):
+        obs["cities"][0, 19] = bad_ww
+        errs_ww = validate_observation(obs, contract_version="0.6", cities_columns=20)
+        assert any("column 19" in e for e in errs_ww)
+    obs["cities"][0, 19] = 0.6
     # Foreign private loyalty/amenity cols 16..18 must stay 0
     obs["cities"][1, 16] = 0.5
     errs = validate_observation(obs, contract_version="0.6", cities_columns=20)

@@ -224,6 +224,8 @@ def test_kaggle_eval_v06_passthrough_opt_in(
     assert "--peace-treaty" not in out_default
     assert "--loyalty" not in out_default
     assert "--amenities" not in out_default
+    assert "--war-weariness" not in out_default
+    assert "--max-turns" not in out_default
     assert "--obs-cities-columns" not in out_default
     assert "--victory-capitals" not in out_default
 
@@ -246,6 +248,9 @@ def test_kaggle_eval_v06_passthrough_opt_in(
                 "--peace-treaty",
                 "--loyalty",
                 "--amenities",
+                "--war-weariness",
+                "--max-turns",
+                "120",
                 "--obs-cities-columns",
                 "20",
                 "--dry-run",
@@ -263,6 +268,8 @@ def test_kaggle_eval_v06_passthrough_opt_in(
         "--peace-treaty",
         "--loyalty",
         "--amenities",
+        "--war-weariness",
+        "--max-turns 120",
         "--obs-cities-columns 20",
     ):
         assert flag in out_v06
