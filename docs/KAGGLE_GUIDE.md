@@ -1,12 +1,33 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `H58` (**`A52` `rl.relay --jobs 4` 병렬화 + `S52` `b5` 4배 상한 반영 + `B-4` 파국적 망각 진단 → `B-5` 순차 역방향 커리큘럼 `k16→k24→k36` 신설**) · `origin/main` (PR #166 `A52` · #167 `S52` · `H58` 병합 후) · 2026-12-26  
+> **최신화 기준**: `H59` (**브라우저 복붙·수동 다운로드 없는 `eval.kaggle_runner` CLI 자동화 추가** + `H58` `B-5` 순차 커리큘럼 `k16→k24→k36`) · `origin/main` · 2026-12-26  
 > **목적**: CPU 병목(`VRAM 48~116 MiB`, `params 194k`)인 우리 프로젝트는 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 를 모두 Kaggle 무료 CPU-only(`4 vCPU`, `RAM ≤ 1.30 GB`)로 돌파했습니다. `A52`의 **`--jobs 4`** 병렬화로 풀 생성도 **~3배 단축**되었습니다.
 
+## 0. 무브라우저 CLI 자동 실행 (`eval.kaggle_runner` · 무료, 부가 비용 0원)
+
+브라우저에서 노트북을 만들고 셀을 복붙하거나 `Downloads`에서 `.tar.gz`를 수동 정리할 필요 없이, 공식 무료 Kaggle API 토큰(`kaggle.json`) 1회만 연결해 두면 **제출 → 완료 대기 → 체크포인트·요약 추출 → GitHub Release 동기화 → `.tar.gz` 자동 삭제**까지 한 번에 처리됩니다.
+
+1. **최초 1회 무료 토큰 배치 (30초, 유료 과금 0원)**:
+   - https://www.kaggle.com/settings → **API → Create New Token** 클릭 (`kaggle.json` 다운로드)
+   - 로컬 PowerShell에서 1회 실행:
+     ```powershell
+     New-Item -ItemType Directory -Force "$HOME\.kaggle" | Out-Null
+     Move-Item "$HOME\Downloads\kaggle.json" "$HOME\.kaggle\kaggle.json"
+     .\.venv\Scripts\python.exe -m eval.kaggle_runner doctor
+     ```
+2. **자동 제출 / 상태 확인 / 자동 회수·정리 (Gemini가 직접 대행 가능)**:
+   ```powershell
+   # B-5 (및 선택 B-5b) 백그라운드 즉시 제출 (기본 CPU-only, 대기열 없음)
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b5
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b5b
+
+   # 상태 확인 또는 완료 시까지 대기 후 자동 회수 + .pt 추출 + Release 업로드 + .tar.gz 자동 삭제
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner status --track b5
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner pull --track b5 --wait --push-release
+   ```
+
 > [!IMPORTANT]
-> 1. 아래 Kaggle 셀은 **내 컴퓨터 PowerShell/CMD가 아니라**, 웹 브라우저의 **https://www.kaggle.com → `+ Create` → `New Notebook`의 코드 셀**에서 실행합니다.
-> 2. 장시간 실행은 반드시 우측 상단 **`Save Version → Save & Run All (Commit)`** 으로 실행하세요!
-> 3. **GPU 대기열 안내**: `Accelerator: GPU T4 x2`는 대기열(`Queued...`)에서 5~20분 이상 걸릴 수 있습니다. 즉시 시작하고 주당 30시간 GPU 쿼터를 아끼려면 **`Accelerator: None`** (CPU 전용, `--no-amp` 추가)을 권장합니다.
+> 수동 웹 브라우저 실행이 필요할 때만 아래 섹션 2~3의 코드 셀을 **https://www.kaggle.com → `+ Create` → `New Notebook`** 에 붙여넣고 우측 상단 **`Save Version → Save & Run All (Commit)`** (`Accelerator: None` 권장)으로 실행하세요.
 
 ---
 

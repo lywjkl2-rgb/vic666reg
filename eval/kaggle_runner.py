@@ -1,0 +1,838 @@
+"""Zero-browser Kaggle kernel submission, status polling, output collection, and cleanup.
+
+Automates the manual browser copy-paste -> Save & Run All -> .tar.gz download -> cleanup loop
+using the official free `kaggle` CLI while strictly enforcing AGENTS.md §1.3:
+- Never stores, logs, or commits Kaggle credentials (`username`/`key` stay in `~/.kaggle/` or env)
+- Stages generated kernel files only under gitignored `runs/kaggle_jobs/`
+- Safely extracts only `.pt` checkpoints (via `eval.sync_ckpts.import_tar_checkpoints`) and
+  sanitized scalar summaries from `train.jsonl`, then auto-deletes bulky `.tar.gz` archives.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from eval import sync_ckpts
+
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,49}$")
+USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$")
+
+SUMMARY_SCALAR_KEYS: tuple[str, ...] = (
+    "iteration",
+    "updates",
+    "best_iteration",
+    "best_ppo_fitness",
+    "eval_fitness",
+    "eval_reward",
+    "conquest_rate",
+    "sps",
+    "max_rss_gb",
+    "arch",
+    "obs_units_layout",
+    "obs_cities_layout",
+    "obs_cities_columns",
+)
+
+
+@dataclass(frozen=True)
+class TrackSpec:
+    slug: str
+    title: str
+    commands: tuple[str, ...]
+    tar_name: str | None = None
+    tar_paths: tuple[str, ...] = ()
+
+
+B5_PPO_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode sparse --arch v8 --obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.002 "
+    "--logit-mean-l2-coef 0.01 --logit-l2-coef 0.0002 --eval-at-start --sil-coef 0 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 1e-4 --lr-schedule adaptive "
+    "--lr-max 1.5e-4 --target-kl 0.02 --eval-jobs 4 --eval-interval 5 --eval-seeds 32 "
+    "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 50 --seed 42"
+)
+
+B5_COMMON = (
+    "--stage medieval --max-turns 120 --difficulty prince "
+    "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
+    "--conquest-edge-fixes --rome-capture-effects"
+)
+
+B5B_COMMON = (
+    "--stage medieval --max-turns 120 --difficulty prince --obs-cities-columns 20 "
+    "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
+    "--conquest-edge-fixes --rome-capture-effects --peace-treaty --loyalty "
+    "--amenities --war-weariness --ai-noncapital-walls"
+)
+
+BUILTIN_TRACKS: dict[str, TrackSpec] = {
+    "b5": TrackSpec(
+        slug="vic666-b5-v06ab1-seq",
+        title="vic666 B5 v06ab1 seq",
+        commands=(
+            "python -m eval.sync_ckpts pull --aliases k8 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B5_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 8,16,24,36 --max-seeds 2560 --output-prefix runs/b5_tr_cd",
+            f"python -m rl.relay {B5_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 4750000 --turns-before-capture 16,24,36 --max-seeds 1000 --output-prefix runs/b5_va_cd",
+            f"python -m rl.ppo {B5_COMMON} {B5_PPO_FLAGS} --relay-pool runs/b5_tr_cd_k16.jsonl,runs/b5_tr_cd_k8.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 32 --eval-relay-pool runs/b5_va_cd_k16.jsonl --init-weights runs/synced_ckpts/k8.pt --stop-best-fitness 0.45 --env-seed-start 73000000 --out runs/kaggle_b5_k16_v06ab1_k1_s42",
+            f"python -m rl.ppo {B5_COMMON} {B5_PPO_FLAGS} --relay-pool runs/b5_tr_cd_k24.jsonl,runs/b5_tr_cd_k16.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 48 --eval-relay-pool runs/b5_va_cd_k24.jsonl --init-weights runs/kaggle_b5_k16_v06ab1_k1_s42/best_ppo.pt --stop-best-fitness 0.35 --env-seed-start 74000000 --out runs/kaggle_b5_k24_v06ab1_k1_s42",
+            f"python -m rl.ppo {B5_COMMON} {B5_PPO_FLAGS} --relay-pool runs/b5_tr_cd_k36.jsonl,runs/b5_tr_cd_k24.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 72 --eval-relay-pool runs/b5_va_cd_k36.jsonl --init-weights runs/kaggle_b5_k24_v06ab1_k1_s42/best_ppo.pt --stop-best-fitness 0.25 --env-seed-start 75000000 --out runs/kaggle_b5_k36_v06ab1_k1_s42",
+        ),
+        tar_name="vic666_b5_v06ab1_k1_seq_s42.tar.gz",
+        tar_paths=(
+            "runs/kaggle_b5_*_v06ab1_k1_s42",
+            "runs/b5_tr_cd_*.jsonl",
+            "runs/b5_va_cd_*.jsonl",
+        ),
+    ),
+    "b5b": TrackSpec(
+        slug="vic666-b5b-v06b5-seq",
+        title="vic666 B5b v06b5 seq",
+        commands=(
+            "python -m eval.sync_ckpts pull --aliases k8 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B5B_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4800000 --turns-before-capture 8,16,24,36 --max-seeds 2560 --output-prefix runs/b5b_tr_cd",
+            f"python -m rl.relay {B5B_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 4850000 --turns-before-capture 16,24,36 --max-seeds 1000 --output-prefix runs/b5b_va_cd",
+            f"python -m rl.ppo {B5B_COMMON} {B5_PPO_FLAGS} --relay-pool runs/b5b_tr_cd_k16.jsonl,runs/b5b_tr_cd_k8.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 32 --eval-relay-pool runs/b5b_va_cd_k16.jsonl --init-weights runs/synced_ckpts/k8.pt --stop-best-fitness 0.40 --env-seed-start 76000000 --out runs/kaggle_b5b_k16_v06b5_k1_s42",
+            f"python -m rl.ppo {B5B_COMMON} {B5_PPO_FLAGS} --relay-pool runs/b5b_tr_cd_k24.jsonl,runs/b5b_tr_cd_k16.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 48 --eval-relay-pool runs/b5b_va_cd_k24.jsonl --init-weights runs/kaggle_b5b_k16_v06b5_k1_s42/best_ppo.pt --stop-best-fitness 0.30 --env-seed-start 77000000 --out runs/kaggle_b5b_k24_v06b5_k1_s42",
+            f"python -m rl.ppo {B5B_COMMON} {B5_PPO_FLAGS} --relay-pool runs/b5b_tr_cd_k36.jsonl,runs/b5b_tr_cd_k24.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 1.0 --relay-max-turns 72 --eval-relay-pool runs/b5b_va_cd_k36.jsonl --init-weights runs/kaggle_b5b_k24_v06b5_k1_s42/best_ppo.pt --stop-best-fitness 0.20 --env-seed-start 78000000 --out runs/kaggle_b5b_k36_v06b5_k1_s42",
+        ),
+        tar_name="vic666_b5b_v06b5_k1_seq_s42.tar.gz",
+        tar_paths=(
+            "runs/kaggle_b5b_*_v06b5_k1_s42",
+            "runs/b5b_tr_cd_*.jsonl",
+            "runs/b5b_va_cd_*.jsonl",
+        ),
+    ),
+    "b1-eval": TrackSpec(
+        slug="vic666-b1-v06b5-eval",
+        title="vic666 B1 v06b5 eval",
+        commands=(
+            (
+                "python -m eval.sync_ckpts kaggle-eval --stage medieval --max-turns 120 --difficulty prince "
+                "--obs-cities-columns 20 --continue-after-capital --victory-capitals 1 "
+                "--timeout-reward-mode yield_gap --conquest-edge-fixes --rome-capture-effects "
+                "--peace-treaty --loyalty --amenities --war-weariness "
+                "--seed-start 276000 --episodes 200 --eval-policy greedy --jobs 4 "
+                "--output /kaggle/working/ab_v06b5_k1_s276000.json"
+            ),
+        ),
+    ),
+}
+
+
+def find_kaggle_cli() -> str | None:
+    """Locate `kaggle` executable, preferring the active Python environment's Scripts/bin."""
+    exe_name = "kaggle.exe" if os.name == "nt" else "kaggle"
+    venv_candidate = Path(sys.executable).resolve().parent / exe_name
+    if venv_candidate.is_file():
+        return str(venv_candidate)
+    return shutil.which("kaggle")
+
+
+def has_kaggle_credentials(home_dir: Path | None = None) -> tuple[bool, str]:
+    """Detect whether Kaggle credentials exist without exposing secret values."""
+    if os.environ.get("KAGGLE_API_TOKEN"):
+        return True, "env:KAGGLE_API_TOKEN"
+    if os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY"):
+        return True, "env:KAGGLE_USERNAME+KAGGLE_KEY"
+    cfg_dir = Path(
+        os.environ.get("KAGGLE_CONFIG_DIR") or ((home_dir or Path.home()) / ".kaggle")
+    )
+    if (cfg_dir / "kaggle.json").is_file():
+        return True, "file:kaggle.json"
+    if (cfg_dir / "access_token").is_file():
+        return True, "file:access_token"
+    return False, "missing"
+
+
+def resolve_kaggle_username(
+    explicit_username: str | None = None,
+    *,
+    home_dir: Path | None = None,
+    kaggle_bin: str | None = None,
+) -> str:
+    """Resolve Kaggle username from flag, env, `~/.kaggle/kaggle.json`, or `kaggle config view`."""
+    candidates: list[str] = []
+    if explicit_username:
+        candidates.append(explicit_username.strip())
+    env_user = os.environ.get("KAGGLE_USERNAME", "").strip()
+    if env_user:
+        candidates.append(env_user)
+
+    cfg_dir = Path(
+        os.environ.get("KAGGLE_CONFIG_DIR") or ((home_dir or Path.home()) / ".kaggle")
+    )
+    kjson = cfg_dir / "kaggle.json"
+    if kjson.is_file():
+        try:
+            raw = json.loads(kjson.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("username"):
+                candidates.append(str(raw["username"]).strip())
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    if not candidates and kaggle_bin:
+        proc = subprocess.run(
+            [kaggle_bin, "config", "view"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        m = re.search(r"username:\s*([A-Za-z0-9_-]+)", proc.stdout or "")
+        if m and m.group(1).lower() not in ("none", "null"):
+            candidates.append(m.group(1))
+
+    for user in candidates:
+        if USERNAME_RE.match(user):
+            return user
+
+    raise ValueError(
+        "Could not resolve Kaggle username. Place kaggle.json in ~/.kaggle/kaggle.json "
+        "or pass --username <kaggle_id> / set KAGGLE_USERNAME."
+    )
+
+
+def validate_slug(slug: str) -> str:
+    norm = slug.strip().lower().replace("_", "-")
+    if not SLUG_RE.match(norm):
+        raise ValueError(
+            f"Invalid kernel slug {slug!r}: expected 3..50 chars of [a-z0-9-]"
+        )
+    return norm
+
+
+def build_kernel_script(
+    *,
+    repo: str,
+    git_ref: str,
+    commands: tuple[str, ...],
+    tar_name: str | None = None,
+    tar_paths: tuple[str, ...] = (),
+) -> str:
+    """Generate pure-Python `/kaggle/working` runner script (no IPython magic required)."""
+    if not commands:
+        raise ValueError("At least one command is required to build a Kaggle script")
+    repo_url = f"https://github.com/{repo}.git"
+    cmds_json = json.dumps(list(commands), indent=2)
+    tar_paths_json = json.dumps(list(tar_paths))
+    tar_name_json = json.dumps(tar_name)
+    return f'''"""Auto-generated Kaggle batch runner for {repo}@{git_ref}."""
+
+from __future__ import annotations
+
+import glob
+import os
+import shlex
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+WORK_ROOT = Path("/kaggle/working")
+REPO_DIR = WORK_ROOT / "vic666reg"
+REPO_URL = {repo_url!r}
+GIT_REF = {git_ref!r}
+COMMANDS = {cmds_json}
+TAR_NAME = {tar_name_json}
+TAR_GLOBS = {tar_paths_json}
+
+
+def run(cmd: list[str], *, cwd: Path | None = None) -> None:
+    t0 = time.time()
+    print(f"[RUN] {{' '.join(cmd)}}", flush=True)
+    subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=True)
+    print(f"[DONE {{time.time() - t0:.1f}}s] {{cmd[0]}}", flush=True)
+
+
+def main() -> None:
+    if not (REPO_DIR / ".git").exists():
+        run(["git", "clone", REPO_URL, str(REPO_DIR)])
+    else:
+        run(["git", "-C", str(REPO_DIR), "fetch", "origin"], cwd=REPO_DIR)
+    run(["git", "-C", str(REPO_DIR), "checkout", GIT_REF], cwd=REPO_DIR)
+    if GIT_REF == "main":
+        run(["git", "-C", str(REPO_DIR), "pull", "--ff-only", "origin", "main"], cwd=REPO_DIR)
+    run([sys.executable, "-m", "pip", "install", "-q", "gymnasium", "numpy", "psutil", "pytest", "ruff"])
+    run(["git", "log", "-n", "1", "--oneline"], cwd=REPO_DIR)
+
+    for raw_cmd in COMMANDS:
+        parts = shlex.split(raw_cmd)
+        if parts and parts[0] == "python":
+            parts[0] = sys.executable
+        run(parts, cwd=REPO_DIR)
+
+    if TAR_NAME and TAR_GLOBS:
+        out_tar = WORK_ROOT / TAR_NAME
+        matched: list[Path] = []
+        for pattern in TAR_GLOBS:
+            for hit in sorted(glob.glob(str(REPO_DIR / pattern))):
+                matched.append(Path(hit))
+        with tarfile.open(out_tar, mode="w:gz") as tf:
+            for item in matched:
+                arcname = item.relative_to(REPO_DIR).as_posix()
+                tf.add(item, arcname=arcname)
+        size_mb = out_tar.stat().st_size / (1024 * 1024)
+        print(f"[PACKED] {{out_tar}} ({{size_mb:.2f}} MiB, roots={{len(matched)}})", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def stage_kernel_job(
+    job_root: Path,
+    *,
+    username: str,
+    slug: str,
+    title: str,
+    repo: str,
+    git_ref: str,
+    commands: tuple[str, ...],
+    enable_gpu: bool = False,
+    is_private: bool = True,
+    tar_name: str | None = None,
+    tar_paths: tuple[str, ...] = (),
+) -> Path:
+    """Write `kernel-metadata.json` and `script.py` under `job_root / slug`."""
+    clean_slug = validate_slug(slug)
+    if not USERNAME_RE.match(username):
+        raise ValueError(f"Invalid Kaggle username: {username!r}")
+    job_dir = job_root / clean_slug
+    job_dir.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "id": f"{username}/{clean_slug}",
+        "title": title.strip() or clean_slug.replace("-", " "),
+        "code_file": "script.py",
+        "language": "python",
+        "kernel_type": "script",
+        "is_private": bool(is_private),
+        "enable_gpu": bool(enable_gpu),
+        "enable_tpu": False,
+        "enable_internet": True,
+        "dataset_sources": [],
+        "competition_sources": [],
+        "kernel_sources": [],
+        "model_sources": [],
+    }
+    (job_dir / "kernel-metadata.json").write_text(
+        json.dumps(metadata, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    (job_dir / "script.py").write_text(
+        build_kernel_script(
+            repo=repo,
+            git_ref=git_ref,
+            commands=commands,
+            tar_name=tar_name,
+            tar_paths=tar_paths,
+        ),
+        encoding="utf-8",
+    )
+    return job_dir
+
+
+def parse_kernel_status(output: str) -> str:
+    """Extract normalized state (`queued`|`running`|`complete`|`error`|`cancelled`|`unknown`)."""
+    lower = output.lower()
+    m = re.search(r'status\s+["\']?([a-z0-9_.]+)["\']?', lower)
+    token = m.group(1) if m else lower
+    if "complete" in token:
+        return "complete"
+    if "error" in token or "fail" in token:
+        return "error"
+    if "cancel" in token:
+        return "cancelled"
+    if "run" in token:
+        return "running"
+    if "queue" in token:
+        return "queued"
+    return "unknown"
+
+
+def extract_safe_tar_summaries(tar_path: Path) -> list[dict[str, Any]]:
+    """Read public scalar metrics from `*/train.jsonl` inside a Kaggle `.tar.gz` without extracting raw logs."""
+    if not tar_path.is_file():
+        raise FileNotFoundError(f"Archive not found: {tar_path}")
+    summaries: list[dict[str, Any]] = []
+    with tarfile.open(tar_path, mode="r:*") as tf:
+        for member in tf.getmembers():
+            if not member.isfile() or member.issym() or member.islnk():
+                continue
+            norm = member.name.replace("\\", "/")
+            parts = [p for p in norm.split("/") if p not in ("", ".")]
+            if not parts or ".." in parts or parts[-1] != "train.jsonl":
+                continue
+            if member.size <= 0 or member.size > 32 * 1024 * 1024:
+                continue
+            fobj = tf.extractfile(member)
+            if fobj is None:
+                continue
+            run_dir = parts[-2] if len(parts) >= 2 else "root"
+            rows = 0
+            last_row: dict[str, Any] = {}
+            best_fit: float | None = None
+            with fobj:
+                for raw_line in fobj:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, dict):
+                        rows += 1
+                        last_row = parsed
+                        val = parsed.get("best_ppo_fitness")
+                        if isinstance(val, (int, float)):
+                            fval = float(val)
+                            if best_fit is None or fval > best_fit:
+                                best_fit = fval
+            entry: dict[str, Any] = {"run_dir": run_dir, "logged_updates": rows}
+            for key in SUMMARY_SCALAR_KEYS:
+                if key in last_row and isinstance(
+                    last_row[key], (int, float, str, bool)
+                ):
+                    entry[key] = last_row[key]
+            if best_fit is not None and "best_ppo_fitness" not in entry:
+                entry["best_ppo_fitness"] = best_fit
+            summaries.append(entry)
+    return summaries
+
+
+def process_downloaded_outputs(
+    out_dir: Path,
+    *,
+    ckpt_dest: Path,
+    keep_tar: bool = False,
+    overwrite_ckpts: bool = True,
+) -> dict[str, Any]:
+    """Extract `.pt` checkpoints + sanitized run summaries from `.tar.gz` outputs and remove archives."""
+    archives = sorted(out_dir.glob("*.tar.gz"))
+    all_ckpts: list[tuple[str, Path]] = []
+    all_summaries: list[dict[str, Any]] = []
+    removed_archives: list[str] = []
+
+    for tar_path in archives:
+        all_summaries.extend(extract_safe_tar_summaries(tar_path))
+        try:
+            extracted = sync_ckpts.import_tar_checkpoints(
+                tar_path,
+                ckpt_dest,
+                overwrite=overwrite_ckpts,
+            )
+            all_ckpts.extend(extracted)
+        except ValueError as exc:
+            if "No matching checkpoints" not in str(exc):
+                raise
+        if not keep_tar:
+            tar_path.unlink(missing_ok=True)
+            removed_archives.append(tar_path.name)
+
+    report_files = sorted(
+        p.name
+        for p in out_dir.iterdir()
+        if p.is_file()
+        and p.suffix.lower() in (".json", ".md", ".log")
+        and p.name != "summary.json"
+    )
+    summary_payload = {
+        "checkpoints": [
+            {
+                "alias": alias,
+                "file": path.name,
+                "run_dir": path.parent.name,
+                "size_bytes": path.stat().st_size,
+                "sha256": sync_ckpts.sha256_file(path),
+            }
+            for alias, path in all_ckpts
+        ],
+        "runs": all_summaries,
+        "report_files": report_files,
+        "removed_archives": removed_archives,
+    }
+    (out_dir / "summary.json").write_text(
+        json.dumps(summary_payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return summary_payload
+
+
+def format_summary_markdown(kernel_ref: str, summary: dict[str, Any]) -> str:
+    lines = [f"### Kaggle 회수 요약 (`{kernel_ref}`)"]
+    runs = summary.get("runs") or []
+    if runs:
+        lines.extend(
+            [
+                "",
+                "| 실행 디렉터리 | 업데이트 수 | `best_iteration` | `best_ppo_fitness` | 비고 |",
+                "|---|---:|---:|---:|---|",
+            ]
+        )
+        for r in runs:
+            lines.append(
+                f"| `{r.get('run_dir', '-')}` | {r.get('logged_updates', 0)} "
+                f"| {r.get('best_iteration', '-')} | {r.get('best_ppo_fitness', '-')} "
+                f"| `arch={r.get('arch', '-')}`, `cols={r.get('obs_cities_columns', 16)}` |"
+            )
+    ckpts = summary.get("checkpoints") or []
+    if ckpts:
+        lines.append("")
+        lines.append(
+            "- 추출된 체크포인트: "
+            + ", ".join(
+                f"`{c['alias']}` (`{c['sha256'][:10]}`, {c['size_bytes'] / (1024 * 1024):.2f} MiB)"
+                for c in ckpts
+            )
+        )
+    if summary.get("removed_archives"):
+        lines.append(
+            "- 자동 정리된 대용량 압축파일: "
+            + ", ".join(f"`{name}`" for name in summary["removed_archives"])
+        )
+    return "\n".join(lines)
+
+
+def _resolve_track_and_commands(
+    args: argparse.Namespace,
+) -> tuple[str, str, tuple[str, ...], str | None, tuple[str, ...]]:
+    track_name = getattr(args, "track", None)
+    custom_cmds = tuple(getattr(args, "cmd", None) or ())
+    if track_name and track_name != "custom":
+        spec = BUILTIN_TRACKS[track_name]
+        slug = validate_slug(args.slug or spec.slug)
+        title = args.title or spec.title
+        cmds = custom_cmds if custom_cmds else spec.commands
+        tar_name = args.tar_name or spec.tar_name
+        tar_paths = tuple(args.tar_glob or ()) or spec.tar_paths
+        return slug, title, cmds, tar_name, tar_paths
+
+    if not args.slug:
+        raise ValueError(
+            "--slug is required when --track custom (or no --track) is used"
+        )
+    if not custom_cmds:
+        raise ValueError("Provide at least one --cmd '...' when using custom track")
+    slug = validate_slug(args.slug)
+    title = args.title or slug.replace("-", " ")
+    return slug, title, custom_cmds, args.tar_name, tuple(args.tar_glob or ())
+
+
+def _run_kaggle(kaggle_bin: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [kaggle_bin, *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    kaggle_bin = find_kaggle_cli()
+    has_creds, cred_src = has_kaggle_credentials()
+    print(
+        f"- kaggle CLI: {'✅ 통과 (' + kaggle_bin + ')' if kaggle_bin else '❌ 실패 (미설치)'}"
+    )
+    print(
+        f"- Kaggle 인증 토큰: {'✅ 통과 (' + cred_src + ')' if has_creds else '⚠️ 확인 필요 (~/.kaggle/kaggle.json 미감지)'}"
+    )
+    username = None
+    try:
+        username = resolve_kaggle_username(args.username, kaggle_bin=kaggle_bin)
+        print(f"- Kaggle 사용자 ID: ✅ 통과 (`{username}`)")
+    except ValueError:
+        print("- Kaggle 사용자 ID: ⚠️ 확인 필요 (토큰 배치 후 자동 인식)")
+
+    if not kaggle_bin or not has_creds or not username:
+        print("\n[최초 1회 무료 설정 안내 (API 과금 0원)]")
+        print(
+            "1. https://www.kaggle.com/settings 접속 -> API 섹션 -> 'Create New Token' 클릭 (`kaggle.json` 다운로드)"
+        )
+        print(
+            '2. PowerShell 1줄 실행: New-Item -ItemType Directory -Force "$HOME\\.kaggle" | Out-Null; '
+            'Move-Item "$HOME\\Downloads\\kaggle.json" "$HOME\\.kaggle\\kaggle.json"'
+        )
+        return 1
+    return 0
+
+
+def cmd_push(args: argparse.Namespace) -> int:
+    slug, title, cmds, tar_name, tar_paths = _resolve_track_and_commands(args)
+    kaggle_bin = find_kaggle_cli()
+    username = (
+        args.username
+        if (args.dry_run and args.username)
+        else resolve_kaggle_username(args.username, kaggle_bin=kaggle_bin)
+        if not args.dry_run
+        else "dryrun-user"
+    )
+    if args.dry_run and not args.username:
+        try:
+            username = resolve_kaggle_username(None, kaggle_bin=kaggle_bin)
+        except ValueError:
+            username = "dryrun-user"
+
+    job_dir = stage_kernel_job(
+        args.jobs_dir,
+        username=username,
+        slug=slug,
+        title=title,
+        repo=args.repo,
+        git_ref=args.git_ref,
+        commands=cmds,
+        enable_gpu=args.gpu,
+        is_private=not args.public,
+        tar_name=tar_name,
+        tar_paths=tar_paths,
+    )
+    accel = "GPU" if args.gpu else "CPU-only (None, 대기열 없음)"
+    print(
+        f"[STAGED] {username}/{slug} -> {job_dir} (accelerator={accel}, steps={len(cmds)})"
+    )
+    if args.dry_run:
+        print(f"[DRY-RUN] kaggle kernels push -p {job_dir}")
+        return 0
+    if not kaggle_bin:
+        raise RuntimeError("kaggle CLI not found; install with `pip install kaggle`")
+    res = _run_kaggle(kaggle_bin, ["kernels", "push", "-p", str(job_dir)])
+    if res.returncode != 0:
+        print((res.stderr or res.stdout).strip(), file=sys.stderr)
+        return res.returncode or 1
+    print(res.stdout.strip())
+    return 0
+
+
+def _resolve_kernel_ref(
+    args: argparse.Namespace, kaggle_bin: str | None
+) -> tuple[str, str]:
+    if getattr(args, "track", None) and not getattr(args, "slug", None):
+        slug = BUILTIN_TRACKS[args.track].slug
+    elif getattr(args, "slug", None):
+        slug = validate_slug(args.slug)
+    else:
+        raise ValueError("Specify --track {b5,b5b,b1-eval} or --slug <kernel-slug>")
+    username = resolve_kaggle_username(args.username, kaggle_bin=kaggle_bin)
+    return f"{username}/{slug}", slug
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    kaggle_bin = find_kaggle_cli()
+    if not kaggle_bin:
+        raise RuntimeError("kaggle CLI not found")
+    kernel_ref, _ = _resolve_kernel_ref(args, kaggle_bin)
+    res = _run_kaggle(kaggle_bin, ["kernels", "status", kernel_ref])
+    if res.returncode != 0:
+        print((res.stderr or res.stdout).strip(), file=sys.stderr)
+        return res.returncode or 1
+    state = parse_kernel_status(res.stdout)
+    print(f"[{state.upper()}] {res.stdout.strip()}")
+    return 0
+
+
+def cmd_pull(args: argparse.Namespace) -> int:
+    kaggle_bin = find_kaggle_cli()
+    if not kaggle_bin:
+        raise RuntimeError("kaggle CLI not found")
+    kernel_ref, slug = _resolve_kernel_ref(args, kaggle_bin)
+
+    if args.wait:
+        deadline = time.monotonic() + args.timeout_minutes * 60
+        while True:
+            st = _run_kaggle(kaggle_bin, ["kernels", "status", kernel_ref])
+            if st.returncode != 0:
+                print((st.stderr or st.stdout).strip(), file=sys.stderr)
+                return st.returncode or 1
+            state = parse_kernel_status(st.stdout)
+            print(f"[WAIT {state.upper()}] {st.stdout.strip()}", flush=True)
+            if state == "complete":
+                break
+            if state in ("error", "cancelled"):
+                return 1
+            if time.monotonic() >= deadline:
+                print(
+                    f"[TIMEOUT] {kernel_ref} did not finish within {args.timeout_minutes} minutes",
+                    file=sys.stderr,
+                )
+                return 2
+            time.sleep(max(5, args.poll_seconds))
+
+    out_dir = args.out_dir / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dl = _run_kaggle(kaggle_bin, ["kernels", "output", kernel_ref, "-p", str(out_dir)])
+    if dl.returncode != 0:
+        print((dl.stderr or dl.stdout).strip(), file=sys.stderr)
+        return dl.returncode or 1
+    print(dl.stdout.strip(), flush=True)
+
+    ckpt_dest = args.ckpt_dest / slug
+    summary = process_downloaded_outputs(
+        out_dir,
+        ckpt_dest=ckpt_dest,
+        keep_tar=args.keep_tar,
+    )
+    print("\n" + format_summary_markdown(kernel_ref, summary), flush=True)
+
+    if args.push_release and summary["checkpoints"]:
+        items = [
+            (
+                str(c["alias"]),
+                str(c["alias"]),
+                ckpt_dest / str(c["run_dir"]) / str(c["file"]),
+            )
+            for c in summary["checkpoints"]
+        ]
+        manifest = sync_ckpts.push_checkpoints(
+            items,
+            repo=args.repo,
+            release_tag=args.release_tag,
+            run_tag=args.run_tag or slug,
+            dry_run=args.dry_run,
+        )
+        print(
+            f"[RELEASE SYNCED] {manifest['repo']}@{manifest['release_tag']} "
+            f"(count={len(manifest['checkpoints'])})",
+            flush=True,
+        )
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    rc = cmd_push(args)
+    if rc != 0 or args.dry_run:
+        return rc
+    args.wait = True
+    return cmd_pull(args)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m eval.kaggle_runner",
+        description="Submit, poll, download, sanitize, and clean up Kaggle runs without a browser.",
+    )
+    sub = parser.add_subparsers(dest="subcmd", required=True)
+
+    p_doc = sub.add_parser(
+        "doctor", help="Check local kaggle CLI & token setup (zero secret output)"
+    )
+    p_doc.add_argument("--username", help="Optional explicit Kaggle username")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    def add_push_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--track", choices=(*BUILTIN_TRACKS.keys(), "custom"))
+        p.add_argument("--slug", help="Kernel slug (default: built-in track slug)")
+        p.add_argument("--title", help="Kernel display title")
+        p.add_argument(
+            "--cmd",
+            action="append",
+            help="Command to execute inside /kaggle/working/vic666reg (repeatable)",
+        )
+        p.add_argument("--tar-name", help="Optional output .tar.gz filename")
+        p.add_argument(
+            "--tar-glob",
+            action="append",
+            help="Relative glob under repo to pack into --tar-name (repeatable)",
+        )
+        p.add_argument(
+            "--username", help="Kaggle username (auto-read from ~/.kaggle/kaggle.json)"
+        )
+        p.add_argument("--repo", default=sync_ckpts.DEFAULT_REPO)
+        p.add_argument("--git-ref", default="main")
+        p.add_argument("--jobs-dir", type=Path, default=Path("runs/kaggle_jobs"))
+        p.add_argument(
+            "--gpu",
+            action="store_true",
+            help="Enable GPU (default: CPU-only, no queue)",
+        )
+        p.add_argument(
+            "--public",
+            action="store_true",
+            help="Make kernel public (default: private)",
+        )
+        p.add_argument("--dry-run", action="store_true")
+
+    def add_pull_args(
+        p: argparse.ArgumentParser, *, include_target: bool = True
+    ) -> None:
+        if include_target:
+            p.add_argument("--track", choices=tuple(BUILTIN_TRACKS.keys()))
+            p.add_argument("--slug", help="Kernel slug")
+            p.add_argument("--username", help="Kaggle username")
+            p.add_argument("--repo", default=sync_ckpts.DEFAULT_REPO)
+            p.add_argument("--dry-run", action="store_true")
+        p.add_argument(
+            "--wait", action="store_true", help="Poll until kernel completes"
+        )
+        p.add_argument("--poll-seconds", type=int, default=60)
+        p.add_argument("--timeout-minutes", type=int, default=720)
+        p.add_argument("--out-dir", type=Path, default=Path("runs/kaggle_outputs"))
+        p.add_argument("--ckpt-dest", type=Path, default=Path("runs/imported_ckpts"))
+        p.add_argument(
+            "--keep-tar",
+            action="store_true",
+            help="Keep downloaded .tar.gz (default: auto-delete)",
+        )
+        p.add_argument(
+            "--push-release",
+            action="store_true",
+            help="Auto-upload extracted .pt checkpoints to GitHub Release",
+        )
+        p.add_argument("--release-tag", default=sync_ckpts.DEFAULT_RELEASE_TAG)
+        p.add_argument("--run-tag", help="Optional manifest run_tag for --push-release")
+
+    p_push = sub.add_parser(
+        "push", help="Generate kernel script and push to Kaggle background runner"
+    )
+    add_push_args(p_push)
+    p_push.set_defaults(func=cmd_push)
+
+    p_stat = sub.add_parser(
+        "status", help="Check execution status of a pushed Kaggle kernel"
+    )
+    p_stat.add_argument("--track", choices=tuple(BUILTIN_TRACKS.keys()))
+    p_stat.add_argument("--slug")
+    p_stat.add_argument("--username")
+    p_stat.set_defaults(func=cmd_status)
+
+    p_pull = sub.add_parser(
+        "pull",
+        help="Download finished Kaggle outputs, extract .pt + summaries, and delete .tar.gz",
+    )
+    add_pull_args(p_pull, include_target=True)
+    p_pull.set_defaults(func=cmd_pull)
+
+    p_run = sub.add_parser(
+        "run", help="One-shot push -> wait -> pull -> extract & clean up"
+    )
+    add_push_args(p_run)
+    add_pull_args(p_run, include_target=False)
+    p_run.set_defaults(func=cmd_run)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
