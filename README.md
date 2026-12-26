@@ -32,16 +32,29 @@
 | 담당 AI (과제 ID) | 핵심 책임 | 전담 경로 |
 |---|---|---|
 | **Claude (`S*`)** | 초고속 헤드리스 시뮬레이터, 문명 6 규칙 엔진, 합법 행동 마스크, L1 규칙 불변성 테스트, 속도 최적화 | `sim/`, `data/`, `tests/sim/` |
-| **6.3 아스트라 (`A*`)** | 강화학습 알고리즘(Action-Masked PPO), 가변 엔티티 신경망, 희소 보상 커리큘럼, **MAP-Elites + RL 하이브리드**, 병렬 롤아웃·연산 최적화 | `rl/`, `tests/rl/` |
-| **Gemini (`H*`)** | Claude↔아스트라 메인 소통 창구, 단일 인터페이스 계약 관리, `vic666idle` 자산 이식 & L2 실기 보정, `VIC-Classic` 기준선 어댑터, 인간 편향 감사, A/B 통계 검증 리포트 | `docs/`, `bridge/`, `eval/`, `tests/eval/` |
+| **6.3 아스트라 (`A*`)** | 강화학습 알고리즘(Action-Masked PPO), 가변 엔티티 신경망(`v1~v8`), 역방향 카운트다운·시대 릴레이 커리큘럼, **MAP-Elites + RL 하이브리드**, 병렬 롤아웃·연산 최적화 | `rl/`, `tests/rl/` |
+| **Gemini (`H*`)** | 1단계 원스톱 통합 감사·보고, 단일 인터페이스 계약 관리, **GitHub Actions CI · PR 자동 병합(`eval.gh_merge`) · 무브라우저 Kaggle 자동화(`eval.kaggle_runner`)**, `vic666idle` L2 보정 & `VIC-Classic` 기준선, 인간 편향 감사, A/B 통계 검증 | `docs/`, `bridge/`, `eval/`, `tests/eval/`, `.github/` |
 
 > **기술 스택**: `Python 3.12 + NumPy + PyTorch` + `JSON 규칙 테이블 분리` (3개 AI 최고 호환성 확보, 추후 병목 함수만 `Numba JIT` / `Rust(PyO3)`로 부분 가속)
+
+### 3.1. 3-AI 원스톱 자동화 협업 워크플로우 (유료 API 과금 0원)
+
+사용자의 수동 중계·병합·파일 정리 부담을 최소화하기 위해 전 과정을 CLI 및 CI 파이프라인으로 자동화했습니다([AGENTS.md §4](AGENTS.md) 참조).
+
+1. **1과제 = 1새 세션 독립 개발 (`docs/PROMPTS_PHASE*.md`)**: 장기 대화 토큰 누적을 막기 위해 **Claude(`S*`)** 와 **6.3 아스트라(`A*`)** 는 5항목 인수인계 블록만으로 새 세션에서 독립 개발·L1 검증을 마친 뒤 `main` 대상 Ready PR만 생성합니다(자체 병합 금지).
+2. **GitHub Actions 자동 L1 CI & PR 순차 자동 병합 (`.github/workflows/ci.yml`, `python -m eval.gh_merge`)**: PR마다 `ruff` 정적 검사, 디렉터리 소유권(`AGENTS.md §2`)·금지 자산(`§1.3`) 감사, 병렬 L1 테스트(`tests/eval`, `tests/sim`, `tests/rl`)가 자동 실행되며, **Gemini(`H*`)** 가 교차 감사 후 `A*`/`S*` → `H*` 순서로 자동 병합 및 로컬 `main` 동기화까지 수행합니다.
+3. **무브라우저 Kaggle 클라우드 실행 & 체크포인트 동기화 (`python -m eval.kaggle_runner`, `python -m eval.sync_ckpts`)**: 웹 브라우저 셀 복붙이나 수동 다운로드 없이 CLI로 백그라운드 커널 제출(`push`) → 상태 추적·완료 대기(`status` / `pull --wait`) → `.pt` 가중치 및 학습 요약 안전 추출 → GitHub Release(`ckpt-latest`) SHA-256 검증 동기화 → 대용량 `.tar.gz` 자동 삭제까지 일괄 처리합니다.
+4. **Gemini(`H*`) 1단계 원스톱 감사·보고 체제**: 다단계 모델 전환 대기 없이 단 1회 작업으로 **통합 감사(계약·FoW·인간 편향·L2/A/B) → PR 자동 병합 → 클라우드 산출물 회수 → 다음 단계 지시서 갱신 및 요약 보고서 브리핑**을 완료합니다.
 
 ---
 
 ## 4. 전체 로드맵 (0단계 → 최종 단계 총정리)
 
 > **실행 순서 원칙**: 선행 계약/보정이 필요한 구간은 **순차 실행**, 인터페이스 계약이 고정된 독립 모듈은 **3개 AI 병렬 실행**합니다.
+>
+> **현재 진행 요약 (`55단계 완료` · 최신 상태는 [docs/HANDOFF.md](docs/HANDOFF.md) 참조)**:
+> - `0~55단계` (`PR #1~#172`) 병합 완료: 고대·고전·중세 시뮬레이터 및 역방향 카운트다운 게이트 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 3연속 정복 돌파.
+> - [CONTRACT v0.6](docs/CONTRACT_v0.6.md) 장기 정복(`T120`)·평화 협정·충성도·쾌적도·전쟁 피로도(`b1~b5`, 20열 관측) 통합 완료 및 순차 역방향 커리큘럼(`k8 → k16 → k24 → k36 → k48 → T1`) 연결 진행 중.
 
 ### `[0단계 · 선행 · Gemini 완료]` 프로젝트 헌장 및 단일 인터페이스 계약 고정
 - **목표**: Claude와 아스트라가 서로 대기하지 않고 동시에 개발할 수 있도록 뼈대와 입출력 규격을 확정합니다.
@@ -76,14 +89,14 @@
 
 ## 5. 실행 환경 및 하드웨어 제약 (무API 원칙)
 
-- **기본 로컬 학습 환경 (1~2단계 100% 로컬 실행, 추가 API 비용 0원)**:
+- **기본 로컬 개발·검증·경량 학습 환경 (유료 LLM/클라우드 API 과금 0원)**:
   - CPU: AMD Ryzen 5 5600H (6코어 12스레드)
-  - GPU: NVIDIA GeForce RTX 3050 Laptop GPU (**전용 VRAM 4.0 GB**, CUDA 지원)
-  - RAM: 16 GB (사용 가능 15.4 GB — 학습 시 여유 RAM 확보 및 **전체 메모리 4 GB 이내 경량 설계** 준수)
-- **확장 클라우드 옵션 (3~4단계 대규모 수억 스텝 실험 시에만 선택, API 비용 없음)**:
-  1. **Kaggle Notebooks (무료 · 1순위)**: 주당 30시간 무료 GPU(T4×2 / P100), GitHub 클론 즉시 실행
-  2. **Google Colab**: PyTorch 기본 환경, Google Drive 체크포인트 연동
-  3. **Vast.ai / RunPod**: 대규모 야간 배치 필요 시에만 종량제 GPU 대여
+  - GPU: NVIDIA GeForce RTX 3050 Laptop GPU (**전용 VRAM 4.0 GB**, 상시 점유 `≤ 2.5 GB` / 실측 `~74~116 MiB`)
+  - RAM: 16 GB (**워커 + 롤아웃 버퍼 합산 `≤ 4.0 GB` 예산** 엄수 / 실측 `~1.6~2.1 GB`, 워커 내 `torch` 미임포트 강제)
+- **무료 클라우드 본학습·대규모 검증 옵션 (API 비용 0원 · CLI 자동 연동)**:
+  1. **Kaggle Notebooks (무료 · 주력)**: 경량 엔티티 신경망(`arch=v8`, `~194k params`) 특성상 대기열 없는 **무료 CPU-only (`4 vCPU`, 12시간 백그라운드, 2~3병렬)** 를 주력으로 활용하며 필요 시 주당 30시간 무료 GPU(`T4×2 / P100`) 병행 — `eval.kaggle_runner` & `eval.sync_ckpts`로 무브라우저 제출·회수·GitHub Release 체크포인트 동기화 자동화
+  2. **Google Colab**: PyTorch 기본 환경 보조 옵션 (2 vCPU)
+  3. **Vast.ai / RunPod**: 초대규모 야간 배치가 꼭 필요한 경우에만 선택적 GPU 대여
 
 ---
 
