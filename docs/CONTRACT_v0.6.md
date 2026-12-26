@@ -1,6 +1,6 @@
 # 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.6 — 장기 정복 · 외교 · 내정 옵트인 규격 통합)
 
-> **문서 상태**: 확정 (`v0.6` · `H58` 갱신 · `S44~S52` / `A45~A52` / `H51~H58` 기준 · 2026-12-26)  
+> **문서 상태**: 확정 (`v0.6` · `H60` 갱신 · `S44~S53` / `A45~A53` / `H51~H60` 기준 · 2026-12-26)  
 > **상속 기준**: [CONTRACT v0.4](CONTRACT_v0.4.md) (및 `v0.1.1` · `v0.2.1` · `v0.3.5`)의 기본 규칙·관측 번들(`nearest_14_10`, `cap_reserve_1`)·`deity 90/90` 지문을 **100% 그대로 계승**합니다.  
 > **기본값 100% 하위 호환**: 모든 `v0.6` 옵션은 **기본 꺼짐(`False` / `"sparse"` / `"all"` / `16열`)** 이며, 기본 실행 시 스냅샷 `contract_version`, `state_hash()`, `Gate-F/G/H/I` 드라이런 SHA-256이 `v0.4`와 바이트 동일합니다.
 
@@ -23,7 +23,7 @@
 | `b4` | `amenities=False` | `classical`/`medieval` (플레이어 도시 전용 `⚠️`) | 쾌적도 잉여 $A$에 따른 산출/성장 배율 (`food=1.0`, 양수 `growth=1.2/1.1`은 L2 재확인 `⚠️`) | `S50`·`S51` |
 | `b5` | `war_weariness=False` | `classical`/`medieval`, **`amenities=True` 필수** (플레이어 전용 `⚠️`) | 상대 주요 문명별 $W_i$, 감쇠, 강화 시 `-min(2000, W_i)`, **점령 도시 `4*N(pop)` 상한·우선 배분(`weary_at`)** | `S51`·`S52` |
 
-- **명시적 `T120` 확장 (`A51`·`A52`)**: `stage="medieval"` 기본 상한은 **`T80`** 유지. `rl.relay`·`rl.ppo`·`rl.eval_compare`에 `--max-turns 120`을 명시할 때만 `T120`으로 확장되며, T80/T120 풀 혼용은 거부됩니다.
+- **명시적 `T120` 확장 (`A51`~`A53` · `S53`)**: `stage="medieval"` 기본 상한은 **`T80`** 유지. `rl.relay`·`rl.ppo`·`rl.eval_compare`·`rl.run_gate` (`--max-turns 120` 또는 `--preset gate_t120`)·`sim.l2_runner` (`--stage medieval --max-turns 120`)에 명시할 때만 `T120`으로 확장되며, T80/T120 풀 및 재개 로그 혼용은 거부됩니다. (`sim.l2_runner`는 `v0.6` 플래그 미지정 시 기존 바이트 출력 100% 유지, 활성화 시 공개 화면 지표 `v06_options`·`l2_v06`만 내보내며 비공개 `yield_gap` 수치는 미노출.)
 - **결정론적 병렬 풀 생성 (`A52`)**: `rl.relay --jobs 1..64` (기본 `1`, 워커 내 `torch` 미임포트 보장, 오름차순 시드 결정론 유지) 및 `rl.run_gate --relay-jobs`.
 - **`CONTRACT v0.2` 문서 정정 메모**: `CONTRACT_v0.2.md` §2.2 L39의 `MONUMENT` / `BATH` 슬롯 설명 중 `BATH`의 쾌적도 `+1` 효과는 `amenities=True` 옵션에서만 적용됩니다.
 
@@ -52,6 +52,8 @@
 | `17` | `clip(loyalty_delta / 20.0, -1.5, 1.5)` (합계만 공개) | **`0.0` 고정 (FoW)** | 외국 행 `0.0` 엄수 |
 | `18` | `clip(amenity_surplus / 5.0, -2.0, 2.0)` (`amenities=False` 시 `0.0`) | **`0.0` 고정 (FoW)** | 자국 `[-2.0, 2.0]`, 외국 `0.0` |
 | `19` | `clip(city_weariness / 5.0, 0.0, 2.0)` (`war_weariness=False` 시 `0.0`) | 공개 외교 상태 `diplo` (`1.0` 전쟁 등) | 자국 `[0.0, 2.0]`, 외국 공개 `diplo` |
+
+- **상대 좌표 축 정의 명시 (`S53 §3` 감사 반영)**: `obs["cities"][:, 4]`는 `(city_r - focus_r) / 16.0` (행 오프셋 `rel_dr`), `obs["cities"][:, 5]`는 `(city_q - focus_q) / 16.0` (열 오프셋 `rel_dq`)입니다(`obs["units"][:, 9:11]`도 동일한 `(dr, dq)` 순서). 기존 `bridge/classic_policy.py` `_own_capital_rel_offset`의 축 역전은 `deity 90/90` 지문·`v0.6a~b5` 해시·기존 릴레이 풀 연속성 유지를 위해 기본 정책에서는 동결(`🔄 기준선 연속성 동결`)합니다.
 
 ---
 
