@@ -15,7 +15,7 @@ from pathlib import Path
 from .cli import positive_int
 from .log_summary import number, pool_totals, read_log
 from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS
-from .relay import parse_sim_args, v06_overrides
+from .relay import HORIZONS, parse_sim_args, v06_overrides
 from .rewards import default_bootstrap, validate_resume_objective
 
 PASS, FAIL, UNSEEN = "✅ 통과", "❌ 실패", "⬜ 미관측"
@@ -220,6 +220,19 @@ def gate_i(init_weights=None, train_size=32, val_size=16):
     )
 
 
+def gate_t120(init_weights=None, train_size=32, val_size=16):
+    return countdown_gate(
+        "t120",
+        "prince",
+        4700000,
+        72000000,
+        [("k8", 16, 0.50), ("k16", 32, 0.45), ("k24", 48, 0.35), ("k36", 72, 0.25)],
+        train_size,
+        val_size,
+        init_weights,
+    )
+
+
 def countdown_gate(
     base,
     difficulty,
@@ -234,6 +247,8 @@ def countdown_gate(
     tag = size_tag(base, train_size, val_size)
     scaled = tag != base
     contact_tag = "c15" if tag == "g20" else tag
+    keys = [label[1:] for label, _, _ in stages if label.startswith("k")]
+    countdown_only = len(keys) == len(stages)
     steps = []
     for split, n, seed in [
         ("tr", train_size, seed_start),
@@ -242,7 +257,9 @@ def countdown_gate(
         # Keep the seed bands separate even if a large search exhausts its budget.
         king = difficulty == "king"
         emperor = difficulty == "emperor"
-        if emperor:
+        if countdown_only:
+            cd_budget, contact_budget = max(1000, n * 20), None
+        elif emperor:
             cd_budget, contact_budget = max(n * 130, 4200), max(n * 30, 1000)
         elif king:
             cd_budget = contact_budget = max(n * 20, 600)
@@ -251,10 +268,10 @@ def countdown_gate(
             contact_budget = 10 * n
         else:
             cd_budget = contact_budget = None
-        pools = [(f"{tag}_{split}_cd", ["--turns-before-capture", "1,2,4,8"])]
+        pools = [(f"{tag}_{split}_cd", ["--turns-before-capture", ",".join(keys)])]
         if king or emperor:
             pools.append((f"{tag}_{split}_hp150", ["--max-known-hp", "150"]))
-        if not emperor or split == "va":
+        if not countdown_only and (not emperor or split == "va"):
             pools.extend(
                 [
                     (
@@ -302,6 +319,8 @@ def countdown_gate(
             "--eval-relay-pool",
             f"runs/{prefix}_va_{suffix}.jsonl",
         ]
+        if countdown_only:
+            args += ["--relay-ratio", "1.0"]
         if previous:
             prior_name, prior_pool = previous
             args += [
@@ -573,6 +592,17 @@ def execute(steps, opts, emit, stamp):
                         "Use positive target --updates and let run_gate manage --resume"
                     )
                 rows = list(read_log(log)) if log.is_file() and not opts.force else []
+                if rows and "--stage" in args and option(args, "--stage") == "medieval":
+                    default = HORIZONS["medieval"]
+                    limit = (
+                        int(option(args, "--max-turns"))
+                        if "--max-turns" in args
+                        else default
+                    )
+                    if rows[-1].get("max_turns", default) != limit:
+                        raise ValueError(
+                            "Resume requires matching max_turns. Use a new --run-tag"
+                        )
                 # Even completed stages can supply weights to the next seed run.
                 if (
                     rows
@@ -712,7 +742,9 @@ def execute(steps, opts, emit, stamp):
                     (
                         "--handover-weights",
                         opts.handover_weights
-                        if opts.gae_lambda_mode != "step" or opts.gae_lambda is not None
+                        if opts.gae_lambda_mode != "step"
+                        or opts.gae_lambda is not None
+                        or opts.max_turns
                         else None,
                     ),
                     ("--entropy-coef", opts.entropy_coef),
@@ -849,6 +881,7 @@ def main(argv=None):
     parser.add_argument("--workers", type=int, choices=range(1, 65))
     parser.add_argument("--envs-per-worker", type=positive_int)
     parser.add_argument("--relay-jobs", type=int, choices=range(1, 65))
+    parser.add_argument("--max-turns", type=int, choices=[120], default=None)
     parser.add_argument("--eval-jobs", type=positive_int)
     parser.add_argument(
         "--eval-interval", type=positive_int, help="PPO updates between evaluations"
@@ -862,7 +895,14 @@ def main(argv=None):
         "--no-amp", action="store_true", help="Remove --amp from PPO commands"
     )
     src = parser.add_mutually_exclusive_group(required=True)
-    src.add_argument("--preset", choices=["gate_f", "gate_g", "gate_h", "gate_i"])
+    presets = {
+        "gate_f": gate_f,
+        "gate_g": gate_g,
+        "gate_h": gate_h,
+        "gate_i": gate_i,
+        "gate_t120": gate_t120,
+    }
+    src.add_argument("--preset", choices=list(presets))
     src.add_argument("--config", type=Path)
     parser.add_argument(
         "--train-size", type=int, default=32, help="Training snapshots per preset pool"
@@ -875,7 +915,8 @@ def main(argv=None):
     )
     parser.add_argument(
         "--start-from-step",
-        help="Skip all earlier steps and require the preceding PPO checkpoint",
+        help="Skip earlier steps and require the preceding PPO checkpoint. "
+        "gate_t120 also prepares missing pools for a PPO start unless using --force.",
     )
     parser.add_argument(
         "--eval-policy",
@@ -914,7 +955,7 @@ def main(argv=None):
     parser.add_argument(
         "--init-weights",
         type=Path,
-        help="Initial weights for Gate-G/H/I k1 or the selected PPO start step",
+        help="Initial weights for Gate-G/H/I k1, gate_t120 k8 or the selected PPO start step",
     )
     parser.add_argument(
         "--min-stage-updates",
@@ -961,6 +1002,10 @@ def main(argv=None):
     opts = parse_sim_args(parser, argv)
     opts.v06 = v06_overrides(opts.v06)
     opts.sim_flags = []
+    if opts.preset == "gate_t120":
+        opts.max_turns = 120
+    if opts.max_turns is not None:
+        opts.sim_flags.extend(["--max-turns", str(opts.max_turns)])
     if opts.obs_cities_columns != 16:
         opts.sim_flags.extend(["--obs-cities-columns", str(opts.obs_cities_columns)])
     for key, value in opts.v06.items():
@@ -1006,15 +1051,12 @@ def main(argv=None):
     for flag, value in (("--lr", opts.lr), ("--lr-max", opts.lr_max)):
         if value is not None and (not math.isfinite(value) or value <= 0):
             parser.error(f"{flag} must be finite and positive")
-    if opts.init_weights and opts.preset not in ("gate_g", "gate_h", "gate_i"):
-        parser.error("--init-weights requires --preset gate_g, gate_h or gate_i")
+    if opts.init_weights and opts.preset in (None, "gate_f"):
+        parser.error(
+            "--init-weights requires --preset gate_g, gate_h, gate_i or gate_t120"
+        )
     if opts.preset:
-        builder = {
-            "gate_f": gate_f,
-            "gate_g": gate_g,
-            "gate_h": gate_h,
-            "gate_i": gate_i,
-        }[opts.preset]
+        builder = presets[opts.preset]
         kwargs = {"init_weights": opts.init_weights} if opts.init_weights else {}
         steps = builder(train_size=opts.train_size, val_size=opts.val_size, **kwargs)
     else:
@@ -1028,13 +1070,28 @@ def main(argv=None):
         for s in steps
     ):
         parser.error("Expected steps with module relay or ppo and an args list")
+    if opts.max_turns is not None:
+        for step in steps:
+            args = step["args"]
+            if "--stage" not in args or option(args, "--stage") != "medieval":
+                raise ValueError("--max-turns requires medieval on every step")
+            if any(arg.split("=", 1)[0] == "--max-turns" for arg in args):
+                raise ValueError("Specify --max-turns only once, at the gate level")
     if opts.run_tag is not None:
         tag_outputs(steps, opts.run_tag)
     if opts.handover_weights == "latest":
         use_latest_weights(steps)
     if opts.start_from_step is not None:
         checkpoint = "latest.pt" if opts.handover_weights == "latest" else "best_ppo.pt"
-        steps = start_at(steps, opts.start_from_step, opts.init_weights, checkpoint)
+        selected = start_at(steps, opts.start_from_step, opts.init_weights, checkpoint)
+        if (
+            opts.preset == "gate_t120"
+            and selected[0]["module"] == "ppo"
+            and not opts.force
+        ):
+            # A standalone k8 checkpoint need not come with T120 pools.
+            selected = [s for s in steps if s["module"] == "relay"] + selected
+        steps = selected
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if opts.dry_run:
         execute(steps, opts, print, stamp)
