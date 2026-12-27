@@ -155,6 +155,12 @@ LEGACY_OBS_LAYOUTS: dict[str, str] = {
 # ``env.config`` only when it is not the default.
 OBS_CITIES_COLUMNS = (16, 20)
 DEFAULT_OBS_CITIES_COLUMNS = 16
+# S57 (S56 §4, plan A): number of ``obs["units"]`` columns. 16 (the default) is the CONTRACT table; 18 appends 16
+# ``is_city_state`` and 17 ``diplo`` (the definition of city column 19: 1 at war, -(turns left) / 10 in a truce, else
+# 0; major civs only). Only the rows of currently visible units exist, so nothing new is remembered or revealed. A
+# display option exactly like ``obs_cities_columns``.
+OBS_UNITS_COLUMNS = (16, 18)
+DEFAULT_OBS_UNITS_COLUMNS = 16
 
 # never in a snapshot / hash
 _NOT_STATE_CONFIG = (
@@ -162,6 +168,7 @@ _NOT_STATE_CONFIG = (
     "obs_units_layout",
     "obs_cities_layout",
     "obs_cities_columns",
+    "obs_units_columns",
 )
 
 # the default (16-column) observation; ``env.observation_space`` is the one of a given env
@@ -179,9 +186,14 @@ OBS_SPEC: dict[str, tuple[tuple[int, ...], Any]] = {
 
 def obs_spec(
     cities_columns: int = DEFAULT_OBS_CITIES_COLUMNS,
+    units_columns: int = DEFAULT_OBS_UNITS_COLUMNS,
 ) -> dict[str, tuple[tuple[int, ...], Any]]:
-    """``OBS_SPEC`` for ``obs_cities_columns=cities_columns``."""
-    return {**OBS_SPEC, "cities": ((8, int(cities_columns)), np.float32)}
+    """``OBS_SPEC`` for ``obs_cities_columns=cities_columns`` and ``obs_units_columns=units_columns``."""
+    return {
+        **OBS_SPEC,
+        "cities": ((8, int(cities_columns)), np.float32),
+        "units": ((24, int(units_columns)), np.float32),
+    }
 
 
 _ARRAY_FIELDS = (
@@ -353,6 +365,19 @@ class Civ6EraEnv:
             cfg["obs_cities_columns"] = (
                 self.obs_cities_columns
             )  # never in a snapshot / state_hash()
+        ucol = cfg.pop("obs_units_columns", DEFAULT_OBS_UNITS_COLUMNS)
+        if (
+            isinstance(ucol, (bool, np.bool_))
+            or not isinstance(ucol, (int, np.integer))
+            or ucol not in OBS_UNITS_COLUMNS
+        ):
+            raise ValueError(
+                f"Unknown obs_units_columns {ucol!r} (expected one of {OBS_UNITS_COLUMNS})"
+            )
+        self.obs_units_columns = int(ucol)
+        # S57: like obs_cities_columns, in env.config only when it is not the default
+        if self.obs_units_columns != DEFAULT_OBS_UNITS_COLUMNS:
+            cfg["obs_units_columns"] = self.obs_units_columns
         self.config = cfg
         self.stage = cfg["stage"]
         self.classical = self.stage in (
@@ -386,8 +411,8 @@ class Civ6EraEnv:
 
     @property
     def observation_space(self) -> dict[str, tuple[tuple[int, ...], Any]]:
-        """S49: ``{key: (shape, dtype)}`` of this env's observations (``OBS_SPEC`` unless 20 columns are chosen)."""
-        return obs_spec(self.obs_cities_columns)
+        """S49: ``{key: (shape, dtype)}`` of this env's observations (``OBS_SPEC`` unless wider rows are chosen)."""
+        return obs_spec(self.obs_cities_columns, self.obs_units_columns)
 
     # ================================================================= API
     def reset(
@@ -1063,6 +1088,18 @@ class Civ6EraEnv:
         buf[1:] *= buf[0]
         return buf.transpose(1, 2, 0).copy()
 
+    def _diplo_value(self, owner: int) -> float:
+        """The player's own diplomatic state with major civ ``owner`` (city column 19, unit column 17): 1 at war,
+        -(turns left) / 10 in a truce, else 0 (also for the player, city-states and barbarians)."""
+        w = self._w()
+        if 1 <= owner < w.n_major:
+            pl = w.players[owner]
+            if pl["at_war"]:
+                return 1.0
+            if w._in_truce(pl):
+                return -(pl["truce_until"] - w.turn) / 10.0
+        return 0.0
+
     def city_extra_features(
         self,
         *,
@@ -1103,14 +1140,7 @@ class Civ6EraEnv:
                     / 5.0,
                 )
             return f
-        diplo = 0.0
-        if 1 <= owner < w.n_major:
-            pl = w.players[owner]
-            if pl["at_war"]:
-                diplo = 1.0
-            elif w._in_truce(pl):
-                diplo = -(pl["truce_until"] - w.turn) / 10.0
-        return [0.0, 0.0, 0.0, diplo]
+        return [0.0, 0.0, 0.0, self._diplo_value(owner)]
 
     def _obs_cities(self, cr: int, cc: int) -> tuple[np.ndarray, np.ndarray]:
         w = self._w()
@@ -1219,7 +1249,8 @@ class Civ6EraEnv:
 
     def _obs_units(self, cr: int, cc: int) -> tuple[np.ndarray, np.ndarray]:
         w = self._w()
-        arr = np.zeros((self.MAX_UNITS, 16), dtype=np.float32)
+        wide = self.obs_units_columns != 16
+        arr = np.zeros((self.MAX_UNITS, self.obs_units_columns), dtype=np.float32)
         msk = np.zeros(self.MAX_UNITS, dtype=np.bool_)
         own_d = w.units_of(PLAYER)
         units = w.units
@@ -1287,8 +1318,11 @@ class Civ6EraEnv:
                 1.0 if (it_mil[ut] and lvl < nth and u["xp"] >= th[lvl]) else 0.0,
             ]  # == World.can_promote(u)
             row[2 + it_class[ut]] = 1.0
+            if wide:
+                row += [0.0, 0.0]
             rows.append(row)
         barb = w.BARB
+        extra: dict[int, list[float]] = {}  # S57: columns 16.. by owner
         for _, _, u in foreign[: cap - len(rows)]:
             ut = u["type"]
             row = [
@@ -1310,6 +1344,12 @@ class Civ6EraEnv:
                 0.0,
             ]  # public base strength only
             row[2 + it_class[ut]] = 1.0
+            if wide:
+                pid = u["owner"]
+                if pid not in extra:
+                    is_cs = 1.0 if w.n_major <= pid < barb else 0.0
+                    extra[pid] = [is_cs, self._diplo_value(pid)]
+                row += extra[pid]
             rows.append(row)
         n = len(rows)
         if n:
