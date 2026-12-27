@@ -113,6 +113,7 @@ def test_contract_checker_v02_allows_slots_92_to_95_and_checks_v02_metrics() -> 
     assert validate_info(info_v02, episode_done=True, contract_version="0.2") == []
     assert validate_info(info_v02, episode_done=True, contract_version="0.4") == []
     assert validate_info(info_v02, episode_done=True, contract_version="0.6") == []
+    assert validate_info(info_v02, episode_done=True, contract_version="0.7") == []
 
 
 def test_contract_checker_v06_cities_columns_20_fow() -> None:
@@ -148,4 +149,91 @@ def test_contract_checker_v06_cities_columns_20_fow() -> None:
     assert any(
         "Unsupported cities_columns" in e
         for e in validate_observation(obs, contract_version="0.6", cities_columns=18)
+    )
+
+
+def test_contract_checker_v07_units_columns_18_and_combined_20c() -> None:
+    obs = _blank_obs(phase=5)
+    obs["action_mask"][0] = True
+    obs["cities"] = np.zeros((8, 20), dtype=np.float32)
+    obs["units"] = np.zeros((24, 18), dtype=np.float32)
+    # Row 0: own unit (cols 16..17 must be 0.0)
+    obs["units_mask"][0] = True
+    obs["units"][0, 1] = 1.0
+    # Row 1: barbarian unit (cols 16..17 must be 0.0)
+    obs["units_mask"][1] = True
+    obs["units"][1, 1] = -1.0
+    # Row 2: city-state unit (col 16 = 1.0, col 17 = 0.0)
+    obs["units_mask"][2] = True
+    obs["units"][2, 1] = -0.5
+    obs["units"][2, 16] = 1.0
+    # Row 3: major civ unit at war (col 16 = 0.0, col 17 = 1.0)
+    obs["units_mask"][3] = True
+    obs["units"][3, 1] = -0.5
+    obs["units"][3, 17] = 1.0
+    # Row 4: major civ unit in truce (col 16 = 0.0, col 17 = -0.7)
+    obs["units_mask"][4] = True
+    obs["units"][4, 1] = -0.5
+    obs["units"][4, 17] = -0.7
+    assert (
+        validate_observation(
+            obs, contract_version="0.7", cities_columns=20, units_columns=18
+        )
+        == []
+    )
+
+    # Reject non-zero on own unit
+    obs["units"][0, 17] = 1.0
+    assert any(
+        "own/barb" in e
+        for e in validate_observation(
+            obs, contract_version="0.7", cities_columns=20, units_columns=18
+        )
+    )
+    obs["units"][0, 17] = 0.0
+
+    # Reject non-zero diplo on city-state unit
+    obs["units"][2, 17] = 1.0
+    assert any(
+        "city-state" in e
+        for e in validate_observation(
+            obs, contract_version="0.7", cities_columns=20, units_columns=18
+        )
+    )
+    obs["units"][2, 17] = 0.0
+
+    # Reject non-binary is_city_state
+    obs["units"][3, 16] = 0.5
+    assert any(
+        "is_city_state" in e
+        for e in validate_observation(
+            obs, contract_version="0.7", cities_columns=20, units_columns=18
+        )
+    )
+    obs["units"][3, 16] = 0.0
+
+    # Reject invalid major-civ diplo value
+    obs["units"][3, 17] = 0.5
+    assert any(
+        "major-civ diplo" in e
+        for e in validate_observation(
+            obs, contract_version="0.7", cities_columns=20, units_columns=18
+        )
+    )
+    obs["units"][3, 17] = 1.0
+
+    # Reject non-zero on padding row
+    obs["units"][23, 16] = 1.0
+    assert any(
+        "padding" in e
+        for e in validate_observation(
+            obs, contract_version="0.7", cities_columns=20, units_columns=18
+        )
+    )
+    obs["units"][23, 16] = 0.0
+
+    # Reject unsupported units_columns
+    assert any(
+        "Unsupported units_columns" in e
+        for e in validate_observation(obs, contract_version="0.7", units_columns=20)
     )

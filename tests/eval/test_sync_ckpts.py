@@ -226,6 +226,7 @@ def test_kaggle_eval_v06_passthrough_opt_in(
     assert "--amenities" not in out_default
     assert "--war-weariness" not in out_default
     assert "--max-turns" not in out_default
+    assert "--obs-units-columns" not in out_default
     assert "--obs-cities-columns" not in out_default
     assert "--victory-capitals" not in out_default
 
@@ -251,6 +252,8 @@ def test_kaggle_eval_v06_passthrough_opt_in(
                 "--war-weariness",
                 "--max-turns",
                 "120",
+                "--obs-units-columns",
+                "18",
                 "--obs-cities-columns",
                 "20",
                 "--dry-run",
@@ -270,6 +273,7 @@ def test_kaggle_eval_v06_passthrough_opt_in(
         "--amenities",
         "--war-weariness",
         "--max-turns 120",
+        "--obs-units-columns 18",
         "--obs-cities-columns 20",
     ):
         assert flag in out_v06
