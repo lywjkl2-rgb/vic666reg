@@ -1,28 +1,28 @@
 # 진행 상황 및 인수인계 (docs/HANDOFF.md)
 
-[프로젝트 개요 및 전체 로드맵](../README.md) · [협업 헌장](../AGENTS.md) · [아키텍처](ARCHITECTURE.md) · [계약서 v0.2.1](CONTRACT_v0.2.md) · [계약서 v0.3.5](CONTRACT_v0.3.md) · [계약서 v0.4](CONTRACT_v0.4.md) · [계약서 v0.6](CONTRACT_v0.6.md) · **[계약서 v0.7](CONTRACT_v0.7.md)** · **[Kaggle 가이드](KAGGLE_GUIDE.md)** · **[62단계 프롬프트](PROMPTS_PHASE62.md)** · [로컬 GPU 가이드](LOCAL_RTX3050_GUIDE.md)
+[프로젝트 개요 및 전체 로드맵](../README.md) · [협업 헌장](../AGENTS.md) · [아키텍처](ARCHITECTURE.md) · [계약서 v0.2.1](CONTRACT_v0.2.md) · [계약서 v0.3.5](CONTRACT_v0.3.md) · [계약서 v0.4](CONTRACT_v0.4.md) · [계약서 v0.6](CONTRACT_v0.6.md) · **[계약서 v0.7](CONTRACT_v0.7.md)** · **[Kaggle 가이드](KAGGLE_GUIDE.md)** · **[63단계 프롬프트](PROMPTS_PHASE63.md)** · [로컬 GPU 가이드](LOCAL_RTX3050_GUIDE.md)
 
 ---
 
-## 1. 현재 단계: **61단계 원스톱 감사·병합 완료 (`A59 #189` · `S59 #190` ✅) · `B-10`에서 거북이 `PASS` 치유(`32.5%→10.7%`)·정찰 복구(`55.5%→71.9%`) 및 최종 병목 규명(`pWarW = 0 vs 교사 34`, AI 선포전은 이미 `15 == 15` 동급!)** → **Kaggle `B-11` (`prince b1` `draw_penalty -0.40` + `A59` 선정·`best_conquest.pt`) ∥ `B-11b` (`S59` 1순위 `prince b1~b5` 풀규칙 + `18u+20c` `b9_t1` 출발) 투입 & 62단계(`S60` `pre-war` 기회·`king` 풀 진단 ∥ `A60` 순수 상태 `--target pre_war_countdown`)** 진행!
+## 1. 현재 단계: **62단계 원스톱 감사·병합 완료 (`A60 #192` · `S60 #193` ✅) · 역사적 더블 돌파! `B-11` 128시드 `34/128 (26.6%, +0.1875)`로 `VIC-Classic` 압승($p=0.0004$)·인간 정복 교사와 통계적 동급($p=0.451$!) + `B-11b` 풀규칙 `b1~b5 + 18u+20c` 사상 최초 `18/128 (+0.1016, p=0.0016)` 돌파!** → **Kaggle `B-12` (`b11_t1` 연장 + `A60 pw1`, 교사 역전 도전!) ∥ `B-12b` (`b11_t1` → 풀규칙 `b1~b5 + 18u+20c` `dp -0.40`) 투입 & 63단계(`S61` `B-11` 파격 전략 해부·`king` 5% 관문 검증 ∥ `A61` `pre_war_countdown k=0`·`king T120` 대비)** 진행!
 
 | 단계 | 과제 ID | 담당 | 작업 요약 | 실행 순서 | 상태 |
 |---|---|---|---|---|---|
-| **0~60단계** | `H00~H66` | 3-AI | `Gate-G/H/I` 3연속 돌파, `CONTRACT v0.7` 확정, **`B-9` (`b9_t1`) 128시드 최초 양수 `+0.0547` ($p=0.023$ ✅)**, `A58` 어닐링·`S58` 해부기·`gh_merge ship/intake`, PR #1~#188 병합 완료 | 완료 | ✅ 통과 |
-| **클라우드 A/B** | `B-10` (`b9_t1` 16열) ∥ `B-10b` (`b6_k48` `18u+20c`) | **Gemini / Kaggle 무료** | **`B-10`**: `draw_penalty -0.25`로 **`PASS 32.5% → 10.7%` 격감 · 적 도시 발견 `55.5% → 71.9%` 복구 · 생존 `93.0%` 유지**(`13/128`, `+0.0312`, `VIC-Random` 대비 $p=0.0002$ ✅) + **`pWarW = 0` vs `aWarW = 13~15` (교사 `aWarW=15`와 이미 동급!)** 핵심 병목 규명! `B-10b`는 `A59` 부재로 `u10 (conq 16%)`이 `u35 (conq 3%)` 거북이에게 덮어쓰기됨 → `A59`로 영구 해결. `ckpt-b10` 동기화 완료 | **`B-11` ∥ `B-11b` (`A59` 적용 + 풀 `b1~b5` 진입)** | ✅ 통과 (`B-10` 진단) / ⚠️ 확인 필요 (`B-10b`) |
-| **61단계** | `A59` | **6.3 아스트라** | 옵트인 `--eval-score-mode draw_penalty` (거북이 `-0.25` 감점 선정 + 동점 시 정복률 우선) + `--save-best-conquest` (`best_conquest.pt`) + `eval_compare --ppo-checkpoint best_conquest.pt` (`492 passed`, PR #189 자동 병합) | 완료 | ✅ 통과 |
-| **61단계** | `S59` | **Claude** | `sim/t1_anatomy.py` 다중 체크포인트 라벨 구분 + 충성도 상실 분해 + `king T120` 진단(`prince` 충성도 상실 100% 점령 비수도·주둔으로 불가, `b9_t1`은 `b1~b5`에서 `15→13승` 선방 vs `king` `1/64` → **`B-11` 1순위 `prince b1~b5`** 권고, 규칙 무변경, PR #190 자동 병합) | 완료 | ✅ 통과 |
-| **61단계-마감** | `H67` | **Gemini** | `B-10`/`B-10b` 128시드+32시드 해부 통합 분석 + `eval/gh_merge.py` `ship --sync-checkpoints` 보강 + `eval/kaggle_runner.py` `best_conquest.pt` 자동 추출 및 **`b11` / `b11b`** 추가 + [PROMPTS_PHASE62.md](PROMPTS_PHASE62.md) | **1회 일괄 자동 병합 적용** | ✅ 통과 |
-| **클라우드 A/B** | `B-11` (`prince b1` `dp -0.40`) ∥ `B-11b` (**풀 `prince b1~b5` + `18u+20c`**) | **Gemini / Kaggle 무료** | 양쪽 모두 **`b9_t1` 출발 + `A59` (`--eval-score-mode draw_penalty --save-best-conquest`) + `A58` 선형 어닐링** · `best_ppo.pt`와 `best_conquest.pt` 동시 128시드 평가 + `S59` 라벨 해부 | **무브라우저 자동 가동 중** | ⬜ 미관측 |
-| **62단계** | `S60` | **Claude** | 읽기 전용 `sim/t1_anatomy.py` `pre-war` 기회·행동 `93` 확률 진단 추가 + `b9_t1`/`b10_best` 평화 병목 실측 + `king T120 b1` 풀 수확률 진단(규칙 무변경) | **새 Claude 채팅 (병렬 1)** | ⬜ 미관측 |
-| **62단계** | `A60` | **6.3 아스트라** | `pWarW = 0 vs 34` 돌파용 순수 상태 커리큘럼 `rl/relay.py --target pre_war_countdown` (개전 직전 평화 스냅샷만 저장, 행동 모방 0%) + `rl/ppo.py` 혼합 검증 | **새 Codex 채팅 (병렬 2)** | ⬜ 미관측 |
+| **0~61단계** | `H00~H67` | 3-AI | `Gate-G/H/I` 3연속 돌파, `CONTRACT v0.7` 확정, `B-9` (`+0.0547`)·`B-10` 거북이 치유, `A59` 거북이 차단 선정·`S59` 충성도/`king` 진단, PR #1~#191 병합 완료 | 완료 | ✅ 통과 |
+| **클라우드 대돌파** | `B-11` (`prince b1` `dp -0.40` + `A59`) ∥ `B-11b` (**풀 `prince b1~b5` + `18u+20c`**) | **Gemini / Kaggle 무료** | **`B-11` (`b11_t1`) 128시드 사상 최고 `34/128 (26.6%, +0.1875, 생존 92.2%)`** 달성 — **`VIC-Classic` $p=0.0004$ 압승, `b9_t1` 대비 $p=0.032$ 유의 상승, 인간 정복 교사(`+0.2500`)와 통계적 동급($p=0.451$!), AI 선포전 승수는 교사의 2.3배(`34 vs 15`)**, `u80` 끝까지 상승 중! **`B-11b` (`b11b_t1`)도 풀규칙 `b1~b5 + 18u+20c`에서 `18/128 (14.1%, +0.1016, 생존 96.1%)`로 `VIC-Classic` $p=0.0016$ 압승!** `ckpt-b11` 동기화 완료 | **`B-12` ∥ `B-12b` (교사 역전 + 풀규칙 `dp -0.40`)** | ✅ 통과 (더블 신기록!) |
+| **62단계** | `A60` | **6.3 아스트라** | 순수 평화 상태 커리큘럼 `rl/relay.py --target pre_war_countdown` (`--turns-before-war`, 행동 미저장, `--jobs` 바이트 결정론) + `rl/ppo.py` 다중 풀 혼합 + `rl/run_gate.py --t1-pre-war-k` (`504 passed`, PR #192 자동 병합) | 완료 | ✅ 통과 |
+| **62단계** | `S60` | **Claude** | 읽기 전용 `sim/t1_anatomy.py` `pre_war` 기회·$P(93)$ 진단 + `king T120 b1` 풀 수확률 512시드 실측(`king k48 6.8% → max_seeds 3200`, `pre_war k=1 10.2%`, **`k=0` 시 30.5% 3배 점프** 제안, 규칙 무변경, `71 passed`, PR #193 자동 병합) | 완료 | ✅ 통과 |
+| **62단계-마감** | `H68` | **Gemini** | `B-11`/`B-11b` 128시드 + 4종 해부 통합 분석 + `ckpt-b11` Release 업로드 + `eval/kaggle_runner.py` **`b12` (`b11_t1` + `pw1` 교사 역전 도전) / `b12b` (`b11_t1` → 풀규칙 `b1~b5` `dp -0.40`)** 추가 + [PROMPTS_PHASE63.md](PROMPTS_PHASE63.md) | **1회 일괄 자동 병합 적용** | ✅ 통과 |
+| **클라우드 A/B** | `B-12` (`b11_t1` + `pw1`) ∥ `B-12b` (`b11_t1` → 풀 `b1~b5` `dp -0.40`) | **Gemini / Kaggle 무료** | **`B-12`**: `u80` 상승세인 `b11_t1` (`34/128`) 연장 + `A60 pw1` (`max-seeds 3000`) 혼합으로 **교사(`49/128`, `+0.2500`) 역전 도전** · **`B-12b`**: `b11_t1` 무손실 `18u+20c` 확장 + `B-11` 우승 레시피(`dp -0.40`, `ent 0.001`)로 풀규칙 `b1~b5` `30+승` 도전 | **무브라우저 자동 가동 중** | ⬜ 미관측 |
+| **63단계** | `S61` | **Claude** | 읽기 전용 **`B-11` (`34/128`) 자생 파격 전략 해부 + `king T120` 5% 진입 관문 검증** + `b11_t1` `prince b1~b5` 제로샷 비교(규칙 무변경) | **새 Claude 채팅 (병렬 1)** | ⬜ 미관측 |
+| **63단계** | `A61` | **6.3 아스트라** | `S60 §3.2` 최우선 권고 `pre_war_countdown k=0` 지원(수확률 3배!) + `king T120` `run_gate` `max_seeds` 자동 보정 | **새 Codex 채팅 (병렬 2)** | ⬜ 미관측 |
 
 ---
 
-## 2. 다음 실행 순서 (`H67` 원스톱 자동화 · 일괄 `intake`/`ship` 최소 승인)
+## 2. 다음 실행 순서 (`H68` 원스톱 자동화 · 일괄 `intake`/`ship` 최소 승인)
 
-1. **`[62단계 병렬 · S60 ∥ A60]`**: [docs/PROMPTS_PHASE62.md](docs/PROMPTS_PHASE62.md)의 단일 복붙 블록 2개를 새 Claude(`S60`)·새 Codex(`A60`) 채팅창에 각각 전달합니다.
-2. **`[62단계 + Kaggle B-11/B-11b 원스톱 마감]`**: `S60`·`A60` PR이 올라오고 Kaggle `B-11`·`B-11b`(약 2.5~3시간 소요)가 끝날 즈음 **"확인하고 다음 단계 진행해"** 한 마디만 주세요.
+1. **`[63단계 병렬 · S61 ∥ A61]`**: [docs/PROMPTS_PHASE63.md](docs/PROMPTS_PHASE63.md)의 단일 복붙 블록 2개를 새 Claude(`S61`)·새 Codex(`A61`) 채팅창에 각각 전달합니다.
+2. **`[63단계 + Kaggle B-12/B-12b 원스톱 마감]`**: `S61`·`A61` PR이 올라오고 Kaggle `B-12`·`B-12b`(약 2.5~3시간 소요)가 끝날 즈음 **"확인하고 다음 단계 진행해줘"** 한 마디만 주세요.
 
 ---
 

@@ -192,6 +192,30 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--eval-score-mode draw_penalty --save-best-conquest" in b11b_script
     assert "--release-tag ckpt-b9 --aliases b9_t1" in b11b_script
 
+    rc_b12 = kaggle_runner.main(
+        ["push", "--track", "b12", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b12 == 0
+    b12_script = (jobs_dir / "vic666-b12-v06ab1-t1-pw1cont" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--target pre_war_countdown" in b12_script
+    assert "--turns-before-war 1 --max-seeds 3000" in b12_script
+    assert "--release-tag ckpt-b11 --aliases b11_t1" in b12_script
+    assert "b12_eval128.json" in b12_script
+
+    rc_b12b = kaggle_runner.main(
+        ["push", "--track", "b12b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b12b == 0
+    b12b_script = (
+        jobs_dir / "vic666-b12b-v06b5-t1-dp40u18c20" / "script.py"
+    ).read_text(encoding="utf-8")
+    assert "--draw-penalty -0.40 --eval-score-mode draw_penalty" in b12b_script
+    assert "--peace-treaty --loyalty --amenities --war-weariness" in b12b_script
+    assert "--release-tag ckpt-b11 --aliases b11_t1,b11b_t1" in b12b_script
+    assert "b12b_eval128.json" in b12b_script
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())

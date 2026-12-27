@@ -52,9 +52,10 @@
 
 > **실행 순서 원칙**: 선행 계약/보정이 필요한 구간은 **순차 실행**, 인터페이스 계약이 고정된 독립 모듈은 **3개 AI 병렬 실행**합니다.
 >
-> **현재 진행 요약 (`61단계 완료` · 최신 상태는 [docs/HANDOFF.md](docs/HANDOFF.md) 참조)**:
-> - `0~61단계` (`PR #1~#191`) 병합 완료: 고대·고전·중세 시뮬레이터, **`Gate-G/H/I` 3연속 정복 돌파**, **`CONTRACT v0.7`** 확정, **`A59` 거북이 차단 평가·`best_conquest.pt`**, **`S59` 충성도·`king T120` 진단** 통합 완료.
-> - **`B-9` (`b9_t1`) 128시드 양수 신기록 `+0.0547` ($p=0.023$ ✅)** 에 이어, **`B-10`** 에서 `draw_penalty -0.25`로 `PASS 32.5% → 10.7%` 격감·정찰 복구(`71.9%`)를 입증하고 **AI 선포전은 이미 교사(`15/128`)와 동급이며 남은 격차 100%가 자발 선포(`pWarW`: 0 vs 34)** 임을 규명! 현재 **`B-11` (`prince b1` `dp -0.40` + `A59` 선정) ∥ `B-11b` (풀 `prince b1~b5` + `18u+20c` `b9_t1` 출발)** 가동 중.
+> **현재 진행 요약 (`62단계 완료 — 역사적 더블 돌파!!` · 최신 상태는 [docs/HANDOFF.md](docs/HANDOFF.md) 참조)**:
+> - `0~62단계` (`PR #1~#194`) 병합 완료: 고대·고전·중세 시뮬레이터, **`Gate-G/H/I` 3연속 정복 돌파**, **`CONTRACT v0.7`** 확정, **`A60` 순수 상태 `pre_war_countdown`** 및 **`S60` 평화 개전·`king` 풀 수확률 진단** 통합 완료.
+> - **🏆 `B-11` (`b11_t1`) 128시드 미학습 순수 `T1 → T120` 대기록 `34/128 (26.6%, 피트니스 +0.1875, 생존 92.2%)`** 달성! **인간 정석 `VIC-Classic`을 $p=0.0004$로 압승**하고 **인간 정복 교사(`+0.2500`)와 통계적 동급($p=0.451$!)** 에 도달했으며, AI 선포전 승수는 교사의 **2.3배(`34 vs 15`)** 입니다.
+> - **🏆 `B-11b` (`b11b_t1`) 풀규칙 `prince b1~b5 + 18u+20c` 사상 최초 `18/128 (14.1%, +0.1016, 생존 96.1%)`으로 `VIC-Classic` $p=0.0016$ 압승!** 현재 **`B-12` (`b11_t1` 연장 + `A60 pw1`, 교사 역전 도전!) ∥ `B-12b` (`b11_t1` → 풀규칙 `b1~b5` `dp -0.40`)** 가동 중.
 
 ### `[0단계 · 선행 · Gemini 완료]` 프로젝트 헌장 및 단일 인터페이스 계약 고정
 - **목표**: Claude와 아스트라가 서로 대기하지 않고 동시에 개발할 수 있도록 뼈대와 입출력 규격을 확정합니다.
@@ -112,7 +113,7 @@
 - [시뮬레이터 ↔ 학습기 단일 계약서 v0.7 — 공개 유닛 외교 18열 · 롤아웃 온도 제어 (docs/CONTRACT_v0.7.md)](docs/CONTRACT_v0.7.md)
 - [진행 상황 및 인수인계 (docs/HANDOFF.md)](docs/HANDOFF.md)
 - [6.3 아스트라 복귀 인수인계서 (docs/ASTRA_RETURN_HANDOFF.md)](docs/ASTRA_RETURN_HANDOFF.md)
-- [62단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE62.md)](docs/PROMPTS_PHASE62.md)
+- [63단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE63.md)](docs/PROMPTS_PHASE63.md)
 - [Kaggle 무료 클라우드 학습·대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)](docs/KAGGLE_GUIDE.md)
 - [로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)](docs/LOCAL_RTX3050_GUIDE.md)
 - [로컬 LLM 전환 및 RTX 3050 세팅 가이드 (docs/LOCAL_LLM_GUIDE.md)](docs/LOCAL_LLM_GUIDE.md)
