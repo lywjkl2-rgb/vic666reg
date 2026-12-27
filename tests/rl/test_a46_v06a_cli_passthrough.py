@@ -153,6 +153,8 @@ def test_worker_and_checkpoint(tmp_path):
     agent.save(path)
     data = torch.load(path, map_location="cpu", weights_only=True)
     assert data["obs_cities_columns"] == 16
+    assert data["obs_units_columns"] == 16
+    assert data["rollout_temperature"] == 1.0
     assert set(data) == {
         "arch",
         "sil_eviction",
@@ -165,6 +167,8 @@ def test_worker_and_checkpoint(tmp_path):
         "obs_units_layout",
         "obs_cities_layout",
         "obs_cities_columns",
+        "obs_units_columns",
+        "rollout_temperature",
         "model",
         "optimizer",
         "scaler",

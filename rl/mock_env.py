@@ -10,7 +10,7 @@ import json
 import numpy as np
 from gymnasium.spaces import Discrete
 
-from .obs_layout import validate_cities_columns
+from .obs_layout import validate_cities_columns, validate_units_columns
 from .relay import DIFFICULTIES, HORIZONS
 from .rewards import terminal
 
@@ -37,6 +37,9 @@ class MockEnv:
 
     def __init__(self, config=None, *, stage=None):
         self.config = DEFAULT_CONFIG | (config or {})
+        self.obs_units_columns = validate_units_columns(
+            self.config.get("obs_units_columns", 16)
+        )
         self.obs_cities_columns = validate_cities_columns(
             self.config.get("obs_cities_columns", 16)
         )
@@ -169,7 +172,7 @@ class MockEnv:
         cities[:c, 6:8] = [1 / 15, 1]
         cities[:c, 11:14] = [0.05, 0.05, 0.1]
         cities[:c, 15] = 1
-        units = np.zeros((24, 16), np.float32)
+        units = np.zeros((24, self.obs_units_columns), np.float32)
         units[:u, [1, 5, 11, 13]] = [1, 1, 1, 0.2]
         tech = np.zeros(32, np.float32)
         done = s["t"] >= self.limit or s.get("won", False)

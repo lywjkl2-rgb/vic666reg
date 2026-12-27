@@ -671,6 +671,8 @@ def execute(steps, opts, emit, stamp):
                     )
                 configure_objective(args, opts, rows)
                 for flag, override, default in (
+                    ("--obs-units-columns", None, 16),
+                    ("--rollout-temperature", opts.rollout_temperature, 1.0),
                     ("--gamma-mode", opts.gamma_mode, "step"),
                     ("--gamma", opts.gamma, 0.999),
                     ("--gae-lambda-mode", opts.gae_lambda_mode, "step"),
@@ -694,6 +696,12 @@ def execute(steps, opts, emit, stamp):
                 expected_arch = opts.arch or (
                     option(args, "--arch") if "--arch" in args else None
                 )
+                if (
+                    "--obs-units-columns" in args
+                    and option(args, "--obs-units-columns") == "18"
+                    and expected_arch in ("v1", "v2")
+                ):
+                    raise ValueError("obs_units_columns=18 requires v3 or later")
                 if columns == 20 and expected_arch in ("v1", "v2"):
                     raise ValueError("obs_cities_columns=20 requires v3 or later")
                 if (
@@ -792,6 +800,13 @@ def execute(steps, opts, emit, stamp):
                         else None,
                     ),
                     ("--entropy-coef", opts.entropy_coef),
+                    (
+                        "--rollout-temperature",
+                        opts.rollout_temperature
+                        if opts.rollout_temperature != 1.0
+                        or "--rollout-temperature" in args
+                        else None,
+                    ),
                     ("--logit-l2-coef", opts.logit_l2_coef or None),
                     ("--logit-mean-l2-coef", opts.logit_mean_l2_coef or None),
                 ):
@@ -1052,6 +1067,7 @@ def main(argv=None):
     parser.add_argument("--gae-lambda-mode", choices=("step", "turn"), default="step")
     parser.add_argument("--gae-lambda", type=float)
     parser.add_argument("--gamma", type=float)
+    parser.add_argument("--rollout-temperature", type=float)
     parser.add_argument("--logit-l2-coef", type=float, default=0.0)
     parser.add_argument("--logit-mean-l2-coef", type=float, default=0.0)
     parser.add_argument("--eval-at-start", action="store_true")
@@ -1073,6 +1089,13 @@ def main(argv=None):
         parser.error("--include-k48 requires --preset gate_t120")
     if opts.max_turns is not None:
         opts.sim_flags.extend(["--max-turns", str(opts.max_turns)])
+    if (
+        opts.rollout_temperature is not None
+        and not 0.1 < opts.rollout_temperature <= 2.0
+    ):
+        parser.error("--rollout-temperature must be in (0.1, 2.0]")
+    if opts.obs_units_columns != 16:
+        opts.sim_flags.extend(["--obs-units-columns", str(opts.obs_units_columns)])
     if opts.obs_cities_columns != 16:
         opts.sim_flags.extend(["--obs-cities-columns", str(opts.obs_cities_columns)])
     for key, value in opts.v06.items():

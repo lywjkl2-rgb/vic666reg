@@ -111,7 +111,7 @@ class Scripted(MockEnv):
         cities[3, 3] = 1  # masked capital
         obs["cities_mask"][:] = False
         obs["cities_mask"][:2] = True
-        if (self.i, self.s["t"]) in ((0, 4), (1, 0)):
+        if (self.i, self.s["t"]) in ((0, 3), (1, 0)):
             obs["cities_mask"][2] = True
             cities[2, 3] = self.i == 0
         self.next_action = next(self.actions, None)
