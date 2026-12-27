@@ -52,9 +52,9 @@
 
 > **실행 순서 원칙**: 선행 계약/보정이 필요한 구간은 **순차 실행**, 인터페이스 계약이 고정된 독립 모듈은 **3개 AI 병렬 실행**합니다.
 >
-> **현재 진행 요약 (`60단계 완료` · 최신 상태는 [docs/HANDOFF.md](docs/HANDOFF.md) 참조)**:
-> - `0~60단계` (`PR #1~#188`) 병합 완료: 고대·고전·중세 시뮬레이터, **`Gate-G/H/I` 3연속 정복 돌파**, **`CONTRACT v0.7`** 확정, **`A58` 연속 선형 어닐링** 및 **`S58` 읽기 전용 `T1` 해부기(`sim/t1_anatomy.py`)** 통합 완료.
-> - **`B-9` (`b9_t1`) 128시드 미학습 순수 `T1 → T120`에서 사상 최초 양수 피트니스 `+0.0547` (`15/128 = 11.7%`, 생존 `93.8%`, 직전 최강 `b6_k48` 대비 `+0.1328`, $p=0.023$ ✅)** 달성! `S58` 해부로 `18u+20c`의 비상대 도시 행군 오차가 절반 이상(`17.1% → 8.3%`) 줄어듦을 실증함과 동시에 거북이 `PASS` 함정을 규명해, 현재 **`B-10` ∥ `B-10b` (거북이 차단 `conquest_draw_penalty -0.25` + `A58` 연속 선형 어닐링)** 가동 중.
+> **현재 진행 요약 (`61단계 완료` · 최신 상태는 [docs/HANDOFF.md](docs/HANDOFF.md) 참조)**:
+> - `0~61단계` (`PR #1~#191`) 병합 완료: 고대·고전·중세 시뮬레이터, **`Gate-G/H/I` 3연속 정복 돌파**, **`CONTRACT v0.7`** 확정, **`A59` 거북이 차단 평가·`best_conquest.pt`**, **`S59` 충성도·`king T120` 진단** 통합 완료.
+> - **`B-9` (`b9_t1`) 128시드 양수 신기록 `+0.0547` ($p=0.023$ ✅)** 에 이어, **`B-10`** 에서 `draw_penalty -0.25`로 `PASS 32.5% → 10.7%` 격감·정찰 복구(`71.9%`)를 입증하고 **AI 선포전은 이미 교사(`15/128`)와 동급이며 남은 격차 100%가 자발 선포(`pWarW`: 0 vs 34)** 임을 규명! 현재 **`B-11` (`prince b1` `dp -0.40` + `A59` 선정) ∥ `B-11b` (풀 `prince b1~b5` + `18u+20c` `b9_t1` 출발)** 가동 중.
 
 ### `[0단계 · 선행 · Gemini 완료]` 프로젝트 헌장 및 단일 인터페이스 계약 고정
 - **목표**: Claude와 아스트라가 서로 대기하지 않고 동시에 개발할 수 있도록 뼈대와 입출력 규격을 확정합니다.
@@ -112,7 +112,7 @@
 - [시뮬레이터 ↔ 학습기 단일 계약서 v0.7 — 공개 유닛 외교 18열 · 롤아웃 온도 제어 (docs/CONTRACT_v0.7.md)](docs/CONTRACT_v0.7.md)
 - [진행 상황 및 인수인계 (docs/HANDOFF.md)](docs/HANDOFF.md)
 - [6.3 아스트라 복귀 인수인계서 (docs/ASTRA_RETURN_HANDOFF.md)](docs/ASTRA_RETURN_HANDOFF.md)
-- [61단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE61.md)](docs/PROMPTS_PHASE61.md)
+- [62단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE62.md)](docs/PROMPTS_PHASE62.md)
 - [Kaggle 무료 클라우드 학습·대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)](docs/KAGGLE_GUIDE.md)
 - [로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)](docs/LOCAL_RTX3050_GUIDE.md)
 - [로컬 LLM 전환 및 RTX 3050 세팅 가이드 (docs/LOCAL_LLM_GUIDE.md)](docs/LOCAL_LLM_GUIDE.md)

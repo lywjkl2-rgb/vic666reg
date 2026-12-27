@@ -491,12 +491,33 @@ def cmd_ship(args: argparse.Namespace) -> int:
         return 1
 
     tracks: list[str] = list(args.kaggle_track or ())
+    sync_spec: str | None = getattr(args, "sync_checkpoints", None)
+    sync_tag: str = getattr(args, "sync_release_tag", "ckpt-latest")
+    sync_run_tag: str | None = getattr(args, "sync_run_tag", None)
     if args.dry_run:
         print(
             f"[DRY-RUN] ship {finding.task_id}: branch={args.branch}, files={len(args.files)}, "
-            f"kaggle_tracks={tracks}"
+            f"sync_tag={sync_tag if sync_spec else None}, kaggle_tracks={tracks}"
         )
         return 0
+
+    if sync_spec:
+        from eval import sync_ckpts
+
+        rc_sync = sync_ckpts.main(
+            [
+                "push",
+                "--repo",
+                args.repo,
+                "--release-tag",
+                sync_tag,
+                *(["--run-tag", sync_run_tag] if sync_run_tag else []),
+                "--checkpoints",
+                sync_spec,
+            ]
+        )
+        if rc_sync != 0:
+            return rc_sync
 
     cur = _run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False)
     cur_branch = cur.stdout.strip()
@@ -709,6 +730,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship.add_argument("--title", required=True)
     p_ship.add_argument("--body-file", required=True)
     p_ship.add_argument("--no-strict-ownership", action="store_true")
+    p_ship.add_argument(
+        "--sync-checkpoints",
+        help="Optional ALIAS=PATH[,ALIAS=PATH...] to upload to GitHub Release before launching Kaggle",
+    )
+    p_ship.add_argument("--sync-release-tag", default="ckpt-latest")
+    p_ship.add_argument("--sync-run-tag")
     p_ship.add_argument(
         "--kaggle-track",
         action="append",
