@@ -273,6 +273,8 @@ class PPO:
         obs_cities_columns=16,
         obs_units_columns=16,
         rollout_temperature=1.0,
+        rollout_temperature_end=None,
+        relay_ratio_end=None,
     ):
         import torch
 
@@ -318,6 +320,18 @@ class PPO:
         self.sil_max_per_episode = 64
         self.weight_decay = weight_decay
         self.rollout_temperature = validate_rollout_temperature(rollout_temperature)
+        if (
+            rollout_temperature_end is not None
+            and not 0.1 < rollout_temperature_end <= 2
+        ):
+            raise ValueError("rollout_temperature_end must be in (0.1, 2.0]")
+        if relay_ratio_end is not None and not 0 <= relay_ratio_end <= 1:
+            raise ValueError("relay_ratio_end must be in [0,1]")
+        self.rollout_temperature_end = rollout_temperature_end
+        self.relay_ratio_end = relay_ratio_end
+        self.current_rollout_temperature = rollout_temperature
+        self.current_relay_ratio = 0.0
+        self.annealing_updates = 0
         self._build(arch, obs_cities_columns, obs_units_columns)
 
     def _build(self, arch, columns, units_columns):
@@ -355,6 +369,22 @@ class PPO:
         with torch.autocast("cuda", dtype=self.amp_dtype):
             return self.model(x)
 
+    def schedule_metadata(self):
+        if self.rollout_temperature_end is None and self.relay_ratio_end is None:
+            return {}
+        return {
+            "rollout_temperature_end": self.rollout_temperature_end,
+            "relay_ratio_end": self.relay_ratio_end,
+            "current_rollout_temperature": self.current_rollout_temperature,
+            "current_relay_ratio": self.current_relay_ratio,
+            "annealing_updates": self.annealing_updates,
+        }
+
+    def check_schedule(self, saved):
+        for key in ("rollout_temperature_end", "relay_ratio_end"):
+            if saved.get(key) != getattr(self, key):
+                raise ValueError(f"Resume requires matching {key}")
+
     def save(self, path):
         import torch
 
@@ -373,6 +403,7 @@ class PPO:
                 "obs_cities_columns": self.obs_cities_columns,
                 "obs_units_columns": self.obs_units_columns,
                 "rollout_temperature": self.rollout_temperature,
+                **self.schedule_metadata(),
                 "model": self.model.state_dict(),
                 "optimizer": self.opt.state_dict(),
                 "scaler": self.scaler.state_dict(),
@@ -419,6 +450,9 @@ class PPO:
             raise ValueError(
                 "Resume requires matching rollout_temperature in checkpoint and CLI"
             )
+
+        if not weights_only:
+            self.check_schedule(data)
 
         def restore_width(entity, requested, current, validate):
             field = f"obs_{entity}_columns"
@@ -474,6 +508,11 @@ class PPO:
         if self.scaler.is_enabled() and data.get("scaler"):
             self.scaler.load_state_dict(data["scaler"])
         self.iteration = data["iteration"]
+        self.current_rollout_temperature = data.get(
+            "current_rollout_temperature", self.rollout_temperature
+        )
+        self.current_relay_ratio = data.get("current_relay_ratio", 0.0)
+        self.annealing_updates = data.get("annealing_updates", 0)
 
     def _check_obs_widths(self, obs):
         if "units" in obs and obs["units"].shape[-1] != self.obs_units_columns:
@@ -539,7 +578,7 @@ class PPO:
                 buffer[k][t] = v
             logits, value = forward(tensors(obs, self.rollout_device))
             dist = Categorical(
-                logits=scale_rollout_logits(logits, self.rollout_temperature)
+                logits=scale_rollout_logits(logits, self.current_rollout_temperature)
             )
             action = dist.sample()
             entropies.append(dist.entropy())
@@ -731,7 +770,7 @@ class PPO:
                 torch.tensor(actions, device=self.device),
                 torch.tensor(returns, dtype=torch.float32, device=self.device),
                 sil_max_adv=sil_max_adv,
-                rollout_temperature=self.rollout_temperature,
+                rollout_temperature=self.current_rollout_temperature,
             )
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite SIL loss")
@@ -781,7 +820,9 @@ class PPO:
                     self.kl_batches_completed += 1
                     continue
                 dist = Categorical(
-                    logits=scale_rollout_logits(logits, self.rollout_temperature)
+                    logits=scale_rollout_logits(
+                        logits, self.current_rollout_temperature
+                    )
                 )
                 log_ratio = dist.log_prob(action) - old
                 ratio = log_ratio.exp()
@@ -1036,6 +1077,15 @@ def _inspect_relay_pools(
     return result
 
 
+def anneal(start, end, completed, total):
+    """Use the absolute update index, including updates before a resume."""
+    if end is None or total == 1:
+        return start
+    if completed >= total - 1:
+        return end
+    return start + completed / (total - 1) * (end - start)
+
+
 def train(
     factory=MockEnv,
     workers=4,
@@ -1102,6 +1152,8 @@ def train(
     max_turns=None,
     obs_units_columns=16,
     rollout_temperature=1.0,
+    rollout_temperature_end=None,
+    relay_ratio_end=None,
 ):
     import torch
 
@@ -1146,6 +1198,8 @@ def train(
         raise ValueError("eval_jobs and eval_interval must be positive")
 
     pool_paths = parse_relay_pools(relay_pool)
+    if relay_ratio_end is not None and not pool_paths:
+        raise ValueError("relay_ratio_end requires --relay-pool")
     check_turn_limit(pool_paths, relay_max_turns)
     pool_weights = parse_pool_weights(relay_pool_weights, len(pool_paths))
     if (pool_paths or eval_relay_pool) and factory is MockEnv:
@@ -1287,6 +1341,8 @@ def train(
         weight_decay=weight_decay,
         arch=arch or previous.get("arch", "v1"),
         rollout_temperature=rollout_temperature,
+        rollout_temperature_end=rollout_temperature_end,
+        relay_ratio_end=relay_ratio_end,
         # With an inferred warm-start architecture the temporary model is v1.
         obs_units_columns=16 if init_weights and not arch else obs_units_columns,
         obs_cities_columns=16 if init_weights and not arch else obs_cities_columns,
@@ -1296,6 +1352,7 @@ def train(
     best_tie = 0.0
     best_score = -float("inf")
     if resume:
+        agent.check_schedule(previous)
         if (
             previous.get("weight_decay", 0.0) != weight_decay
             or previous.get("sil_max_per_seed", 0) != sil_max_per_seed
@@ -1434,6 +1491,22 @@ def train(
         agent.obs_cities_layout,
     )
     total = agent.iteration + updates
+    # Keep the original ramp across partial resumes and extensions. A one-update
+    # run has only sampled the start, so it has not yet established a slope.
+    horizon = agent.annealing_updates if agent.annealing_updates > 1 else total
+
+    def schedule(completed):
+        agent.annealing_updates = horizon
+        agent.current_rollout_temperature = anneal(
+            rollout_temperature, rollout_temperature_end, completed, horizon
+        )
+        agent.current_relay_ratio = (
+            anneal(relay_ratio, relay_ratio_end, completed, horizon)
+            if pool_paths
+            else 0.0
+        )
+
+    schedule(agent.iteration)
     best_iteration = previous.get("best_iteration")
     with (
         SubprocVecEnv(
@@ -1441,7 +1514,7 @@ def train(
             config,
             workers,
             relay_pool=pool_paths or None,
-            relay_ratio=relay_ratio,
+            relay_ratio=agent.current_relay_ratio,
             envs_per_worker=envs_per_worker,
             relay_max_turns=relay_max_turns,
             relay_pool_weights=pool_weights,
@@ -1512,6 +1585,10 @@ def train(
             if sil is not None:
                 sil.reset_step_stats()
             progress = min(1.0, agent.iteration / 100)
+            if local_iteration > 1:
+                schedule(agent.iteration)
+                if relay_ratio_end is not None:
+                    env.set_relay_ratio(agent.current_relay_ratio)
             collect_start = perf_counter()
             obs, batch, targets, scores = agent.collect(
                 env,
@@ -1581,6 +1658,7 @@ def train(
                     agent.gae_lambda = gae_lambda
                     agent.gamma = gamma
                     agent.iteration = iteration
+                    schedule(iteration - 1)
             eval_seconds = perf_counter() - start if evaluated else 0.0
             kl_stops += int(agent.kl_stopped)
             fraction = agent.kl_batches_completed / agent.kl_batches_total
@@ -1604,6 +1682,7 @@ def train(
                 obs_cities_columns=agent.obs_cities_columns,
                 obs_units_columns=agent.obs_units_columns,
                 rollout_temperature=agent.rollout_temperature,
+                **agent.schedule_metadata(),
                 sil_coef=sil_coef,
                 critic_warmup=critic_warmup,
                 critic_warmup_updates=critic_warmup_updates,
@@ -1928,6 +2007,8 @@ def main(argv=None):
     parser.add_argument("--logit-mean-l2-coef", type=float, default=0.0)
     parser.add_argument("--eval-at-start", action="store_true")
     parser.add_argument("--rollout-temperature", type=float, default=1.0)
+    parser.add_argument("--rollout-temperature-end", type=float)
+    parser.add_argument("--relay-ratio-end", type=float)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
     parser.add_argument(

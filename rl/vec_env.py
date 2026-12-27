@@ -208,7 +208,19 @@ class SyncVecEnv:
         self.n = n * envs_per_worker
         self.stage = (config or {}).get("stage", "ancient")
 
+    def set_relay_ratio(self, ratio):
+        """Change future resets on every lane without interrupting live games."""
+        if not 0 <= ratio <= 1:
+            raise ValueError("relay_ratio must be in [0,1]")
+        self.dispatch("relay_ratio", [ratio] * self.n)
+
     def dispatch(self, cmd, args):
+        if cmd == "relay_ratio":
+            for env, ratio in zip(self.envs, args, strict=True):
+                if not isinstance(env, RelayEnv):
+                    raise TypeError("relay_ratio requires a relay pool")
+                env.ratio = ratio
+            return []
         return [
             e.reset(seed=a)[0] if cmd == "reset" else advance(e, *a)
             for e, a in zip(self.envs, args, strict=True)

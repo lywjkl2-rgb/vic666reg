@@ -671,6 +671,8 @@ def execute(steps, opts, emit, stamp):
                     )
                 configure_objective(args, opts, rows)
                 for flag, override, default in (
+                    ("--rollout-temperature-end", opts.rollout_temperature_end, None),
+                    ("--relay-ratio-end", opts.relay_ratio_end, None),
                     ("--obs-units-columns", None, 16),
                     ("--rollout-temperature", opts.rollout_temperature, 1.0),
                     ("--gamma-mode", opts.gamma_mode, "step"),
@@ -684,7 +686,9 @@ def execute(steps, opts, emit, stamp):
                     requested = override
                     if requested is None:
                         requested = (
-                            type(default)(option(args, flag))
+                            (float if default is None else type(default))(
+                                option(args, flag)
+                            )
                             if flag in args
                             else default
                         )
@@ -761,6 +765,8 @@ def execute(steps, opts, emit, stamp):
                     ("--eval-interval", opts.eval_interval),
                     ("--seed", opts.seed),
                     ("--updates", child_updates),
+                    ("--rollout-temperature-end", opts.rollout_temperature_end),
+                    ("--relay-ratio-end", opts.relay_ratio_end),
                     ("--steps", opts.steps),
                     ("--min-stage-updates", opts.min_stage_updates or None),
                     ("--arch", opts.arch),
@@ -1068,6 +1074,8 @@ def main(argv=None):
     parser.add_argument("--gae-lambda", type=float)
     parser.add_argument("--gamma", type=float)
     parser.add_argument("--rollout-temperature", type=float)
+    parser.add_argument("--rollout-temperature-end", type=float)
+    parser.add_argument("--relay-ratio-end", type=float)
     parser.add_argument("--logit-l2-coef", type=float, default=0.0)
     parser.add_argument("--logit-mean-l2-coef", type=float, default=0.0)
     parser.add_argument("--eval-at-start", action="store_true")
@@ -1077,6 +1085,13 @@ def main(argv=None):
     opts = parse_sim_args(parser, argv)
     opts.v06 = v06_overrides(opts.v06)
     opts.sim_flags = []
+    if (
+        opts.rollout_temperature_end is not None
+        and not 0.1 < opts.rollout_temperature_end <= 2
+    ):
+        parser.error("--rollout-temperature-end must be in (0.1, 2.0]")
+    if opts.relay_ratio_end is not None and not 0 <= opts.relay_ratio_end <= 1:
+        parser.error("--relay-ratio-end must be in [0, 1]")
     if opts.t1_relay_ratio is not None and (
         not opts.include_t1 or not 0 <= opts.t1_relay_ratio <= 0.9
     ):
@@ -1195,6 +1210,12 @@ def main(argv=None):
                 pools = pools[:1]
             selected = pools + selected
         steps = selected
+    if opts.relay_ratio_end is not None and any(
+        step["module"] == "ppo" and "--relay-pool" not in step["args"] for step in steps
+    ):
+        parser.error(
+            "--relay-ratio-end requires --relay-pool in each selected PPO step"
+        )
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if opts.dry_run:
         execute(steps, opts, print, stamp)
