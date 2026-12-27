@@ -350,14 +350,26 @@ class SILBuffer:
             self._evict_oldest()
 
 
-def sil_loss(logits, values, actions, returns, sil_max_adv=None):
+def validate_rollout_temperature(value):
+    if not 0.1 < value <= 2.0:
+        raise ValueError("rollout_temperature must be in (0.1, 2.0]")
+    return value
+
+
+def scale_rollout_logits(logits, temperature):
+    return logits if temperature == 1.0 else logits / temperature
+
+
+def sil_loss(
+    logits, values, actions, returns, sil_max_adv=None, *, rollout_temperature=1.0
+):
     """Only the critic term differentiates through the positive advantage."""
     import torch
 
     if sil_max_adv is not None and (not math.isfinite(sil_max_adv) or sil_max_adv <= 0):
         raise ValueError("sil_max_adv must be finite and positive")
     advantage = (returns - values).clamp(min=0.0, max=sil_max_adv)
-    logp = (
-        torch.log_softmax(logits.float(), dim=-1).gather(1, actions[:, None]).squeeze(1)
-    )
+    validate_rollout_temperature(rollout_temperature)
+    scaled = scale_rollout_logits(logits.float(), rollout_temperature)
+    logp = torch.log_softmax(scaled, dim=-1).gather(1, actions[:, None]).squeeze(1)
     return (-logp * advantage.detach() + 0.5 * advantage.square()).mean()

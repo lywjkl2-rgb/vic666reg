@@ -29,7 +29,7 @@ from .rewards import conquest_won, episode_metrics, terminal
 
 
 class T1DiagnosticsEnv:
-    """Collect public events before the evaluation pool discards terminal observations."""
+    """Count sightings only on decision frames. A lost capital can change owners at termination."""
 
     def __init__(self, factory, config):
         self.env = factory(config)
@@ -54,7 +54,8 @@ class T1DiagnosticsEnv:
     def step(self, action):
         obs, reward, term, trunc, info = self.env.step(action)
         self.actions[action] += 1
-        self.observe(obs)
+        if not (term or trunc):
+            self.observe(obs)
         if term or trunc:
             a = self.actions
             events = {
@@ -156,6 +157,7 @@ def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
         path,
         weights_only=True,
         requested_columns=config.get("obs_cities_columns", 16),
+        requested_units_columns=config.get("obs_units_columns", 16),
         allow_expansion=False,
     )
     config = with_layouts(config, agent.obs_units_layout, agent.obs_cities_layout)
@@ -301,6 +303,7 @@ def compare(
     v06=None,
     obs_cities_columns=16,
     max_turns=None,
+    obs_units_columns=16,
 ):
     if ppo_checkpoint not in ("latest.pt", "best_ppo.pt"):
         raise ValueError("Invalid PPO checkpoint")
@@ -324,6 +327,7 @@ def compare(
         difficulty,
         v06=v06,
         obs_cities_columns=obs_cities_columns,
+        obs_units_columns=obs_units_columns,
         max_turns=max_turns,
     )
     if v06:
@@ -462,6 +466,8 @@ def compare(
     extra = {"v06": v06} if v06 else {}
     if max_turns is not None:
         extra["max_turns"] = max_turns
+    if obs_units_columns != 16:
+        extra["obs_units_columns"] = obs_units_columns
     if obs_cities_columns != 16:
         extra["obs_cities_columns"] = obs_cities_columns
     if strategy_card_out:
@@ -540,6 +546,7 @@ def main(argv=None):
                 v06=args.v06,
                 max_turns=args.max_turns,
                 obs_cities_columns=args.obs_cities_columns,
+                obs_units_columns=args.obs_units_columns,
                 ppo_checkpoint=args.ppo_checkpoint,
                 extra_checkpoints=args.extra_checkpoints,
             ),

@@ -53,13 +53,16 @@ def test_preview_paths(monkeypatch, dry, path):
 
 
 @pytest.mark.parametrize("jobs", [0, 1, 2])
-def test_saved_pool(monkeypatch, jobs, tmp_path):
+@pytest.mark.parametrize("units", [16, 18])
+def test_saved_pool(monkeypatch, jobs, tmp_path, units):
     snaps = [{"turns_before_capture": 36, "id": i} for i in (9, 5, 3, 7)]
     monkeypatch.setattr(
         tactical_eval, "load_pool", Mock(return_value=SimpleNamespace(snaps=snaps))
     )
     monkeypatch.setattr(
-        tactical_eval, "countdown_target", lambda snap, columns: snap["id"] + columns
+        tactical_eval,
+        "countdown_target",
+        lambda snap, columns, units_columns: snap["id"] + columns + units_columns,
     )
 
     def executor(count, *, mp_context):
@@ -72,7 +75,9 @@ def test_saved_pool(monkeypatch, jobs, tmp_path):
     factory = Mock(side_effect=executor)
     monkeypatch.setattr(tactical_eval, "ProcessPoolExecutor", factory)
     if jobs == 0:
-        pool = tactical_eval.saved_pool("va", "prince", "k36", jobs=jobs)
+        pool = tactical_eval.saved_pool(
+            "va", "prince", "k36", jobs=jobs, obs_units_columns=units
+        )
     else:
         model = tmp_path / "x.pt"
         model.touch()
@@ -89,12 +94,17 @@ def test_saved_pool(monkeypatch, jobs, tmp_path):
                 f"model={model}",
                 "--jobs",
                 str(jobs),
+                "--obs-units-columns",
+                str(units),
                 "--device",
                 "cpu",
             ]
         )
         pool = evaluate.call_args.args[0]
-    assert pool == {"snaps": snaps, "cids": [25, 21, 19, 23]}
+    expected = {"snaps": snaps, "cids": [x + units for x in (25, 21, 19, 23)]}
+    if units != 16:
+        expected["obs_units_columns"] = units
+    assert pool == expected
     assert factory.call_count == int(jobs > 1)
 
 

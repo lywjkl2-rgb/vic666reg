@@ -16,7 +16,7 @@ from sim.env import A_DECLARE_WAR, A_FORTIFY, A_MOVE, A_PASS, V06_DEFAULTS, Civ6
 from sim.replay_inspector import forbidden_keys_in
 from sim.snapshot_pool import play_to_capture_countdown
 
-from .obs_layout import OBS_CITIES_COLUMNS
+from .obs_layout import OBS_CITIES_COLUMNS, OBS_UNITS_COLUMNS
 from .relay import DIFFICULTIES, env_config, load_pool
 from .run_gate import T120_STAGES
 
@@ -30,7 +30,7 @@ def _stage_spec(pool, difficulty, stage):
     return siege.gate_stage_limit(ref, stage), siege.gate_thresholds(ref)[stage]
 
 
-def _config(snap, difficulty, columns=16):
+def _config(snap, difficulty, columns=16, units_columns=16):
     # Use only the simulation settings. In particular, never load a data path
     # from a pool. load_snapshot checks every start against the same rules.
     cfg = snap["config"]
@@ -40,12 +40,18 @@ def _config(snap, difficulty, columns=16):
         difficulty,
         max_turns=cfg["max_turns"],
         obs_cities_columns=columns,
+        obs_units_columns=units_columns,
         v06={k: cfg[k] for k in V06_DEFAULTS if k in cfg},
     )
 
 
 def _pool_env(pool, difficulty, layout="legacy"):
-    cfg = _config(pool["snaps"][0], difficulty, pool.get("obs_cities_columns", 16))
+    cfg = _config(
+        pool["snaps"][0],
+        difficulty,
+        pool.get("obs_cities_columns", 16),
+        pool.get("obs_units_columns", 16),
+    )
     if layout == "bundle":
         cfg["obs_units_layout"], cfg["obs_cities_layout"] = siege.BUNDLE_LAYOUTS
     elif layout != "legacy":
@@ -94,7 +100,14 @@ def _contact_pool(snaps, difficulty, stage):
 
 
 def saved_pool(
-    path, difficulty, stage, *, max_turns=None, obs_cities_columns=16, jobs: int = 1
+    path,
+    difficulty,
+    stage,
+    *,
+    max_turns=None,
+    obs_cities_columns=16,
+    obs_units_columns=16,
+    jobs: int = 1,
 ):
     if stage in T120 and stage != "k8":
         max_turns = 120
@@ -107,7 +120,11 @@ def saved_pool(
     if k is None:
         pool = _contact_pool(snaps, difficulty, stage)
     else:
-        target = partial(countdown_target, columns=obs_cities_columns)
+        target = partial(
+            countdown_target,
+            columns=obs_cities_columns,
+            units_columns=obs_units_columns,
+        )
         if jobs > 1 and len(snaps) > 3:
             with ProcessPoolExecutor(
                 min(jobs, len(snaps)), mp_context=mp.get_context("spawn")
@@ -116,13 +133,17 @@ def saved_pool(
         else:
             cids = list(map(target, snaps))
         pool = {"snaps": snaps, "cids": cids}
+    if obs_units_columns != 16:
+        pool["obs_units_columns"] = obs_units_columns
     if obs_cities_columns != 16:
         pool["obs_cities_columns"] = obs_cities_columns
     return pool
 
 
-def countdown_target(snap, *, columns=16):
-    env = Civ6EraEnv(_config(snap, snap["config"]["difficulty"].lower(), columns))
+def countdown_target(snap, *, columns=16, units_columns=16):
+    env = Civ6EraEnv(
+        _config(snap, snap["config"]["difficulty"].lower(), columns, units_columns)
+    )
     env.load_snapshot(snap)
     k = snap["turns_before_capture"]
     # Countdown JSONL omits the captured city. Reproduce only accepted
@@ -244,7 +265,9 @@ def batched_runs(agent, pairs, difficulty, limit, jobs, *, contact=False):
     from .vec_env import stack
 
     config = {
-        **_config(pairs[0][0], difficulty, agent.obs_cities_columns),
+        **_config(
+            pairs[0][0], difficulty, agent.obs_cities_columns, agent.obs_units_columns
+        ),
         "obs_units_layout": agent.obs_units_layout,
         "obs_cities_layout": agent.obs_cities_layout,
     }
@@ -324,6 +347,8 @@ def policy_factory(agent, mode, seeds):
         env.obs_cities_layout = env.config["obs_cities_layout"] = (
             agent.obs_cities_layout
         )
+        if agent.obs_units_columns != 16:
+            env.obs_units_columns = agent.obs_units_columns
         env.obs_cities_columns = agent.obs_cities_columns
         rng = np.random.default_rng([7, next(seeds)])
 
@@ -466,6 +491,7 @@ def _checkpoint_agents(checkpoints, pool, device):
             path,
             weights_only=True,
             requested_columns=pool.get("obs_cities_columns", 16),
+            requested_units_columns=pool.get("obs_units_columns", 16),
             allow_expansion=False,
         )
         agent.model.eval()
@@ -680,6 +706,9 @@ def main(argv=None):
         help="Use a saved gate_t120 pool (implicit for k16 through k48)",
     )
     parser.add_argument(
+        "--obs-units-columns", type=int, choices=OBS_UNITS_COLUMNS, default=16
+    )
+    parser.add_argument(
         "--obs-cities-columns", type=int, choices=OBS_CITIES_COLUMNS, default=16
     )
     parser.add_argument(
@@ -746,6 +775,7 @@ def main(argv=None):
             stage,
             max_turns=args.max_turns,
             obs_cities_columns=args.obs_cities_columns,
+            obs_units_columns=args.obs_units_columns,
             jobs=args.jobs,
         )
     elif diff == "deity":
@@ -753,6 +783,8 @@ def main(argv=None):
     else:
         kind = "cd" if stage.startswith("k") else stage
         pool = siege.collect_gate_pool(diff, "va", kind, args.n)[stage]
+    if not args.pool_file and args.obs_units_columns != 16:
+        pool = {**pool, "obs_units_columns": args.obs_units_columns}
     if not args.pool_file and args.obs_cities_columns != 16:
         pool = {**pool, "obs_cities_columns": args.obs_cities_columns}
     result = evaluate(

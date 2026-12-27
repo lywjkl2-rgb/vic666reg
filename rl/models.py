@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 
-from .obs_layout import validate_cities_columns
+from .obs_layout import validate_cities_columns, validate_units_columns
 
 
 class SetEncoder(nn.Module):
@@ -151,9 +151,10 @@ class SpatialEntityPolicy(nn.Module):
     arch = "v3"
     pooled_width = 64
 
-    def __init__(self, obs_cities_columns=16):
+    def __init__(self, obs_cities_columns=16, obs_units_columns=16):
         super().__init__()
         validate_cities_columns(obs_cities_columns)
+        validate_units_columns(obs_units_columns)
         from sim.hexgrid import DIRS, RANGED_OFFSETS
 
         self.register_buffer(
@@ -167,7 +168,7 @@ class SpatialEntityPolicy(nn.Module):
         disk = _distance(torch.cartesian_prod(axis, axis)) <= 8
         self.register_buffer("disk", disk.nonzero().flatten(), persistent=False)
         self.cities = nn.Sequential(nn.Linear(obs_cities_columns, 24), nn.SiLU())
-        self.units = nn.Sequential(nn.Linear(16, 24), nn.SiLU())
+        self.units = nn.Sequential(nn.Linear(obs_units_columns, 24), nn.SiLU())
         self.map = nn.Sequential(nn.Conv2d(14 + 48, 32, 1), nn.SiLU())
         self.context = nn.Sequential(nn.Linear(24 + 3, 32), nn.SiLU())
         self.trunk = nn.Sequential(
@@ -332,13 +333,16 @@ class HybridSpatialEntityPolicy(SplitSpatialEntityPolicy):
 class InvariantCritic(nn.Module):
     """Value depends only on public scalars and unordered, origin-free sets."""
 
-    def __init__(self, obs_cities_columns=16):
+    def __init__(self, obs_cities_columns=16, obs_units_columns=16):
         super().__init__()
         validate_cities_columns(obs_cities_columns)
+        validate_units_columns(obs_units_columns)
         self.cities = nn.Sequential(
             nn.Linear(obs_cities_columns - 3, 32), nn.SiLU(), nn.Linear(32, 32)
         )
-        self.units = nn.Sequential(nn.Linear(13, 32), nn.SiLU(), nn.Linear(32, 32))
+        self.units = nn.Sequential(
+            nn.Linear(obs_units_columns - 3, 32), nn.SiLU(), nn.Linear(32, 32)
+        )
         self.head = nn.Sequential(
             nn.Linear(64 + 6 * 32, 128), nn.SiLU(), nn.Linear(128, 1)
         )
@@ -367,9 +371,9 @@ class InvariantCritic(nn.Module):
 class InvariantCriticHybridPolicy(HybridSpatialEntityPolicy):
     arch = "v6"
 
-    def __init__(self, obs_cities_columns=16):
-        super().__init__(obs_cities_columns)
-        self.critic = InvariantCritic(obs_cities_columns)
+    def __init__(self, obs_cities_columns=16, obs_units_columns=16):
+        super().__init__(obs_cities_columns, obs_units_columns)
+        self.critic = InvariantCritic(obs_cities_columns, obs_units_columns)
 
     def forward(self, x):
         logits, _ = self._actor(x)
@@ -381,8 +385,8 @@ class SymmetricRangedHybridPolicy(InvariantCriticHybridPolicy):
 
     arch = "v7"
 
-    def __init__(self, obs_cities_columns=16):
-        super().__init__(obs_cities_columns)
+    def __init__(self, obs_cities_columns=16, obs_units_columns=16):
+        super().__init__(obs_cities_columns, obs_units_columns)
         from sim.hexgrid import RANGED_OFFSETS
 
         self.register_buffer(
@@ -407,8 +411,8 @@ class SplitRangedContextHybridPolicy(SymmetricRangedHybridPolicy):
 
     arch = "v8"
 
-    def __init__(self, obs_cities_columns=16):
-        super().__init__(obs_cities_columns)
+    def __init__(self, obs_cities_columns=16, obs_units_columns=16):
+        super().__init__(obs_cities_columns, obs_units_columns)
         self.ranged_context = nn.Sequential(nn.Linear(24 + 3, 32), nn.SiLU())
 
     def _ranged_logits(self, local, move_pooled, *entities):
@@ -432,8 +436,13 @@ class SplitRangedContextHybridPolicy(SymmetricRangedHybridPolicy):
         return self.ranged(torch.cat((local, torch.cat(chunks, 1)), -1))
 
 
-def build_policy(arch: str = "v1", obs_cities_columns=16) -> nn.Module:
+def build_policy(
+    arch: str = "v1", obs_cities_columns=16, obs_units_columns=16
+) -> nn.Module:
     validate_cities_columns(obs_cities_columns)
+    validate_units_columns(obs_units_columns)
+    if obs_units_columns == 18 and arch in ("v1", "v2"):
+        raise ValueError("obs_units_columns=18 requires v3 or later")
     if obs_cities_columns == 20 and arch in ("v1", "v2"):
         raise ValueError("obs_cities_columns=20 requires v3 or later")
     if arch == "v1":
@@ -441,15 +450,15 @@ def build_policy(arch: str = "v1", obs_cities_columns=16) -> nn.Module:
     if arch == "v2":
         return EntityAttentionPolicy()
     if arch == "v3":
-        return SpatialEntityPolicy(obs_cities_columns)
+        return SpatialEntityPolicy(obs_cities_columns, obs_units_columns)
     if arch == "v4":
-        return SplitSpatialEntityPolicy(obs_cities_columns)
+        return SplitSpatialEntityPolicy(obs_cities_columns, obs_units_columns)
     if arch == "v5":
-        return HybridSpatialEntityPolicy(obs_cities_columns)
+        return HybridSpatialEntityPolicy(obs_cities_columns, obs_units_columns)
     if arch == "v6":
-        return InvariantCriticHybridPolicy(obs_cities_columns)
+        return InvariantCriticHybridPolicy(obs_cities_columns, obs_units_columns)
     if arch == "v7":
-        return SymmetricRangedHybridPolicy(obs_cities_columns)
+        return SymmetricRangedHybridPolicy(obs_cities_columns, obs_units_columns)
     if arch == "v8":
-        return SplitRangedContextHybridPolicy(obs_cities_columns)
+        return SplitRangedContextHybridPolicy(obs_cities_columns, obs_units_columns)
     raise ValueError(f"Unknown policy architecture: {arch!r}")
