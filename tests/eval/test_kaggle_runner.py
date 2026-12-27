@@ -104,6 +104,18 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--relay-ratio 0.50" in b7_script
     assert "--relay-ratio 0.20" in b7_script
 
+    rc_b8b = kaggle_runner.main(
+        ["push", "--track", "b8b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b8b == 0
+    b8b_script = (jobs_dir / "vic666-b8b-v06ab1-t1-sharp20c" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--obs-cities-columns 20" in b8b_script
+    assert "--entropy-coef 0.0002" in b8b_script
+    assert "--eval-seeds 64" in b8b_script
+    assert "b8b_eval128.json" in b8b_script
+
 
 def test_parse_kernel_status_variants() -> None:
     assert (

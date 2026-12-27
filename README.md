@@ -52,9 +52,9 @@
 
 > **실행 순서 원칙**: 선행 계약/보정이 필요한 구간은 **순차 실행**, 인터페이스 계약이 고정된 독립 모듈은 **3개 AI 병렬 실행**합니다.
 >
-> **현재 진행 요약 (`57단계 완료` · 최신 상태는 [docs/HANDOFF.md](docs/HANDOFF.md) 참조)**:
-> - `0~57단계` (`PR #1~#178+`) 병합 완료: 고대·고전·중세 시뮬레이터 및 역방향 카운트다운 게이트 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 3연속 정복 돌파.
-> - [CONTRACT v0.6](docs/CONTRACT_v0.6.md) `T120`·20열 확장 위에서 **`SIL=0.10` 기반 `B-6` ∥ `B-6b`가 `k48` 돌파(`0.21875` / `0.2500`)** 에 성공했으며, 특히 **`B-6 k48`이 순수 1턴(`T1 → T120`) 미학습 32판 제로샷에서 최초 자력 수도 점령 `4/32 (12.5%)`** 을 기록 → 대망의 `T1` 본학습 **`B-7` ∥ `B-7b`** 진행 중.
+> **현재 진행 요약 (`58단계 완료` · 최신 상태는 [docs/HANDOFF.md](docs/HANDOFF.md) 참조)**:
+> - `0~58단계` (`PR #1~#181+`) 병합 완료: 고대·고전·중세 시뮬레이터 및 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 3연속 정복 돌파.
+> - **`B-6 k48` 순수 1턴(`T1 → T120`) 128시드 제로샷 `19/128 (14.8%)`** 달성 — 인간 정석(3도시 확장)을 깨고 **"1도시 전사 집중 + 골드 정찰병" 자생 전략** 발굴 확인(`S56`). `B-7` 128시드 감사에서 규명된 훈련 엔트로피 과잉(`1.45 nats`) 및 16열 외교 구분 불가(`20%`)를 해소하는 **`B-8` ∥ `B-8b` (저엔트로피·20열 도시 외교 A/B)** 및 **`CONTRACT v0.7` 후보(`obs_units_columns=18`, `--rollout-temperature`)** 진행 중.
 
 ### `[0단계 · 선행 · Gemini 완료]` 프로젝트 헌장 및 단일 인터페이스 계약 고정
 - **목표**: Claude와 아스트라가 서로 대기하지 않고 동시에 개발할 수 있도록 뼈대와 입출력 규격을 확정합니다.
@@ -111,7 +111,7 @@
 - [시뮬레이터 ↔ 학습기 단일 계약서 v0.6 — 장기 정복 · 외교 · 내정 옵트인 규격 통합 (docs/CONTRACT_v0.6.md)](docs/CONTRACT_v0.6.md)
 - [진행 상황 및 인수인계 (docs/HANDOFF.md)](docs/HANDOFF.md)
 - [6.3 아스트라 복귀 인수인계서 (docs/ASTRA_RETURN_HANDOFF.md)](docs/ASTRA_RETURN_HANDOFF.md)
-- [58단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE58.md)](docs/PROMPTS_PHASE58.md)
+- [59단계 AI별 착수 프롬프트 (docs/PROMPTS_PHASE59.md)](docs/PROMPTS_PHASE59.md)
 - [Kaggle 무료 클라우드 학습·대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)](docs/KAGGLE_GUIDE.md)
 - [로컬 노트북(RTX 3050 4GB) 장기 학습 실행 가이드 (docs/LOCAL_RTX3050_GUIDE.md)](docs/LOCAL_RTX3050_GUIDE.md)
 - [로컬 LLM 전환 및 RTX 3050 세팅 가이드 (docs/LOCAL_LLM_GUIDE.md)](docs/LOCAL_LLM_GUIDE.md)

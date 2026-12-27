@@ -1,6 +1,6 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `H63` (**`B-6`/`B-6b` `k48` 돌파 + `B-6` 순수 `T1→T120` 최초 제로샷 4/32 정복 달성 → 대망의 `T1` 본학습 `B-7`/`B-7b` 투입**) · `origin/main` · 2026-12-27  
+> **최신화 기준**: `H64` (**`B-7` 128시드 검증으로 훈련 엔트로피 절벽·16열 외교 혼동 규명 → 저엔트로피·64시드 검증·20열 도시 외교 A/B `B-8` ∥ `B-8b` + 128시드 자동 비교 투입**) · `origin/main` · 2026-12-27  
 > **목적**: CPU 병목(`VRAM 48~116 MiB`, `params 194k`)인 우리 프로젝트는 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 를 모두 Kaggle 무료 CPU-only(`4 vCPU`, `RAM ≤ 1.30 GB`)로 돌파했습니다. `A52`의 **`--jobs 4`** 병렬화로 풀 생성도 **~3배 단축**되었습니다.
 
 ## 0. 무브라우저 CLI 자동 실행 (`eval.kaggle_runner` · 무료, 부가 비용 0원)
@@ -17,13 +17,13 @@
      ```
 2. **자동 제출 / 상태 확인 / 자동 회수·정리 (Gemini가 직접 대행 가능)**:
    ```powershell
-   # B-7 (16열 b1 · T1 50% -> 80% 본학습) 및 B-7b (20열 b1~b5 · k48 50u 집중 -> T1 50% 연결)
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b7
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b7b
+   # B-8 (16열 저엔트로피·64시드 검증 + 128시드 자동 A/B) 및 B-8b (동일 조건 + 20열 도시 외교 diplo)
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b8
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b8b
 
-   # 상태 확인 또는 완료 시까지 대기 후 자동 회수 + .pt 추출 + Release 업로드 + .tar.gz 자동 삭제 (약 10~20초 완료)
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner status --track b7
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner pull --track b7 --wait --push-release
+   # 상태 확인 또는 완료 시까지 대기 후 자동 회수 (128시드 JSON 포함 약 10~20초 완료)
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner status --track b8
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner pull --track b8 --wait --push-release
    ```
 
 > [!IMPORTANT]
