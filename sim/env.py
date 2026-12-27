@@ -57,25 +57,27 @@ from sim.world import (
 
 # ---- CONTRACT v0.1 action indices ----
 A_PASS = 0
-A_MOVE = 1          # 1..6
-A_RANGED = 7        # 7..24
+A_MOVE = 1  # 1..6
+A_RANGED = 7  # 7..24
 A_SETTLE = 25
 A_IMPROVE = 26
 A_CHOP = 27
 A_FORTIFY = 28
 A_PROMOTE = 29
-A_PRODUCE = 30      # 30..45
-A_BUY = 46          # 46..51
-A_TECH = 52         # 52..67
-A_CIVIC = 68        # 68..77
-A_POLICY = 78       # 78..85
-A_PANTHEON = 86     # 86..91
-A_RESERVED = 92     # 92..95 (CONTRACT v0.1.x: always False)
-A_FARM_HILLS = 92   # CONTRACT v0.2, PH_UNIT
-A_PEACE = 92        # S48 opt-in peace_treaty, PH_CITY (same index as A_FARM_HILLS, other phase)
+A_PRODUCE = 30  # 30..45
+A_BUY = 46  # 46..51
+A_TECH = 52  # 52..67
+A_CIVIC = 68  # 68..77
+A_POLICY = 78  # 78..85
+A_PANTHEON = 86  # 86..91
+A_RESERVED = 92  # 92..95 (CONTRACT v0.1.x: always False)
+A_FARM_HILLS = 92  # CONTRACT v0.2, PH_UNIT
+A_PEACE = (
+    92  # S48 opt-in peace_treaty, PH_CITY (same index as A_FARM_HILLS, other phase)
+)
 A_DECLARE_WAR = 93  # CONTRACT v0.2, PH_CITY
 A_CITY_STRIKE = 94  # CONTRACT v0.2, PH_CITY
-A_UPGRADE = 95      # CONTRACT v0.2, PH_UNIT
+A_UPGRADE = 95  # CONTRACT v0.2, PH_UNIT
 
 PH_TECH, PH_CIVIC, PH_POLICY, PH_PANTHEON, PH_CITY, PH_UNIT, PH_TURN = range(7)
 
@@ -95,20 +97,26 @@ DEFAULT_CONFIG: dict[str, Any] = {
 # ``env.config`` (and with it to snapshots / state_hash()) and the snapshot is tagged CONTRACT_VERSION_V06. A
 # default value -- omitted or passed explicitly -- is never written: hashes, snapshots and the tag stay pre-S44.
 V06_DEFAULTS: dict[str, Any] = {
-    "ai_noncapital_walls": False,      # AI majors also wall non-capital cities (S43 §1.3)
-    "continue_after_capital": False,   # the first captured capital does not end the game (S43 §2, fixes of §2.2)
-    "victory_capitals": "all",         # with continue_after_capital: original capitals to hold (1.. or "all")
-    "timeout_reward_mode": "sparse",   # "sparse" = 0.0; "yield_gap" = one terminal empire-yield gap (S43 §2.4)
-    "conquest_edge_fixes": False,      # S47: capture score once per city, eliminations and their fog (S45 §3)
-    "rome_capture_effects": False,     # S47: trading post + capital road for captured cities (S45 §4.2)
-    "peace_treaty": False,             # S48: propose peace with action 92 in PH_CITY, truces (S45 §1.4)
-    "loyalty": False,                  # S49: citizen pressure, cities at 0 loyalty change sides (S45 §1.1)
-    "amenities": False,                # S50: happiness of the player's cities, yields and growth (S45 §1.2)
-    "war_weariness": False,            # S51: combat with majors costs amenities (S45 §1.3), needs amenities
+    "ai_noncapital_walls": False,  # AI majors also wall non-capital cities (S43 §1.3)
+    "continue_after_capital": False,  # the first captured capital does not end the game (S43 §2, fixes of §2.2)
+    "victory_capitals": "all",  # with continue_after_capital: original capitals to hold (1.. or "all")
+    "timeout_reward_mode": "sparse",  # "sparse" = 0.0; "yield_gap" = one terminal empire-yield gap (S43 §2.4)
+    "conquest_edge_fixes": False,  # S47: capture score once per city, eliminations and their fog (S45 §3)
+    "rome_capture_effects": False,  # S47: trading post + capital road for captured cities (S45 §4.2)
+    "peace_treaty": False,  # S48: propose peace with action 92 in PH_CITY, truces (S45 §1.4)
+    "loyalty": False,  # S49: citizen pressure, cities at 0 loyalty change sides (S45 §1.1)
+    "amenities": False,  # S50: happiness of the player's cities, yields and growth (S45 §1.2)
+    "war_weariness": False,  # S51: combat with majors costs amenities (S45 §1.3), needs amenities
 }
 # in ``env.v06`` only when switched on
-_V06B_KEYS = ("conquest_edge_fixes", "rome_capture_effects", "peace_treaty", "loyalty", "amenities",
-             "war_weariness")
+_V06B_KEYS = (
+    "conquest_edge_fixes",
+    "rome_capture_effects",
+    "peace_treaty",
+    "loyalty",
+    "amenities",
+    "war_weariness",
+)
 TIMEOUT_REWARD_MODES = ("sparse", "yield_gap")
 YIELD_GAP_BETA = 0.5  # |R_T| <= 0.5: loss (-1) < time-out < victory (+1)
 
@@ -136,7 +144,10 @@ _CITIES_CAPITAL_RESERVED = {"cap_reserve_1": 1}
 # pre-v0.4 observation (old checkpoints, L2 / VIC-Classic continuity, pinned legacy fingerprints).
 DEFAULT_OBS_UNITS_LAYOUT = "nearest_14_10"
 DEFAULT_OBS_CITIES_LAYOUT = "cap_reserve_1"
-LEGACY_OBS_LAYOUTS: dict[str, str] = {"obs_units_layout": "legacy", "obs_cities_layout": "legacy"}
+LEGACY_OBS_LAYOUTS: dict[str, str] = {
+    "obs_units_layout": "legacy",
+    "obs_cities_layout": "legacy",
+}
 
 # S49 (S45 §2): number of ``obs["cities"]`` columns. 16 (the default) is the CONTRACT table; 20 appends 16 ``loyalty``,
 # 17 ``loyalty_delta``, 18 ``amenity_surplus`` (S50) and 19 ``weariness`` (own rows, S51) / ``diplo`` (foreign
@@ -146,7 +157,12 @@ OBS_CITIES_COLUMNS = (16, 20)
 DEFAULT_OBS_CITIES_COLUMNS = 16
 
 # never in a snapshot / hash
-_NOT_STATE_CONFIG = ("terminal_reward_fn", "obs_units_layout", "obs_cities_layout", "obs_cities_columns")
+_NOT_STATE_CONFIG = (
+    "terminal_reward_fn",
+    "obs_units_layout",
+    "obs_cities_layout",
+    "obs_cities_columns",
+)
 
 # the default (16-column) observation; ``env.observation_space`` is the one of a given env
 OBS_SPEC: dict[str, tuple[tuple[int, ...], Any]] = {
@@ -161,27 +177,51 @@ OBS_SPEC: dict[str, tuple[tuple[int, ...], Any]] = {
 }
 
 
-def obs_spec(cities_columns: int = DEFAULT_OBS_CITIES_COLUMNS) -> dict[str, tuple[tuple[int, ...], Any]]:
+def obs_spec(
+    cities_columns: int = DEFAULT_OBS_CITIES_COLUMNS,
+) -> dict[str, tuple[tuple[int, ...], Any]]:
     """``OBS_SPEC`` for ``obs_cities_columns=cities_columns``."""
     return {**OBS_SPEC, "cities": ((8, int(cities_columns)), np.float32)}
 
 
 _ARRAY_FIELDS = (
-    "terrain", "hills", "feature", "river", "resource", "village", "improvement", "road",
-    "tile_city", "tile_owner", "city_at", "camp", "mil", "civ",
-    "explored", "visible", "mem_owner", "mem_village", "mem_camp",
+    "terrain",
+    "hills",
+    "feature",
+    "river",
+    "resource",
+    "village",
+    "improvement",
+    "road",
+    "tile_city",
+    "tile_owner",
+    "city_at",
+    "camp",
+    "mil",
+    "civ",
+    "explored",
+    "visible",
+    "mem_owner",
+    "mem_village",
+    "mem_camp",
 )
 _SNAPSHOT_VERSION = 1
 # S17 (S16 §6.1): the interface contract the simulator rules follow. Written as the top-level
 # ``"contract_version"`` key of export_snapshot() so that pools taken under other rules (e.g. v0.3.4 medieval
 # walls 300) can be told apart; it is NOT part of the state, so state_hash() / observations are unchanged.
 CONTRACT_VERSION = "0.3.5"
-CONTRACT_VERSION_V06 = "0.6"  # S44: the tag instead of CONTRACT_VERSION when any V06_DEFAULTS option is on
+CONTRACT_VERSION_V06 = (
+    "0.6"  # S44: the tag instead of CONTRACT_VERSION when any V06_DEFAULTS option is on
+)
 # S08: value v in 0..3 -> one-hot of (v == 1, v == 2, v == 3); any other int8 value -> all zeros
 _ONEHOT3 = np.zeros((256, 3), dtype=np.float32)
 _ONEHOT3[1, 0] = _ONEHOT3[2, 1] = _ONEHOT3[3, 2] = 1.0
-_ONEHOT3_T = np.ascontiguousarray(_ONEHOT3.T)  # S09: (3, 256) for np.take(..., axis=1, out=plane)
-_MEDIEVAL_ARRAY_FIELDS = ("sup",)  # CONTRACT v0.3.2 escort layer (stage='medieval' snapshots only)
+_ONEHOT3_T = np.ascontiguousarray(
+    _ONEHOT3.T
+)  # S09: (3, 256) for np.take(..., axis=1, out=plane)
+_MEDIEVAL_ARRAY_FIELDS = (
+    "sup",
+)  # CONTRACT v0.3.2 escort layer (stage='medieval' snapshots only)
 
 
 def _array_fields(w: World) -> tuple[str, ...]:
@@ -192,7 +232,9 @@ def _enc(a: np.ndarray) -> dict[str, Any]:
     return {
         "dtype": str(a.dtype),
         "shape": list(a.shape),
-        "z": base64.b64encode(zlib.compress(np.ascontiguousarray(a).tobytes(), 1)).decode("ascii"),
+        "z": base64.b64encode(
+            zlib.compress(np.ascontiguousarray(a).tobytes(), 1)
+        ).decode("ascii"),
     }
 
 
@@ -219,18 +261,30 @@ def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
     if isinstance(k_cap, str):
         k_cap = k_cap.strip().lower()
         k_cap = int(k_cap) if k_cap.isdecimal() else k_cap
-    if k_cap != "all" and (isinstance(k_cap, (bool, np.bool_)) or not isinstance(k_cap, (int, np.integer))
-                           or not 1 <= k_cap < n_major):
-        raise ValueError(f"victory_capitals must be 'all' or 1..{n_major - 1}, got {opt['victory_capitals']!r}")
+    if k_cap != "all" and (
+        isinstance(k_cap, (bool, np.bool_))
+        or not isinstance(k_cap, (int, np.integer))
+        or not 1 <= k_cap < n_major
+    ):
+        raise ValueError(
+            f"victory_capitals must be 'all' or 1..{n_major - 1}, got {opt['victory_capitals']!r}"
+        )
     opt["victory_capitals"] = k_cap if k_cap == "all" else int(k_cap)
     if k_cap != "all" and not opt["continue_after_capital"]:
         raise ValueError("victory_capitals needs continue_after_capital=True")
     if opt["timeout_reward_mode"] not in TIMEOUT_REWARD_MODES:
-        raise ValueError(f"Unknown timeout_reward_mode {opt['timeout_reward_mode']!r} "
-                         f"(expected one of {TIMEOUT_REWARD_MODES})")
-    if opt["timeout_reward_mode"] != "sparse" and cfg["reward_mode"] == "stage1_neutral_end":
-        raise ValueError("timeout_reward_mode='yield_gap' and reward_mode='stage1_neutral_end' both define the "
-                         "time-out reward")
+        raise ValueError(
+            f"Unknown timeout_reward_mode {opt['timeout_reward_mode']!r} "
+            f"(expected one of {TIMEOUT_REWARD_MODES})"
+        )
+    if (
+        opt["timeout_reward_mode"] != "sparse"
+        and cfg["reward_mode"] == "stage1_neutral_end"
+    ):
+        raise ValueError(
+            "timeout_reward_mode='yield_gap' and reward_mode='stage1_neutral_end' both define the "
+            "time-out reward"
+        )
     return {k: v for k, v in opt.items() if v or k not in _V06B_KEYS}
 
 
@@ -249,46 +303,82 @@ class Civ6EraEnv:
         if config:
             cfg.update(config)
         if cfg["player_civ"] != "ROME_TRAJAN" or cfg["map_type"] != "PANGAEA":
-            raise ValueError("only player_civ=ROME_TRAJAN, map_type=PANGAEA are supported")
+            raise ValueError(
+                "only player_civ=ROME_TRAJAN, map_type=PANGAEA are supported"
+            )
         if cfg["stage"] not in ("ancient", "classical", "medieval"):
-            raise ValueError(f"Unknown stage {cfg['stage']!r} (expected 'ancient', 'classical' or 'medieval')")
+            raise ValueError(
+                f"Unknown stage {cfg['stage']!r} (expected 'ancient', 'classical' or 'medieval')"
+            )
         if cfg["stage"] == "classical" and not (config and "max_turns" in config):
             cfg["max_turns"] = 55  # CONTRACT v0.2 §1
         if cfg["stage"] == "medieval" and not (config and "max_turns" in config):
             cfg["max_turns"] = 80  # CONTRACT v0.3 §1
-        cfg["difficulty"] = normalize_difficulty(cfg["difficulty"])  # S11: 'prince'/'emperor'/'deity' -> upper-case key
+        cfg["difficulty"] = normalize_difficulty(
+            cfg["difficulty"]
+        )  # S11: 'prince'/'emperor'/'deity' -> upper-case key
         if cfg["reward_mode"] not in REWARD_MODES:
             raise ValueError(f"Unknown reward_mode {cfg['reward_mode']!r}")
         layout = cfg.pop("obs_units_layout", DEFAULT_OBS_UNITS_LAYOUT)
         if not isinstance(layout, str) or layout.lower() not in OBS_UNITS_LAYOUTS:
-            raise ValueError(f"Unknown obs_units_layout {layout!r} (expected one of {OBS_UNITS_LAYOUTS})")
+            raise ValueError(
+                f"Unknown obs_units_layout {layout!r} (expected one of {OBS_UNITS_LAYOUTS})"
+            )
         self.obs_units_layout = layout.lower()
-        cfg["obs_units_layout"] = self.obs_units_layout  # S33 (S32 §3.3 plan B): always explicit; _NOT_STATE_CONFIG
+        cfg["obs_units_layout"] = (
+            self.obs_units_layout
+        )  # S33 (S32 §3.3 plan B): always explicit; _NOT_STATE_CONFIG
         clayout = cfg.pop("obs_cities_layout", DEFAULT_OBS_CITIES_LAYOUT)
         if not isinstance(clayout, str) or clayout.lower() not in OBS_CITIES_LAYOUTS:
-            raise ValueError(f"Unknown obs_cities_layout {clayout!r} (expected one of {OBS_CITIES_LAYOUTS})")
+            raise ValueError(
+                f"Unknown obs_cities_layout {clayout!r} (expected one of {OBS_CITIES_LAYOUTS})"
+            )
         self.obs_cities_layout = clayout.lower()
-        cfg["obs_cities_layout"] = self.obs_cities_layout  # S33: always explicit, never in a snapshot / state_hash()
+        cfg["obs_cities_layout"] = (
+            self.obs_cities_layout
+        )  # S33: always explicit, never in a snapshot / state_hash()
         ncol = cfg.pop("obs_cities_columns", DEFAULT_OBS_CITIES_COLUMNS)
-        if isinstance(ncol, (bool, np.bool_)) or not isinstance(ncol, (int, np.integer)) \
-                or ncol not in OBS_CITIES_COLUMNS:
-            raise ValueError(f"Unknown obs_cities_columns {ncol!r} (expected one of {OBS_CITIES_COLUMNS})")
+        if (
+            isinstance(ncol, (bool, np.bool_))
+            or not isinstance(ncol, (int, np.integer))
+            or ncol not in OBS_CITIES_COLUMNS
+        ):
+            raise ValueError(
+                f"Unknown obs_cities_columns {ncol!r} (expected one of {OBS_CITIES_COLUMNS})"
+            )
         self.obs_cities_columns = int(ncol)
-        if self.obs_cities_columns != DEFAULT_OBS_CITIES_COLUMNS:  # S49: the default leaves env.config unchanged
-            cfg["obs_cities_columns"] = self.obs_cities_columns  # never in a snapshot / state_hash()
+        if (
+            self.obs_cities_columns != DEFAULT_OBS_CITIES_COLUMNS
+        ):  # S49: the default leaves env.config unchanged
+            cfg["obs_cities_columns"] = (
+                self.obs_cities_columns
+            )  # never in a snapshot / state_hash()
         self.config = cfg
         self.stage = cfg["stage"]
-        self.classical = self.stage in ("classical", "medieval")  # medieval runs every classical rule
+        self.classical = self.stage in (
+            "classical",
+            "medieval",
+        )  # medieval runs every classical rule
         self.medieval = self.stage == "medieval"
-        self.rules = load_rules(cfg["data_dir"], cfg["game_speed"], cfg["difficulty"], cfg["map_size"], self.stage)
+        self.rules = load_rules(
+            cfg["data_dir"],
+            cfg["game_speed"],
+            cfg["difficulty"],
+            cfg["map_size"],
+            self.stage,
+        )
         self.max_turns = int(cfg["max_turns"])
-        self.v06 = _v06_options(cfg, int(self.rules.map_preset["major_civs"]))  # S44 (see there)
+        self.v06 = _v06_options(
+            cfg, int(self.rules.map_preset["major_civs"])
+        )  # S44 (see there)
         on = {k: v for k, v in self.v06.items() if v != V06_DEFAULTS[k]}
         cfg.update(on)  # only what is switched on becomes part of the config / state
         self.contract_version = CONTRACT_VERSION_V06 if on else CONTRACT_VERSION
         # Optional hook (not part of the JSON config): terminal reward for
         # reward_mode="stage1_neutral_end" survivors, e.g. rl/rewards.py.
-        self.terminal_reward_fn: Callable[[dict[str, Any]], float] | None = cfg.get("terminal_reward_fn")
+        self.terminal_reward_fn: Callable[[dict[str, Any]], float] | None = cfg.get(
+            "terminal_reward_fn"
+        )
         self.world: World | None = None
         self._obs: dict[str, np.ndarray] | None = None
         self._mask: np.ndarray = np.zeros(96, dtype=np.bool_)
@@ -309,10 +399,14 @@ class Civ6EraEnv:
         """``options``: ``"snapshot"`` restores a state; ``"restart_yield_gap": True`` with it makes the restored turn
         the t0 of ``timeout_reward_mode="yield_gap"`` (relay start) instead of continuing the snapshot's totals."""
         snap = (options or {}).get("snapshot")
-        self.world = World(self.rules, self.max_turns, ai_noncapital_walls=self.v06["ai_noncapital_walls"],
-                           continue_after_capital=self.v06["continue_after_capital"],
-                           track_yield_gap=self.v06["timeout_reward_mode"] == "yield_gap",
-                           **{k: True for k in _V06B_KEYS if k in self.v06})
+        self.world = World(
+            self.rules,
+            self.max_turns,
+            ai_noncapital_walls=self.v06["ai_noncapital_walls"],
+            continue_after_capital=self.v06["continue_after_capital"],
+            track_yield_gap=self.v06["timeout_reward_mode"] == "yield_gap",
+            **{k: True for k in _V06B_KEYS if k in self.v06},
+        )
         if snap is not None:
             self._restore(snap)
             if self.world.track_yield_gap and (options or {}).get("restart_yield_gap"):
@@ -324,7 +418,7 @@ class Civ6EraEnv:
                 self._mask = self._compute_mask()
         else:
             if seed is None:
-                seed = int(np.random.SeedSequence().entropy % (2 ** 31))
+                seed = int(np.random.SeedSequence().entropy % (2**31))
             self.world.new_game(int(seed))
             self.phase = PH_TECH
             self.active_city = -1
@@ -341,14 +435,22 @@ class Civ6EraEnv:
         info = self._info(turn_ended=False, summaries=[])
         return obs, info
 
-    def step(self, action: int) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Any]]:
+    def step(
+        self, action: int
+    ) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Any]]:
         if self.world is None:
             raise RuntimeError("call reset() before step()")
         if self.done:
             raise RuntimeError("episode is over; call reset()")
-        if isinstance(action, np.ndarray) and action.shape == () and np.issubdtype(action.dtype, np.integer):
+        if (
+            isinstance(action, np.ndarray)
+            and action.shape == ()
+            and np.issubdtype(action.dtype, np.integer)
+        ):
             action = action.item()
-        if isinstance(action, (bool, np.bool_)) or not isinstance(action, (int, np.integer)):
+        if isinstance(action, (bool, np.bool_)) or not isinstance(
+            action, (int, np.integer)
+        ):
             raise ValueError(f"action must be an int in [0, 96), got {action!r}")  # noqa: TRY004 (API contract)
         a = int(action)
         if not 0 <= a < self.ACTION_SPACE_SIZE or not self._mask[a]:
@@ -371,7 +473,9 @@ class Civ6EraEnv:
         w = self._w()
         state = {
             "version": _SNAPSHOT_VERSION,
-            "config": {k: v for k, v in self.config.items() if k not in _NOT_STATE_CONFIG},
+            "config": {
+                k: v for k, v in self.config.items() if k not in _NOT_STATE_CONFIG
+            },
             "rng": w.rng.bit_generator.state,
             "seed": w.seed,
             "turn": w.turn,
@@ -383,7 +487,9 @@ class Civ6EraEnv:
             "units": [copy.deepcopy(w.units[k]) for k in sorted(w.units)],
             "cities": [copy.deepcopy(w.cities[k]) for k in sorted(w.cities)],
             "camps": [copy.deepcopy(w.camps[k]) for k in sorted(w.camps)],
-            "known_cities": {str(k): copy.deepcopy(w.known_cities[k]) for k in sorted(w.known_cities)},
+            "known_cities": {
+                str(k): copy.deepcopy(w.known_cities[k]) for k in sorted(w.known_cities)
+            },
             "arrays": {name: _enc(getattr(w, name)) for name in _array_fields(w)},
             "decision": {
                 "phase": self.phase,
@@ -401,8 +507,9 @@ class Civ6EraEnv:
             state["yield_gap"] = copy.deepcopy(w.yield_gap)
         return state
 
-    def load_snapshot(self, snap: dict[str, Any], *,
-                      require_version: bool = False) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    def load_snapshot(
+        self, snap: dict[str, Any], *, require_version: bool = False
+    ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
         """Restore a state produced by :meth:`export_snapshot` (alias of ``reset(options={"snapshot": snap})``).
 
         Accepts the dict itself or its JSON text; the stage/config must match this env.
@@ -413,13 +520,19 @@ class Civ6EraEnv:
         if isinstance(snap, (str, bytes)):
             snap = json.loads(snap)
         if require_version and snap.get("contract_version") != self.contract_version:
-            raise ValueError(f"snapshot contract_version {snap.get('contract_version')!r} != "
-                             f"simulator {self.contract_version!r}")
+            raise ValueError(
+                f"snapshot contract_version {snap.get('contract_version')!r} != "
+                f"simulator {self.contract_version!r}"
+            )
         return self.reset(options={"snapshot": snap})
 
     def state_hash(self) -> str:
-        snap = self._export_state()  # S17: without the contract_version tag (pre-S17 hashes unchanged)
-        blob = json.dumps(snap, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        snap = (
+            self._export_state()
+        )  # S17: without the contract_version tag (pre-S17 hashes unchanged)
+        blob = json.dumps(
+            snap, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        )
         return hashlib.sha256(blob.encode("ascii")).hexdigest()
 
     # ---------------------------------------------------------- restore
@@ -429,22 +542,36 @@ class Civ6EraEnv:
         snap = copy.deepcopy(snap)
         cfg = snap["config"]
         if cfg.get("stage", "ancient") != self.stage:
-            raise ValueError(f"snapshot config mismatch for 'stage': {cfg.get('stage', 'ancient')!r} != {self.stage!r}")
-        if "difficulty" in cfg:  # S11: a snapshot only restores into an env of the same difficulty
+            raise ValueError(
+                f"snapshot config mismatch for 'stage': {cfg.get('stage', 'ancient')!r} != {self.stage!r}"
+            )
+        if (
+            "difficulty" in cfg
+        ):  # S11: a snapshot only restores into an env of the same difficulty
             try:
                 snap_diff = normalize_difficulty(cfg["difficulty"])
             except ValueError:
                 snap_diff = cfg["difficulty"]
             if snap_diff != self.config["difficulty"]:
                 raise ValueError(
-                    f"snapshot config mismatch for 'difficulty': {cfg['difficulty']!r} != {self.config['difficulty']!r}")
+                    f"snapshot config mismatch for 'difficulty': {cfg['difficulty']!r} != {self.config['difficulty']!r}"
+                )
         for k in ("max_turns", "map_size", "game_speed", "reward_mode"):
             if k in cfg and cfg[k] != self.config[k]:
-                raise ValueError(f"snapshot config mismatch for {k!r}: {cfg[k]!r} != {self.config[k]!r}")
-        for k, default in V06_DEFAULTS.items():  # S44: a pool taken under other opt-in rules is refused
+                raise ValueError(
+                    f"snapshot config mismatch for {k!r}: {cfg[k]!r} != {self.config[k]!r}"
+                )
+        for (
+            k,
+            default,
+        ) in (
+            V06_DEFAULTS.items()
+        ):  # S44: a pool taken under other opt-in rules is refused
             have, want = cfg.get(k, default), self.v06.get(k, default)
             if have != want:
-                raise ValueError(f"snapshot config mismatch for {k!r}: {have!r} != {want!r}")
+                raise ValueError(
+                    f"snapshot config mismatch for {k!r}: {have!r} != {want!r}"
+                )
         w = self._w()
         if w.track_yield_gap:
             w.yield_gap = snap["yield_gap"]
@@ -477,7 +604,11 @@ class Civ6EraEnv:
             setattr(w, name, _dec(snap["arrays"][name]))
         w.reindex()
         # CONTRACT v0.3.2 escort layer (medieval only; pre-v0.3.2 snapshots carry none)
-        w.sup = _dec(snap["arrays"]["sup"]) if w.medieval and "sup" in snap["arrays"] else np.full_like(w.mil, -1)
+        w.sup = (
+            _dec(snap["arrays"]["sup"])
+            if w.medieval and "sup" in snap["arrays"]
+            else np.full_like(w.mil, -1)
+        )
         w._pyield_cache = None
         w.rebuild_settle_block()
         w._recompute_tile_yields()
@@ -498,17 +629,23 @@ class Civ6EraEnv:
 
     def _prepare_static(self) -> None:
         w = self._w()
-        tn = np.where(w.terrain >= 0, (w.terrain.astype(np.float32) + 1.0) / 8.0, 0.0).astype(np.float32)
+        tn = np.where(
+            w.terrain >= 0, (w.terrain.astype(np.float32) + 1.0) / 8.0, 0.0
+        ).astype(np.float32)
         self._t_terrain_norm = tn
 
     # ========================================================= decisions
     def _find_decision(self) -> bool:
         w = self._w()
         p = w.p
-        if p["cur_tech"] < 0 and any(w.tech_available(w.tech_for_slot(s)) for s in range(16)):
+        if p["cur_tech"] < 0 and any(
+            w.tech_available(w.tech_for_slot(s)) for s in range(16)
+        ):
             self.phase, self.active_city, self.active_unit = PH_TECH, -1, -1
             return True
-        if p["cur_civic"] < 0 and any(w.civic_available(i) for i in range(len(self.rules.civics))):
+        if p["cur_civic"] < 0 and any(
+            w.civic_available(i) for i in range(len(self.rules.civics))
+        ):
             self.phase, self.active_city, self.active_unit = PH_CIVIC, -1, -1
             return True
         if p["policy_window"]:
@@ -522,8 +659,11 @@ class Civ6EraEnv:
             ct = w.cities[cid]
             if ct["visited"]:
                 continue
-            if ct["prod"] < 0 or (not ct["bought"] and self._any_buy(ct)) \
-                    or (self.classical and self._city_v02_decision(ct, cid == own[0])):
+            if (
+                ct["prod"] < 0
+                or (not ct["bought"] and self._any_buy(ct))
+                or (self.classical and self._city_v02_decision(ct, cid == own[0]))
+            ):
                 self.phase, self.active_city, self.active_unit = PH_CITY, cid, -1
                 return True
         for uid in w.owner_units(PLAYER):
@@ -537,8 +677,9 @@ class Civ6EraEnv:
         """v0.2: a city is also visited for a manual strike (94); the first city also offers war (93)
         and, with S48 ``peace_treaty``, peace (92)."""
         w = self._w()
-        return w.strike_target(ct) is not None \
-            or (first_city and (w.can_declare_war() or bool(w.peace_candidates())))
+        return w.strike_target(ct) is not None or (
+            first_city and (w.can_declare_war() or bool(w.peace_candidates()))
+        )
 
     def _advance(self, collect: list[dict[str, Any]]) -> None:
         w = self._w()
@@ -564,8 +705,15 @@ class Civ6EraEnv:
         w = self._w()
         if self.done:
             return
-        if self.classical and w.p["captured_ai_capitals"] >= 1 and not w.p["capital_lost"] \
-                and (not w.continue_after_capital or w.conquest_victory(self.v06["victory_capitals"])):
+        if (
+            self.classical
+            and w.p["captured_ai_capitals"] >= 1
+            and not w.p["capital_lost"]
+            and (
+                not w.continue_after_capital
+                or w.conquest_victory(self.v06["victory_capitals"])
+            )
+        ):
             # CONTRACT v0.2 §5.1: a major AI's original capital captured -> conquest win
             # S44 continue_after_capital: victory_capitals of them held now, and the own one kept
             self.done = True
@@ -576,7 +724,9 @@ class Civ6EraEnv:
         lost = w.p["capital_lost"]
         if not lost:
             has_city = bool(w.owner_alive_cities(PLAYER))
-            has_settler = any(u["type"] == w.SETTLER for u in w.units_of(PLAYER).values())
+            has_settler = any(
+                u["type"] == w.SETTLER for u in w.units_of(PLAYER).values()
+            )
             lost = not has_city and not has_settler
         if lost:
             self.done = True
@@ -594,8 +744,11 @@ class Civ6EraEnv:
             return m
         gold = w.p["gold"]
         for k, slot in enumerate(self.rules.buy_units):
-            if w.can_produce(city, slot) and gold >= w.buy_cost(PLAYER, slot, city) \
-                    and w._free_tile_for(PLAYER, slot, city["r"], city["c"]) is not None:
+            if (
+                w.can_produce(city, slot)
+                and gold >= w.buy_cost(PLAYER, slot, city)
+                and w._free_tile_for(PLAYER, slot, city["r"], city["c"]) is not None
+            ):
                 m[k] = True
         tp = w.tile_purchase(city)
         if tp is not None and gold >= tp[2]:
@@ -607,7 +760,9 @@ class Civ6EraEnv:
         m = np.zeros(96, dtype=np.bool_)
         ph = self.phase
         if ph == PH_TECH:
-            for s in range(16):  # CONTRACT v0.3 §2.2: a slot selects its tier-2 tech once tier 1 is done
+            for s in range(
+                16
+            ):  # CONTRACT v0.3 §2.2: a slot selects its tier-2 tech once tier 1 is done
                 m[A_TECH + s] = w.tech_available(w.tech_for_slot(s))
         elif ph == PH_CIVIC:
             for i in range(len(self.rules.civics)):
@@ -623,8 +778,10 @@ class Civ6EraEnv:
         elif ph == PH_CITY:
             ct = w.cities[self.active_city]
             m[A_PASS] = ct["prod"] >= 0
-            m[A_PRODUCE:A_PRODUCE + 16] = [bool(w.can_produce(ct, s)) for s in range(16)]
-            m[A_BUY:A_BUY + 6] = self._buy_mask(ct)
+            m[A_PRODUCE : A_PRODUCE + 16] = [
+                bool(w.can_produce(ct, s)) for s in range(16)
+            ]
+            m[A_BUY : A_BUY + 6] = self._buy_mask(ct)
             if self.classical:
                 own = w.owner_alive_cities(PLAYER)
                 first_city = bool(own) and own[0] == ct["id"]
@@ -635,8 +792,12 @@ class Civ6EraEnv:
             u = w.units[self.active_unit]
             m[A_PASS] = True
             r, c = u["r"], u["c"]
-            mk = w.move_kind  # S09: the 6 move bits are written with one slice assignment
-            m[A_MOVE:A_MOVE + 6] = [mk(u, r + dr, c + dc) != MK_ILLEGAL for dr, dc in DIRS]
+            mk = (
+                w.move_kind
+            )  # S09: the 6 move bits are written with one slice assignment
+            m[A_MOVE : A_MOVE + 6] = [
+                mk(u, r + dr, c + dc) != MK_ILLEGAL for dr, dc in DIRS
+            ]
             for i, _, _ in w.ranged_targets(u):
                 m[A_RANGED + i] = True
             ucls = w.it_class[u["type"]]
@@ -752,7 +913,9 @@ class Civ6EraEnv:
                 w.upgrade_unit(u)
             if u["id"] in w.units and w.units[u["id"]]["mp"] <= 0:
                 w.units[u["id"]]["done"] = True
-            w.refresh_vision(allow_skip=True)  # S10: skipped when no vision input changed
+            w.refresh_vision(
+                allow_skip=True
+            )  # S10: skipped when no vision input changed
 
     # ============================================================= reward
     def _reward(self) -> float:
@@ -762,7 +925,10 @@ class Civ6EraEnv:
             return 1.0
         if self._w().p["capital_lost"] or self.terminated:
             return -1.0
-        if self.config["reward_mode"] == "stage1_neutral_end" and self.terminal_reward_fn is not None:
+        if (
+            self.config["reward_mode"] == "stage1_neutral_end"
+            and self.terminal_reward_fn is not None
+        ):
             return float(self.terminal_reward_fn(self.episode_metrics()))
         if self.truncated and self.v06["timeout_reward_mode"] == "yield_gap":
             return self._w().yield_gap_reward(YIELD_GAP_BETA)
@@ -810,7 +976,9 @@ class Civ6EraEnv:
     def _obs_global(self) -> np.ndarray:
         w = self._w()
         p = w.p
-        g: list[Any] = [0.0] * 32  # S08: filled as a list, converted once (identical float32 casts)
+        g: list[Any] = [
+            0.0
+        ] * 32  # S08: filled as a list, converted once (identical float32 casts)
         tot = w.player_yields()["tot"]
         era = self.rules.const["era"]
         turn = min(w.turn, self.max_turns)
@@ -823,7 +991,9 @@ class Civ6EraEnv:
         g[6] = p["faith"] / 200.0
         g[7] = tot["faith"] / 30.0
         g[8] = p["era_score"] / 40.0
-        g[9] = float(w.golden_threshold) / 40.0  # stage thresholds (classical MVP 14 / 6, CONTRACT v0.2.1)
+        g[9] = (
+            float(w.golden_threshold) / 40.0
+        )  # stage thresholds (classical MVP 14 / 6, CONTRACT v0.2.1)
         g[10] = float(w.dark_threshold) / 40.0
         if not self.done and 0 <= self.phase <= 5:
             g[11 + self.phase] = 1.0
@@ -834,16 +1004,33 @@ class Civ6EraEnv:
         if p["cur_tech"] >= 0:
             g[21] = p["tech_prog"][p["cur_tech"]] / self.rules.tech_cost(p["cur_tech"])
         if p["cur_civic"] >= 0:
-            g[22] = p["civic_prog"][p["cur_civic"]] / self.rules.civic_cost(p["cur_civic"])
+            g[22] = p["civic_prog"][p["cur_civic"]] / self.rules.civic_cost(
+                p["cur_civic"]
+            )
         g[23] = 1.0 if p["pantheon"] >= 0 else 0.0
-        g[24] = sum(1 for pl in w.players[1:w.n_major] if pl["at_war"]) / 7.0
+        g[24] = sum(1 for pl in w.players[1 : w.n_major] if pl["at_war"]) / 7.0
         g[25] = w.military_strength() / 300.0
-        if self.classical:  # CONTRACT v0.2 §3 (v0.1.1 reserved slots stay 0.0 in stage="ancient")
+        if (
+            self.classical
+        ):  # CONTRACT v0.2 §3 (v0.1.1 reserved slots stay 0.0 in stage="ancient")
             if p["era"] >= 2:  # CONTRACT v0.3 §2.3: T56~T80
-                g[1] = min(1.0, max(0.0, (turn - w.classical_end_turn) / float(self.max_turns - w.classical_end_turn)))
+                g[1] = min(
+                    1.0,
+                    max(
+                        0.0,
+                        (turn - w.classical_end_turn)
+                        / float(self.max_turns - w.classical_end_turn),
+                    ),
+                )
             elif p["era"] >= 1:
                 end = w.classical_end_turn if self.medieval else self.max_turns
-                g[1] = min(1.0, max(0.0, (turn - w.ancient_end_turn) / float(end - w.ancient_end_turn)))
+                g[1] = min(
+                    1.0,
+                    max(
+                        0.0,
+                        (turn - w.ancient_end_turn) / float(end - w.ancient_end_turn),
+                    ),
+                )
             g[26] = float(p["era"])
             g[27] = float(p["age"])
             g[28] = float(p["gov_tier"])
@@ -876,9 +1063,15 @@ class Civ6EraEnv:
         buf[1:] *= buf[0]
         return buf.transpose(1, 2, 0).copy()
 
-    def city_extra_features(self, *, own: dict[str, Any] | None = None, owner: int = -1,
-                            pressure: dict[int, tuple[float, float, int]] | None = None,
-                            amenity: int | None = None, weary: dict[int, int] | None = None) -> list[float]:
+    def city_extra_features(
+        self,
+        *,
+        own: dict[str, Any] | None = None,
+        owner: int = -1,
+        pressure: dict[int, tuple[float, float, int]] | None = None,
+        amenity: int | None = None,
+        weary: dict[int, int] | None = None,
+    ) -> list[float]:
         """S49 (S45 §2): columns 16.. of a city row -- ``own`` city, else a foreign one remembered as ``owner``'s.
 
         A foreign row shows the player's own diplomatic state with the remembered owner and nothing else. Of an own
@@ -895,9 +1088,20 @@ class Civ6EraEnv:
                 f[0] = own["loyalty"] / 100.0
                 f[1] = min(1.5, max(-1.5, w.loyalty_change(own, pressure) / 20.0))
             if w.amenities:
-                f[2] = min(2.0, max(-2.0, (w.amenity_surplus()[own["id"]] if amenity is None else amenity) / 5.0))
+                f[2] = min(
+                    2.0,
+                    max(
+                        -2.0,
+                        (w.amenity_surplus()[own["id"]] if amenity is None else amenity)
+                        / 5.0,
+                    ),
+                )
             if w.war_weariness:
-                f[3] = min(2.0, (w.city_weariness() if weary is None else weary).get(own["id"], 0) / 5.0)
+                f[3] = min(
+                    2.0,
+                    (w.city_weariness() if weary is None else weary).get(own["id"], 0)
+                    / 5.0,
+                )
             return f
         diplo = 0.0
         if 1 <= owner < w.n_major:
@@ -911,7 +1115,9 @@ class Civ6EraEnv:
     def _obs_cities(self, cr: int, cc: int) -> tuple[np.ndarray, np.ndarray]:
         w = self._w()
         wide = self.obs_cities_columns != 16
-        pressure = w._loyalty_pressure() if wide and w.loyalty else None  # once for all own rows
+        pressure = (
+            w._loyalty_pressure() if wide and w.loyalty else None
+        )  # once for all own rows
         weary = w.city_weariness() if wide and w.war_weariness else None
         # row = (sort class, distance, features, capital rank); the rank is only read by the S30 opt-in layout:
         # -1 = not a remembered major-AI capital, 0 = one of an AI the player is at war with, 1 = otherwise
@@ -925,18 +1131,31 @@ class Civ6EraEnv:
             slot = ct["prod"]
             prog = 0.0
             if slot >= 0:
-                prog = min(1.0, ct["prog"][slot] / max(1e-6, w.item_cost_for(PLAYER, slot, ct)))
+                prog = min(
+                    1.0, ct["prog"][slot] / max(1e-6, w.item_cost_for(PLAYER, slot, ct))
+                )
             f = [
                 1.0 if (self.phase == PH_CITY and cid == self.active_city) else 0.0,
-                1.0, 0.0, 1.0 if ct["capital"] else 0.0,
-                (ct["r"] - cr) / 16.0, (ct["c"] - cc) / 16.0,
-                ct["pop"] / 15.0, w.city_total_hp(ct) / 200.0, w.city_strength(ct) / 50.0,
+                1.0,
+                0.0,
+                1.0 if ct["capital"] else 0.0,
+                (ct["r"] - cr) / 16.0,
+                (ct["c"] - cc) / 16.0,
+                ct["pop"] / 15.0,
+                w.city_total_hp(ct) / 200.0,
+                w.city_strength(ct) / 50.0,
                 1.0 if ct["walls"] else 0.0,
-                y["food"] / 20.0, y["prod"] / 20.0, y["sci"] / 20.0, y["cul"] / 20.0,
-                prog, 1.0 if "MONUMENT" in ct["bld"] else 0.0,
+                y["food"] / 20.0,
+                y["prod"] / 20.0,
+                y["sci"] / 20.0,
+                y["cul"] / 20.0,
+                prog,
+                1.0 if "MONUMENT" in ct["bld"] else 0.0,
             ]
             if wide:
-                f += self.city_extra_features(own=ct, pressure=pressure, amenity=y.get("amenity"), weary=weary)
+                f += self.city_extra_features(
+                    own=ct, pressure=pressure, amenity=y.get("amenity"), weary=weary
+                )
             d = abs(ct["r"] - cr) + abs(ct["c"] - cc) + abs(ct["r"] - cr + ct["c"] - cc)
             rows.append((0 if f[0] else 1, d, f, -1))
         foreign: list[tuple[int, int, list[float], int]] = []
@@ -949,10 +1168,22 @@ class Civ6EraEnv:
             if live is not None and (cid not in live or live[cid]["owner"] == PLAYER):
                 continue
             f = [
-                0.0, 0.0, 1.0 if kc["owner"] >= w.n_major else 0.0, 1.0 if kc["capital"] else 0.0,
-                (kc["r"] - cr) / 16.0, (kc["c"] - cc) / 16.0,
-                kc["pop"] / 15.0, kc["hp"] / 200.0, kc["def"] / 50.0, 1.0 if kc["walls"] else 0.0,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  # private yields / production never exposed
+                0.0,
+                0.0,
+                1.0 if kc["owner"] >= w.n_major else 0.0,
+                1.0 if kc["capital"] else 0.0,
+                (kc["r"] - cr) / 16.0,
+                (kc["c"] - cc) / 16.0,
+                kc["pop"] / 15.0,
+                kc["hp"] / 200.0,
+                kc["def"] / 50.0,
+                1.0 if kc["walls"] else 0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,  # private yields / production never exposed
             ]
             if wide:
                 if kc["owner"] not in extra:
@@ -960,7 +1191,11 @@ class Civ6EraEnv:
                 f += extra[kc["owner"]]
             d = abs(kc["r"] - cr) + abs(kc["c"] - cc) + abs(kc["r"] - cr + kc["c"] - cc)
             pid = kc["owner"]  # remembered (public) owner
-            rank = (0 if w.players[pid]["at_war"] else 1) if kc["capital"] and 1 <= pid < w.n_major else -1
+            rank = (
+                (0 if w.players[pid]["at_war"] else 1)
+                if kc["capital"] and 1 <= pid < w.n_major
+                else -1
+            )
             foreign.append((2, d, f, rank))
         cap = self.MAX_CITIES
         allr = sorted(rows + foreign, key=lambda x: (x[0], x[1]))
@@ -968,8 +1203,10 @@ class Civ6EraEnv:
         if reserve is not None and len(allr) > cap:
             # S30 opt-in (S29 plan B): keep `reserve` rows for remembered major-AI capitals (at war first, then
             # nearest), fill the rest in legacy order and keep the legacy order among the chosen rows
-            caps = sorted((i for i, x in enumerate(allr) if x[3] >= 0),
-                          key=lambda i: (allr[i][3], allr[i][1], i))[:reserve]
+            caps = sorted(
+                (i for i, x in enumerate(allr) if x[3] >= 0),
+                key=lambda i: (allr[i][3], allr[i][1], i),
+            )[:reserve]
             rest = [i for i in range(len(allr)) if i not in caps][: cap - len(caps)]
             allr = [allr[i] for i in sorted(caps + rest)]
         allr = allr[:cap]
@@ -1003,33 +1240,75 @@ class Civ6EraEnv:
         foreign.sort(key=lambda x: (x[0], x[1]))
         # S08/S09: rows are assembled as Python lists and written once (same float64 -> float32 casts per element)
         rows: list[list[float]] = []
-        it_class, it_combat, it_ranged, it_mil = w.it_class, w.it_combat, w.it_ranged, w.it_military
+        it_class, it_combat, it_ranged, it_mil = (
+            w.it_class,
+            w.it_combat,
+            w.it_ranged,
+            w.it_military,
+        )
         th = w.combat["promotion_xp"]
         nth = len(th)
         cap = self.MAX_UNITS
         reserved = _UNITS_FOREIGN_RESERVED.get(self.obs_units_layout)
-        if reserved is not None:  # S27 opt-in: nearest own + reserved nearest visible foreign
-            rest = sorted(own[1:] if own and own[0] == active else own,
-                          key=lambda x: (abs(own_d[x]["r"] - cr) + abs(own_d[x]["c"] - cc)
-                                         + abs(own_d[x]["r"] - cr + own_d[x]["c"] - cc), x))
+        if (
+            reserved is not None
+        ):  # S27 opt-in: nearest own + reserved nearest visible foreign
+            rest = sorted(
+                own[1:] if own and own[0] == active else own,
+                key=lambda x: (
+                    abs(own_d[x]["r"] - cr)
+                    + abs(own_d[x]["c"] - cc)
+                    + abs(own_d[x]["r"] - cr + own_d[x]["c"] - cc),
+                    x,
+                ),
+            )
             own = ([active] if active in own_d else []) + rest
-            own = own[:min(len(own), max(cap - reserved, cap - len(foreign)))]
+            own = own[: min(len(own), max(cap - reserved, cap - len(foreign)))]
         for uid in own[:cap]:
             u = own_d[uid]
             ut = u["type"]
             lvl = u["lvl"]
-            row = [1.0 if uid == active else 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                   (u["r"] - cr) / 16.0, (u["c"] - cc) / 16.0, u["hp"] / 100.0, u["mp"] / 4.0,
-                   max(it_combat[ut], it_ranged[ut]) / 50.0, u["charges"] / 5.0,
-                   1.0 if (it_mil[ut] and lvl < nth and u["xp"] >= th[lvl]) else 0.0]  # == World.can_promote(u)
+            row = [
+                1.0 if uid == active else 0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                (u["r"] - cr) / 16.0,
+                (u["c"] - cc) / 16.0,
+                u["hp"] / 100.0,
+                u["mp"] / 4.0,
+                max(it_combat[ut], it_ranged[ut]) / 50.0,
+                u["charges"] / 5.0,
+                1.0 if (it_mil[ut] and lvl < nth and u["xp"] >= th[lvl]) else 0.0,
+            ]  # == World.can_promote(u)
             row[2 + it_class[ut]] = 1.0
             rows.append(row)
         barb = w.BARB
-        for _, _, u in foreign[:cap - len(rows)]:
+        for _, _, u in foreign[: cap - len(rows)]:
             ut = u["type"]
-            row = [0.0, -1.0 if u["owner"] == barb else -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                   (u["r"] - cr) / 16.0, (u["c"] - cc) / 16.0, u["hp"] / 100.0, 0.0,
-                   max(it_combat[ut], it_ranged[ut]) / 50.0, 0.0, 0.0]  # public base strength only
+            row = [
+                0.0,
+                -1.0 if u["owner"] == barb else -0.5,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                (u["r"] - cr) / 16.0,
+                (u["c"] - cc) / 16.0,
+                u["hp"] / 100.0,
+                0.0,
+                max(it_combat[ut], it_ranged[ut]) / 50.0,
+                0.0,
+                0.0,
+            ]  # public base strength only
             row[2 + it_class[ut]] = 1.0
             rows.append(row)
         n = len(rows)
@@ -1041,11 +1320,15 @@ class Civ6EraEnv:
     def _obs_tech_civic(self) -> np.ndarray:
         w = self._w()
         p = w.p
-        t = [0.0] * 32  # S08: filled as a list, converted once (identical float32 casts)
+        t = [
+            0.0
+        ] * 32  # S08: filled as a list, converted once (identical float32 casts)
         for i in range(11):
             t[i] = 1.0 if p["tech_done"][i] else (0.5 if p["tech_boost"][i] else 0.0)
         for i in range(7):
-            t[11 + i] = 1.0 if p["civic_done"][i] else (0.5 if p["civic_boost"][i] else 0.0)
+            t[11 + i] = (
+                1.0 if p["civic_done"][i] else (0.5 if p["civic_boost"][i] else 0.0)
+            )
         for i in range(8):
             t[18 + i] = 1.0 if p["policies"][i] else 0.0
         if self.classical:  # CONTRACT v0.2 §3: classical techs 11..15, POLITICAL_PHILOSOPHY (civic slot 8)
@@ -1053,7 +1336,11 @@ class Civ6EraEnv:
                 i = 11 + k
                 t2 = w.tier2_by_slot.get(i)
                 if t2 is None:
-                    t[26 + k] = 1.0 if p["tech_done"][i] else (0.5 if p["tech_boost"][i] else 0.0)
+                    t[26 + k] = (
+                        1.0
+                        if p["tech_done"][i]
+                        else (0.5 if p["tech_boost"][i] else 0.0)
+                    )
                 else:  # CONTRACT v0.3 §2.3: 0 / 0.25 tier-1 eureka / 0.5 tier-1 done / 0.75 tier-2 eureka / 1.0
                     if p["tech_done"][t2]:
                         t[26 + k] = 1.0
@@ -1080,7 +1367,9 @@ class Civ6EraEnv:
             era_score += int(p["classical_era_score"])
         return {
             "survived": bool(survived),
-            "ended_turn": int(self.ended_turn if self.done else min(w.turn, self.max_turns)),
+            "ended_turn": int(
+                self.ended_turn if self.done else min(w.turn, self.max_turns)
+            ),
             "cities_count": len(cities),
             "total_pop": int(sum(w.cities[c]["pop"] for c in cities)),
             "cumulative_science": float(round(p["cum_science"], 4)),
@@ -1106,12 +1395,29 @@ class Civ6EraEnv:
             "civics_completed": int(sum(p["civic_done"])),
             "won": bool(self.won),
             "age_type": int(p["age"]),
-            "ancient_era_score": int(p["ancient_era_score"] if p["era"] >= 1 else p["era_score"]),
-            "classical_era_score": int(p["classical_era_score"] if p["era"] >= 2 else
-                                       (p["era_score"] if p["era"] >= 1 else 0)),
-            **({"medieval_era_score": int(p["era_score"] if p["era"] >= 2 else 0)} if self.medieval else {}),
-            **({k: int(p[k]) for k in ("peace_count", "peace_refusals", "war_turns")} if w.peace_treaty else {}),
-            **({k: int(p[k]) for k in ("loyalty_cities_lost", "loyalty_cities_gained")} if w.loyalty else {}),
+            "ancient_era_score": int(
+                p["ancient_era_score"] if p["era"] >= 1 else p["era_score"]
+            ),
+            "classical_era_score": int(
+                p["classical_era_score"]
+                if p["era"] >= 2
+                else (p["era_score"] if p["era"] >= 1 else 0)
+            ),
+            **(
+                {"medieval_era_score": int(p["era_score"] if p["era"] >= 2 else 0)}
+                if self.medieval
+                else {}
+            ),
+            **(
+                {k: int(p[k]) for k in ("peace_count", "peace_refusals", "war_turns")}
+                if w.peace_treaty
+                else {}
+            ),
+            **(
+                {k: int(p[k]) for k in ("loyalty_cities_lost", "loyalty_cities_gained")}
+                if w.loyalty
+                else {}
+            ),
         }
 
     def behavior_descriptor(self) -> list[float]:
@@ -1123,7 +1429,9 @@ class Civ6EraEnv:
         if self.medieval:  # CONTRACT v0.3 keeps the BD schema; T80 scale (⚠️ 확인 필요)
             exp_div, chop_div, expl_div = 6.0, 10.0, 550.0
         else:
-            exp_div, chop_div, expl_div = (5.0, 8.0, 400.0) if self.classical else (4.0, 6.0, 250.0)
+            exp_div, chop_div, expl_div = (
+                (5.0, 8.0, 400.0) if self.classical else (4.0, 6.0, 250.0)
+            )
         return [
             float(np.clip((cities - 1) / exp_div, 0.0, 1.0)),
             float(np.clip(mil, 0.0, 1.0)),
@@ -1131,7 +1439,9 @@ class Civ6EraEnv:
             float(np.clip(int(w.explored.sum()) / expl_div, 0.0, 1.0)),
         ]
 
-    def _info(self, *, turn_ended: bool, summaries: list[dict[str, Any]]) -> dict[str, Any]:
+    def _info(
+        self, *, turn_ended: bool, summaries: list[dict[str, Any]]
+    ) -> dict[str, Any]:
         w = self._w()
         info: dict[str, Any] = {
             "turn": int(self.ended_turn if self.done else min(w.turn, self.max_turns)),
