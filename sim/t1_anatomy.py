@@ -22,6 +22,10 @@ same, see tests/sim/test_s58_t1_anatomy.py). The JSON holds counts, turns and ra
 With ``loyalty`` the collector also looks right before and after ``World._loyalty_turn``: the garrison of a city that
 changes sides is thrown out in that call (S59). Only the player's own cities are described.
 
+S60 ``summary.pre_war``: how often the policy could have started a war (action 93) in peace, how often its troops
+already stood at a known city of a major (``READY_UNITS`` within ``READY_RADIUS``), and what a checkpoint's
+probability of 93 was then. "Ready" is a yardstick for the report, nothing the policy sees or is rewarded for.
+
 ``torch`` / ``rl`` are imported only for ``--policy checkpoint``.
 """
 
@@ -33,7 +37,7 @@ import statistics
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from math import comb, sqrt
+from math import comb, fsum, sqrt
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +67,7 @@ from sim.world import MK_ATTACK_CITY, MK_CAPTURE_CITY, MK_MOVE, PLAYER, World
 SCHEMA = "vic666reg.t1_anatomy/1"
 HORIZON = 120
 FRONT_RADIUS = 3  # S56 §2.1
+READY_UNITS, READY_RADIUS = 4, 5  # S60: combat units (no scouts) around one known city
 FAR, NEAR = 9, 3  # S56 §3.1: hexes to the nearest known city of a war enemy
 
 # the opt-in rules of the Kaggle tracks: B-5 .. B-9 (b1) and B-5b .. B-7b (b1 ~ b5)
@@ -112,6 +117,24 @@ GENERIC_NAMES = ("best_ppo", "best_conquest", "best", "latest", "last", "final")
 PolicyFn = Callable[[Mapping[str, np.ndarray]], int]
 
 
+class GreedyPolicy:
+    """The most likely action; ``probability`` answers for the last observation it was called with."""
+
+    def __init__(self, logits: Callable[[Mapping[str, np.ndarray]], np.ndarray]):
+        self._logits = logits
+        self._last: np.ndarray | None = None
+
+    def __call__(self, obs: Mapping[str, np.ndarray]) -> int:
+        self._last = self._logits(obs)
+        return int(self._last.argmax())
+
+    def probability(self, action: int) -> float:
+        assert self._last is not None
+        x = self._last.astype(np.float64)
+        p = np.exp(x - x.max())
+        return float(p[action] / p.sum())
+
+
 class T1Collector:
     """Counters of one game. ``observe`` on every decision frame, ``before`` / ``after`` around every ``step``.
 
@@ -132,6 +155,8 @@ class T1Collector:
         self.c: Counter[str] = Counter()  # friend / foe, march and city attack counters
         self.built: list[str] = []
         self.gold_scouts = 0
+        self.pre_war: Counter[str] = Counter()
+        self.war_prob: dict[str, list[float]] = {"legal": [], "ready": []}
         # a key exists while its rule is on, also in a game that never founds a city
         self.turns: Counter[str] = Counter(turns=0)
         if w.amenities:
@@ -292,6 +317,35 @@ class T1Collector:
             c["war_cities_mixed"] += any(enemy) and not all(enemy)
             c["war_cities_unresolved"] += not all(enemy) and not wide
 
+    # ------------------------------------------------------------- pre-war
+    def _peace_ready(self) -> bool:
+        """At peace with every major, with an army around a known city of one of them."""
+        if self.at_war:
+            return False
+        units = self._combat_units()
+        return len(units) >= READY_UNITS and any(
+            sum(dist(u["r"], u["c"], r, c) <= READY_RADIUS for u in units)
+            >= READY_UNITS
+            for r, c in self._known(False)
+        )
+
+    def declare_war_option(
+        self,
+        obs: Mapping[str, np.ndarray],
+        action: int,
+        probability: Callable[[int], float] | None = None,
+    ) -> None:
+        """S60: count a decision in which action 93 is legal; call it before ``step``."""
+        if self.env.phase != PH_CITY or not obs["action_mask"][A_DECLARE_WAR]:
+            return
+        p = None if probability is None else probability(A_DECLARE_WAR)
+        for key, hit in (("legal", True), ("ready", self._peace_ready())):
+            if hit:
+                self.pre_war[key] += 1
+                self.pre_war[f"{key}_chosen"] += action == A_DECLARE_WAR
+                if p is not None:
+                    self.war_prob[key].append(p)
+
     # ----------------------------------------------------------- one step
     def before(self, action: int) -> None:
         env, w = self.env, self.w
@@ -446,6 +500,17 @@ class T1Collector:
             "first_builds": self.built,
             "gold_scouts": int(self.gold_scouts),
             "counts": {k: int(c[k]) for k in sorted(c)},
+            "pre_war": {
+                "declare_war_legal_decisions": self.pre_war["legal"],
+                "declare_war_chosen": self.pre_war["legal_chosen"],
+                "peace_ready_decisions": self.pre_war["ready"],
+                "declare_war_chosen_when_ready": self.pre_war["ready_chosen"],
+                **{
+                    f"declare_war_prob_when_{k}_{name}": fn(v) if v else None
+                    for k, v in self.war_prob.items()
+                    for name, fn in (("sum", fsum), ("max", max))
+                },
+            },
             "turn_counts": {k: int(t[k]) for k in sorted(t)},
             # None: the rule is off
             "loyalty_cities_lost": int(w.p["loyalty_cities_lost"])
@@ -465,6 +530,7 @@ def play_episode(env: Civ6EraEnv, policy_fn: PolicyFn, seed: int) -> dict[str, A
     while not done:
         col.observe(obs)
         action = int(policy_fn(obs))
+        col.declare_war_option(obs, action, getattr(policy_fn, "probability", None))
         col.before(action)
         obs, _r, term, trunc, info = env.step(action)
         col.after(info)
@@ -497,12 +563,12 @@ def _greedy(agent: Any) -> PolicyFn:
 
     from rl.ppo import tensors
 
-    def act(obs: Mapping[str, np.ndarray]) -> int:
+    def logits(obs: Mapping[str, np.ndarray]) -> np.ndarray:
         batch = {k: np.asarray(v)[None] for k, v in obs.items()}
         with torch.inference_mode():
-            return int(agent.forward(tensors(batch, agent.device))[0].argmax(-1)[0])
+            return agent.forward(tensors(batch, agent.device))[0][0].cpu().numpy()
 
-    return act
+    return GreedyPolicy(logits)
 
 
 def _play_seeds(
@@ -556,6 +622,47 @@ def _loyalty_losses(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "loyalty_lost_turns_held": _dist([x["turns_held"] for x in lost]),
     }
     return out if on else dict.fromkeys(out)
+
+
+def _pre_war(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S60: chances to declare war; the probabilities are ``None`` for a policy without them."""
+    rows = [g["pre_war"] for g in games]
+    ready = [r for r in rows if r["peace_ready_decisions"]]
+    out: dict[str, Any] = {
+        "ready_units": READY_UNITS,
+        "ready_radius": READY_RADIUS,
+        "declare_war_legal_episodes": sum(
+            r["declare_war_legal_decisions"] > 0 for r in rows
+        ),
+        "peace_ready_episodes": len(ready),
+        # ready at least once, and 93 never chosen in such a decision
+        "peace_ready_episodes_not_declared": sum(
+            not r["declare_war_chosen_when_ready"] for r in ready
+        ),
+        **{
+            k: sum(r[k] for r in rows)
+            for k in (
+                "declare_war_legal_decisions",
+                "declare_war_chosen",
+                "peace_ready_decisions",
+                "declare_war_chosen_when_ready",
+            )
+        },
+    }
+    for k, n in (
+        ("legal", out["declare_war_legal_decisions"]),
+        ("ready", out["peace_ready_decisions"]),
+    ):
+        name = f"declare_war_prob_when_{k}"
+        some = [r for r in rows if r[f"{name}_sum"] is not None]
+        # six significant digits: a suppressed action must not be rounded to 0
+        out[f"{name}_mean"] = (
+            float(f"{fsum(r[f'{name}_sum'] for r in some) / n:.6g}") if some else None
+        )
+        out[f"{name}_max"] = (
+            float(f"{max(r[f'{name}_max'] for r in some):.6g}") if some else None
+        )
+    return out
 
 
 def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -644,6 +751,7 @@ def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "cities_final_mean": _dist([g["cities_final"] for g in games])["mean"],
             "gold_scouts_per_game": _rate(sum(g["gold_scouts"] for g in games), n),
         },
+        "pre_war": _pre_war(games),
         "friction": {
             "loyalty_cities_lost": total("loyalty_cities_lost"),
             **_loyalty_losses(games),
@@ -687,6 +795,7 @@ def paired(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any] |
         "loyalty_losses",
         "peace_count",
         "peace_refusals",
+        "pre_war",  # not in reports written before S60
     }
     same = sum(
         all(x[key] == y[key] for key in x if key not in only_rule)
@@ -872,6 +981,10 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
             num(s["friction"].get(f"loyalty_lost_{k}")) for k in keys
         )
 
+    def pre(cell: Callable[[Mapping[str, Any]], str]) -> Callable[..., str]:
+        # reports written before S60 have no such section
+        return lambda s: cell(s["pre_war"]) if "pre_war" in s else "—"
+
     rows: list[tuple[str, Callable[[Mapping[str, Any]], str]]] = [
         (
             "승 / 시간 종료 / 패",
@@ -899,6 +1012,21 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
         ("적 도시 발견", funnel("enemy_city_sighted")),
         ("적 수도 발견", funnel("enemy_cap_sighted")),
         ("플레이어 선전포고 (`93`)", funnel("war_declared")),
+        (
+            "평화 준비 기회 (판/결정)",
+            pre(
+                lambda p: f"{p['peace_ready_episodes']} / {p['peace_ready_decisions']}"
+            ),
+        ),
+        (
+            "준비 시 93 선택 / 평균 확률",
+            pre(
+                lambda p: (
+                    f"{p['declare_war_chosen_when_ready']} / "
+                    f"{num(p['declare_war_prob_when_ready_mean'])}"
+                )
+            ),
+        ),
         ("전쟁 시작 (누가 했든)", funnel("any_war")),
         ("적 도시 3칸 안 최대 병력: 중앙값 / 평균", lambda s: mid(s["front_max"])),
         *(
