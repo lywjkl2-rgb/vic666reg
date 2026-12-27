@@ -236,6 +236,7 @@ def gate_t120(
     *,
     include_k48=False,
     include_t1=False,
+    t1_relay_ratio=None,
 ):
     if include_t1 and not include_k48:
         raise ValueError("include_t1 requires include_k48")
@@ -260,10 +261,17 @@ def gate_t120(
             ("--env-seed-start", str(int(option(args, "--env-seed-start")) + 1000000)),
             ("--out", f"runs/{name}"),
             ("--relay-max-turns", "120"),
-            ("--relay-ratio", "0.50"),
+            (
+                "--relay-ratio",
+                "0.50" if t1_relay_ratio is None else str(t1_relay_ratio),
+            ),
             ("--init-weights", f"runs/{k48['name']}/best_ppo.pt"),
         ):
             args[args.index(flag) + 1] = value
+        if t1_relay_ratio == 0:
+            for flag in ("--relay-pool", "--relay-pool-weights", "--relay-max-turns"):
+                pos = args.index(flag)
+                del args[pos : pos + 2]
         steps.append({**k48, "name": name, "args": args, "min_best_fitness": 0.05})
     return steps
 
@@ -948,7 +956,12 @@ def main(argv=None):
     parser.add_argument(
         "--include-t1",
         action="store_true",
-        help="After gate_t120 k48, train with 50% fresh starts and evaluate from T1",
+        help="After gate_t120 k48, train with fresh starts (default 50%) and evaluate from T1",
+    )
+    parser.add_argument(
+        "--t1-relay-ratio",
+        type=float,
+        help="Training relay fraction for --include-t1 only (0 to 0.9, default 0.50)",
     )
     parser.add_argument(
         "--train-size", type=int, default=32, help="Training snapshots per preset pool"
@@ -1048,6 +1061,10 @@ def main(argv=None):
     opts = parse_sim_args(parser, argv)
     opts.v06 = v06_overrides(opts.v06)
     opts.sim_flags = []
+    if opts.t1_relay_ratio is not None and (
+        not opts.include_t1 or not 0 <= opts.t1_relay_ratio <= 0.9
+    ):
+        parser.error("--t1-relay-ratio requires --include-t1 and a value in [0, 0.9]")
     if opts.include_t1 and (opts.preset != "gate_t120" or not opts.include_k48):
         parser.error("--include-t1 requires --preset gate_t120 --include-k48")
     if opts.preset == "gate_t120":
@@ -1109,7 +1126,11 @@ def main(argv=None):
         builder = presets[opts.preset]
         kwargs = {"init_weights": opts.init_weights} if opts.init_weights else {}
         if opts.include_k48:
-            kwargs.update(include_k48=True, include_t1=opts.include_t1)
+            kwargs.update(
+                include_k48=True,
+                include_t1=opts.include_t1,
+                t1_relay_ratio=opts.t1_relay_ratio,
+            )
         steps = builder(train_size=opts.train_size, val_size=opts.val_size, **kwargs)
     else:
         if (opts.train_size, opts.val_size) != (32, 16):
@@ -1139,6 +1160,7 @@ def main(argv=None):
         if (
             opts.preset == "gate_t120"
             and selected[0]["module"] == "ppo"
+            and "--relay-pool" in selected[0]["args"]
             and not opts.force
         ):
             # A standalone checkpoint need not come with T120 pools.
