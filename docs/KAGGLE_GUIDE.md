@@ -1,6 +1,6 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `H66` (**`A58 #186`·`S58 #187` 병합 · `B-9` 128시드 사상 최초 양수 피트니스 `+0.0547` [$p=0.023$ ✅] 달성 · `S58` 해부로 `18u+20c` 타깃 오차 절반 격감 및 거북이 `PASS` 함정 규명 → `B-10` [`b9_t1` 16열] ∥ `B-10b` [`b6_k48` `18u+20c`] 거북이 차단 `draw_penalty=-0.25` + `A58` 연속 선형 어닐링 투입**) · `origin/main` · 2026-12-27  
+> **최신화 기준**: `H67` (**`A59 #189`·`S59 #190` 병합 · `B-10`에서 `draw_penalty -0.25`의 거북이 치유(`PASS 32.5%→10.7%`)·정찰 복구(`55.5%→71.9%`) 및 `pWarW = 0 vs 교사 34` 병목 규명 → `B-11` [`prince b1` `dp -0.40` + `A59` 선정] ∥ `B-11b` [풀 `prince b1~b5` + `18u+20c` `b9_t1` 출발 + `A59` 선정] 투입**) · `origin/main` · 2026-12-27  
 > **목적**: CPU 병목(`VRAM 48~116 MiB`, `params 194k`)인 우리 프로젝트는 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 를 모두 Kaggle 무료 CPU-only(`4 vCPU`, `RAM ≤ 1.30 GB`)로 돌파했습니다. `A52`의 **`--jobs 4`** 병렬화로 풀 생성도 **~3배 단축**되었습니다.
 
 ## 0. 무브라우저 CLI 자동 실행 (`eval.kaggle_runner` · 무료, 부가 비용 0원)
@@ -17,13 +17,13 @@
      ```
 2. **자동 제출 / 상태 확인 / 자동 회수·정리 (Gemini가 `eval.gh_merge intake` / `ship`으로 일괄 대행)**:
    ```powershell
-   # B-10 (16열 b9_t1 출발 + 거북이 차단 draw_penalty=-0.25 + A58 연속 선형 어닐링 + 128시드 + S58 해부)
-   # B-10b (18열 유닛 + 20열 도시 b6_k48 출발 + 동일 거북이 차단·연속 어닐링 + 128시드 + S58 해부)
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b10
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b10b
+   # B-11 (prince b1 + draw_penalty -0.40 + A59 eval_score_mode + best_conquest.pt + 128시드 + S59 라벨 해부)
+   # B-11b (풀 prince b1~b5 + 18u+20c + b9_t1 출발 + A59 선정·best_conquest.pt + 128시드 + S59 라벨 해부)
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b11
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b11b
 
    # 일괄 상태 확인·완료 시 자동 회수·PR 감사 (권한 창 최소화 1회 실행)
-   .\.venv\Scripts\python.exe -m eval.gh_merge intake --kaggle-track b10 --kaggle-track b10b --pull-complete --fetch
+   .\.venv\Scripts\python.exe -m eval.gh_merge intake --kaggle-track b11 --kaggle-track b11b --pull-complete --fetch
    ```
    > **안정성 보장 (`H65`)**: 생성되는 `script.py`는 `try ... finally: pack_outputs()`로 감싸져 있어, 후속 평가 명령에서 예기치 못한 오류가 나더라도 이미 학습된 `best_ppo.pt`와 `train.jsonl`은 항상 `.tar.gz`로 보존됩니다. `rl.eval_compare` 시드도 held-out 구간(`--seed-start 200000`)으로 고정되었습니다.
 

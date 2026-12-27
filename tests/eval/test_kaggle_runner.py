@@ -168,6 +168,30 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--rollout-temperature 1.0 --rollout-temperature-end 0.7" in b10b_script
     assert "b10b_anatomy32.json" in b10b_script
 
+    rc_b11 = kaggle_runner.main(
+        ["push", "--track", "b11", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b11 == 0
+    b11_script = (jobs_dir / "vic666-b11-v06ab1-t1-dp40" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--draw-penalty -0.40 --eval-score-mode draw_penalty" in b11_script
+    assert "--save-best-conquest" in b11_script
+    assert "--relay-ratio 0.30 --relay-ratio-end 0.00" in b11_script
+    assert "best_conquest.pt" in b11_script
+
+    rc_b11b = kaggle_runner.main(
+        ["push", "--track", "b11b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b11b == 0
+    b11b_script = (jobs_dir / "vic666-b11b-v06b5-t1-u18c20" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--peace-treaty --loyalty --amenities --war-weariness" in b11b_script
+    assert "--obs-units-columns 18 --obs-cities-columns 20" in b11b_script
+    assert "--eval-score-mode draw_penalty --save-best-conquest" in b11b_script
+    assert "--release-tag ckpt-b9 --aliases b9_t1" in b11b_script
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())

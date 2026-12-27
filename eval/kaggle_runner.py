@@ -44,6 +44,10 @@ SUMMARY_SCALAR_KEYS: tuple[str, ...] = (
     "obs_units_columns",
     "obs_cities_columns",
     "rollout_temperature",
+    "eval_score_mode",
+    "eval_sparse_fitness",
+    "best_conquest_rate",
+    "best_conquest_iteration",
 )
 
 
@@ -115,6 +119,29 @@ B10_PPO_FLAGS = (
     "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 80 --seed 42 "
     "--rollout-temperature 1.0 --rollout-temperature-end 0.7"
 )
+
+B11_B5_COMMON = (
+    f"{B10_COMMON} --obs-units-columns 18 --obs-cities-columns 20 "
+    "--peace-treaty --loyalty --amenities --war-weariness --ai-noncapital-walls"
+)
+
+B11_PPO_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.40 --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.001 "
+    "--logit-mean-l2-coef 0.003 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.15 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 5e-5 --lr-schedule adaptive "
+    "--lr-max 7.5e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 80 --seed 42 "
+    "--rollout-temperature 1.0 --rollout-temperature-end 0.75"
+)
+
+B11B_PPO_FLAGS = f"{B10_PPO_FLAGS} --eval-score-mode draw_penalty --save-best-conquest"
 
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
@@ -302,6 +329,34 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
         ),
         tar_name="vic666_b10b_v06ab1_t1_dpu18c20_s42.tar.gz",
         tar_paths=("runs/kaggle_b10b_*_v06ab1_k1_s42",),
+    ),
+    "b11": TrackSpec(
+        slug="vic666-b11-v06ab1-t1-dp40",
+        title="vic666 b11 v06ab1 t1 dp40",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b9 --aliases b9_t1 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B10_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b11_tr_cd",
+            f"python -m rl.ppo {B10_COMMON} {B11_PPO_FLAGS} --relay-pool runs/b11_tr_cd_k48.jsonl,runs/b11_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.30 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b9_t1.pt --env-seed-start 95000000 --out runs/kaggle_b11_t1dp40_v06ab1_k1_s42",
+            f"python -m rl.eval_compare {B10_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b9_t1=runs/synced_ckpts/b9_t1.pt,b11_best=runs/kaggle_b11_t1dp40_v06ab1_k1_s42/best_ppo.pt,b11_conq=runs/kaggle_b11_t1dp40_v06ab1_k1_s42/best_conquest.pt --output /kaggle/working/b11_eval128.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b11_t1dp40_v06ab1_k1_s42/best_ppo.pt --label B11-best --v06-preset b1 --difficulty prince --seed-start 200000 --episodes 32 --jobs 4 --json-out /kaggle/working/b11_best_anatomy32.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b11_t1dp40_v06ab1_k1_s42/best_conquest.pt --label B11-conq --v06-preset b1 --difficulty prince --seed-start 200000 --episodes 32 --jobs 4 --json-out /kaggle/working/b11_conq_anatomy32.json",
+        ),
+        tar_name="vic666_b11_v06ab1_t1_dp40_s42.tar.gz",
+        tar_paths=("runs/kaggle_b11_*_v06ab1_k1_s42",),
+    ),
+    "b11b": TrackSpec(
+        slug="vic666-b11b-v06b5-t1-u18c20",
+        title="vic666 b11b v06b5 t1 u18c20",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b9 --aliases b9_t1 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B11_B5_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4900000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b11b_tr_cd",
+            f"python -m rl.ppo {B11_B5_COMMON} {B11B_PPO_FLAGS} --relay-pool runs/b11b_tr_cd_k48.jsonl,runs/b11b_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-ratio-end 0.20 --relay-max-turns 120 --init-weights runs/synced_ckpts/b9_t1.pt --env-seed-start 96000000 --out runs/kaggle_b11b_t1u18c20_v06b5_k1_s42",
+            f"python -m rl.eval_compare {B11_B5_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b11b_best=runs/kaggle_b11b_t1u18c20_v06b5_k1_s42/best_ppo.pt,b11b_conq=runs/kaggle_b11b_t1u18c20_v06b5_k1_s42/best_conquest.pt --output /kaggle/working/b11b_eval128.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b11b_t1u18c20_v06b5_k1_s42/best_ppo.pt --label B11b-best --v06-preset b5 --difficulty prince --obs-units-columns 18 --obs-cities-columns 20 --seed-start 200000 --episodes 32 --jobs 4 --json-out /kaggle/working/b11b_best_anatomy32.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b11b_t1u18c20_v06b5_k1_s42/best_conquest.pt --label B11b-conq --v06-preset b5 --difficulty prince --obs-units-columns 18 --obs-cities-columns 20 --seed-start 200000 --episodes 32 --jobs 4 --json-out /kaggle/working/b11b_conq_anatomy32.json",
+        ),
+        tar_name="vic666_b11b_v06b5_t1_u18c20_s42.tar.gz",
+        tar_paths=("runs/kaggle_b11b_*_v06b5_k1_s42",),
     ),
     "b1-eval": TrackSpec(
         slug="vic666-b1-v06b5-eval",
@@ -632,9 +687,14 @@ def process_downloaded_outputs(
             extracted = sync_ckpts.import_tar_checkpoints(
                 tar_path,
                 ckpt_dest,
+                checkpoint_names=("best_ppo.pt", "best_conquest.pt"),
                 overwrite=overwrite_ckpts,
             )
-            all_ckpts.extend(extracted)
+            for alias, path in extracted:
+                norm_alias = (
+                    f"{alias[:43]}_conq" if path.name == "best_conquest.pt" else alias
+                )
+                all_ckpts.append((norm_alias, path))
         except ValueError as exc:
             if "No matching checkpoints" not in str(exc):
                 raise
