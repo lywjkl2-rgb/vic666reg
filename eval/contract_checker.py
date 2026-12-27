@@ -91,6 +91,7 @@ def validate_observation(
     expect_non_empty_mask: bool = True,
     contract_version: str = "0.1",
     cities_columns: int = 16,
+    units_columns: int = 16,
 ) -> list[str]:
     """Return a list of violation messages (empty list means 100% compliant)."""
     errors: list[str] = []
@@ -99,8 +100,11 @@ def validate_observation(
 
     if cities_columns not in (16, 20):
         return [f"Unsupported cities_columns={cities_columns!r} (expected 16 or 20)"]
+    if units_columns not in (16, 18):
+        return [f"Unsupported units_columns={units_columns!r} (expected 16 or 18)"]
     expected_spec = dict(EXPECTED_OBS_SPEC)
     expected_spec["cities"] = ((8, cities_columns), np.dtype(np.float32))
+    expected_spec["units"] = ((24, units_columns), np.dtype(np.float32))
 
     missing = set(expected_spec) - set(obs)
     if missing:
@@ -152,6 +156,47 @@ def validate_observation(
             errors.append(
                 "obs['cities'] own war_weariness (column 19) outside [0.0, 2.0]"
             )
+
+    # Fog of War & diplomacy invariants for opt-in 18-column units (CONTRACT v0.7)
+    if units_columns == 18:
+        units = obs["units"]
+        umask = obs["units_mask"]
+        if np.any(~umask) and np.any(np.abs(units[~umask, 16:18]) > 1e-6):
+            errors.append(
+                "obs['units'] padding rows contain non-zero values in columns 16..17"
+            )
+        if np.any(umask):
+            cs_vals = units[umask, 16]
+            valid_cs = (np.abs(cs_vals) <= 1e-6) | (np.abs(cs_vals - 1.0) <= 1e-6)
+            if not np.all(valid_cs):
+                errors.append(
+                    "obs['units'] is_city_state (column 16) must be 0.0 or 1.0"
+                )
+            own_or_barb = umask & ((units[:, 1] > 0.5) | (units[:, 1] < -0.75))
+            if np.any(own_or_barb) and np.any(np.abs(units[own_or_barb, 16:18]) > 1e-6):
+                errors.append(
+                    "obs['units'] own/barb rows must have 0.0 in columns 16..17"
+                )
+            cs_rows = umask & (units[:, 16] > 0.5)
+            if np.any(cs_rows) and np.any(np.abs(units[cs_rows, 17]) > 1e-6):
+                errors.append(
+                    "obs['units'] city-state rows must have 0.0 in diplo (column 17)"
+                )
+            major_rows = (
+                umask
+                & (units[:, 1] < -0.25)
+                & (units[:, 1] > -0.75)
+                & (units[:, 16] < 0.5)
+            )
+            if np.any(major_rows):
+                diplo = units[major_rows, 17]
+                valid_diplo = (np.abs(diplo - 1.0) <= 1e-6) | (
+                    (diplo >= -2.0 - 1e-6) & (diplo <= 1e-6)
+                )
+                if not np.all(valid_diplo):
+                    errors.append(
+                        "obs['units'] major-civ diplo (column 17) must be 1.0 (war) or in [-2.0, 0.0]"
+                    )
 
     # Action mask invariants
     mask = obs["action_mask"]
@@ -206,7 +251,7 @@ def validate_info(
             errors.append("Episode ended but info['episode_metrics'] is missing")
         else:
             req_keys = set(REQUIRED_EPISODE_METRIC_KEYS)
-            if contract_version.startswith(("0.2", "0.3", "0.4", "0.6")):
+            if contract_version.startswith(("0.2", "0.3", "0.4", "0.6", "0.7")):
                 req_keys |= V02_EXTRA_EPISODE_METRIC_KEYS
             missing_m = sorted(req_keys - set(metrics))
             if missing_m:
@@ -235,8 +280,10 @@ def verify_env_contract(
     seed: int = 42,
     max_steps: int = 500,
     contract_version: str = "0.1",
+    cities_columns: int = 16,
+    units_columns: int = 16,
 ) -> ContractAuditReport:
-    """Run full L1 CONTRACT v0.1/v0.2 compliance checks against an environment factory."""
+    """Run full L1 CONTRACT v0.1..v0.7 compliance checks against an environment factory."""
     report = ContractAuditReport(target_name=target_name)
     rng = np.random.default_rng(seed)
 
@@ -244,7 +291,11 @@ def verify_env_contract(
     obs, info = env1.reset(seed=seed)
 
     obs_errors: list[str] = validate_observation(
-        obs, expect_non_empty_mask=True, contract_version=contract_version
+        obs,
+        expect_non_empty_mask=True,
+        contract_version=contract_version,
+        cities_columns=cities_columns,
+        units_columns=units_columns,
     )
     info_errors: list[str] = validate_info(
         info, episode_done=False, contract_version=contract_version
@@ -307,7 +358,11 @@ def verify_env_contract(
         done = bool(terminated or truncated)
         obs_errors.extend(
             validate_observation(
-                obs, expect_non_empty_mask=not done, contract_version=contract_version
+                obs,
+                expect_non_empty_mask=not done,
+                contract_version=contract_version,
+                cities_columns=cities_columns,
+                units_columns=units_columns,
             )
         )
         info_errors.extend(

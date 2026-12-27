@@ -1,6 +1,6 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `H64` (**`B-7` 128시드 검증으로 훈련 엔트로피 절벽·16열 외교 혼동 규명 → 저엔트로피·64시드 검증·20열 도시 외교 A/B `B-8` ∥ `B-8b` + 128시드 자동 비교 투입**) · `origin/main` · 2026-12-27  
+> **최신화 기준**: `H65` (**`S57 #184`·`A57 #183` 병합 및 `CONTRACT v0.7` 확정 · `B-8` 64시드 `T1` 신기록 `+0.141 / conq 20%` 확인 · `kaggle_runner` `try...finally` 패킹·`seed-start 200000` 하드닝 완료 → `B-9` [16열+temp 0.7] ∥ `B-9b` [18열 유닛+20열 도시+temp 0.7] 투입**) · `origin/main` · 2026-12-27  
 > **목적**: CPU 병목(`VRAM 48~116 MiB`, `params 194k`)인 우리 프로젝트는 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 를 모두 Kaggle 무료 CPU-only(`4 vCPU`, `RAM ≤ 1.30 GB`)로 돌파했습니다. `A52`의 **`--jobs 4`** 병렬화로 풀 생성도 **~3배 단축**되었습니다.
 
 ## 0. 무브라우저 CLI 자동 실행 (`eval.kaggle_runner` · 무료, 부가 비용 0원)
@@ -17,14 +17,16 @@
      ```
 2. **자동 제출 / 상태 확인 / 자동 회수·정리 (Gemini가 직접 대행 가능)**:
    ```powershell
-   # B-8 (16열 저엔트로피·64시드 검증 + 128시드 자동 A/B) 및 B-8b (동일 조건 + 20열 도시 외교 diplo)
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b8
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b8b
+   # B-9 (16열 저엔트로피 + rollout-temperature 0.7 + 128시드 자동 A/B) 및
+   # B-9b (동일 조건 + CONTRACT v0.7 18열 유닛 + 20열 도시 "완전 피아식별 안경")
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b9
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b9b
 
    # 상태 확인 또는 완료 시까지 대기 후 자동 회수 (128시드 JSON 포함 약 10~20초 완료)
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner status --track b8
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner pull --track b8 --wait --push-release
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner status --track b9
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner pull --track b9 --wait --push-release
    ```
+   > **안정성 보장 (`H65`)**: 생성되는 `script.py`는 `try ... finally: pack_outputs()`로 감싸져 있어, 후속 평가 명령에서 예기치 못한 오류가 나더라도 이미 학습된 `best_ppo.pt`와 `train.jsonl`은 항상 `.tar.gz`로 보존됩니다. `rl.eval_compare` 시드도 held-out 구간(`--seed-start 200000`)으로 고정되었습니다.
 
 > [!IMPORTANT]
 > 수동 웹 브라우저 실행이 필요할 때만 아래 섹션 2~3의 코드 셀을 **https://www.kaggle.com → `+ Create` → `New Notebook`** 에 붙여넣고 우측 상단 **`Save Version → Save & Run All (Commit)`** (`Accelerator: None` 권장)으로 실행하세요.

@@ -1,0 +1,63 @@
+# 시뮬레이터 ↔ 학습기 단일 인터페이스 계약서 (CONTRACT v0.7 — 공개 유닛 외교 18열 · 롤아웃 온도 제어 · T1 진단 정밀화)
+
+> **문서 상태**: 확정 (`v0.7` · `H65` 승인 · `S56~S57` / `A56~A57` / `H64~H65` 기준 · 2026-12-27)  
+> **상속 기준**: [CONTRACT v0.6](CONTRACT_v0.6.md) (및 `v0.1.1` · `v0.2.1` · `v0.3.5` · `v0.4`)의 모든 규칙·행동 공간(`Discrete(96)`)·20열 도시 관측·`deity 90/90` 지문·`v0.6a~b5` 해시를 **100% 그대로 계승**합니다.  
+> **기본값 100% 하위 호환**: 모든 `v0.7` 옵션은 **기본 꺼짐(`obs_units_columns=16`, `rollout_temperature=1.0`)** 이며, 기본 실행 시 관측 형상·스냅샷·`state_hash()`·기존 7종 드라이런 SHA-256이 `v0.6`과 바이트 동일합니다.
+
+---
+
+## 1. 배경 및 도입 근거 (`S56` + `B-7` 128시드 감사)
+
+1. **`obs_units_columns=18` 도입 (`S56 §4~5` · `S57 #184` · `A57 #183`)**:
+   - `B-6 k48` 128시드 해부(`S56`)에서 화면에 보이는 외국 유닛의 **59%가 도시국가**, 전쟁 중에도 **29%가 비전쟁 외국 유닛**임에도 기존 16열에서는 모두 `owner = -0.5`로 합쳐져 비상대 타깃 혼동(`20%`)을 유발함이 규명되었습니다.
+   - `B-7` 128시드 검증(`12/128 = 9.4% < 25%`)으로 `S56 §5` 도입 기준이 충족되어, 시뮬레이터 규칙·보상·마스크를 건드리지 않는 **표시 전용 옵트인 `obs_units_columns=18`** 을 채택했습니다.
+2. **`--rollout-temperature` 도입 (`H64` · `A57 #183`)**:
+   - `B-7`에서 훈련 중 탐험 엔트로피(`1.45 nats`, `temp=1.0`)가 120턴 장기 정복 성공률을 급락시켰고, `B-8`에서 엔트로피/로짓 평탄화 규제를 10배 낮추자 64시드 순수 `T1` 평가가 **`-0.031 → +0.141 (conq 20%, surv 94%)`** 로 반등했습니다.
+   - `A57`은 수집(`collect`)·업데이트(`update`)·`SIL` 전체에 동일한 온도 스케일 `logits / T`를 적용해 **on-policy importance ratio `1.0` (`approx_kl == 0.0`)** 정합성을 보장합니다.
+
+---
+
+## 2. 유닛 관측 텐서 18열 확장 (`obs_units_columns`: 기본 `16`, 옵트인 `18`)
+
+- **상수·설정**: `sim/env.py` `DEFAULT_OBS_UNITS_COLUMNS = 16`, `OBS_UNITS_COLUMNS = (16, 18)`. `"obs_units_columns"`는 `_NOT_STATE_CONFIG` 표시 전용 옵션으로 **스냅샷과 `state_hash()`에 절대 기록되지 않습니다.** (`16`/`18` 외 값 `ValueError` 거부, `load_snapshot()` 시 현재 `env.obs_units_columns` 유지.)
+- **조합 지원**: `obs_units_columns=18`은 `obs_cities_columns=20` (`CONTRACT v0.6 §3`)과 동시에 활성화할 수 있으며, `0..15`열은 기본 16열과 바이트 동일합니다.
+
+| 열 | 자국 유닛 (`col 1 = +1.0`) | 야만인 (`col 1 = -1.0`) | 도시국가 (`col 1 = -0.5`) | 주요 문명 (`col 1 = -0.5`) | 패딩 행 (`~units_mask`) |
+|---:|---|---|---|---|---|
+| `16` (`is_city_state`) | `0.0` | `0.0` | **`1.0`** | `0.0` | `0.0` |
+| `17` (`diplo`) | `0.0` | `0.0` | `0.0` | **`1.0` (전쟁) / `-(truce_turns)/10.0` (휴전) / `0.0` (평화)** | `0.0` |
+
+- **공개 정보(FoW) 불변성 (`eval/contract_checker.py` 자동 검증)**:
+  - 현재 플레이어 시야(`w.visible`)에 보이는 유닛만 행에 포함되며, 안개 속 유닛·비공개 멸망 상태는 절대 노출하지 않습니다.
+  - `17`열 `diplo`는 `obs_cities_columns=20`의 `19`열과 동일한 공유 함수 `Civ6EraEnv._diplo_value(owner)`를 사용해 유닛-도시 간 외교 표현이 100% 일관됩니다.
+- **신경망 무손실 이식 (`rl/models.py` · `rl/ppo.py`, `A57`)**:
+  - `obs_units_columns=18`은 `arch ∈ {v3, v4, v5, v6, v7, v8}`에서 지원(`v1`/`v2` 거부).
+  - `16열` 체크포인트를 `18열` (및 `20열` 도시)로 `--init-weights` 로드 시 `units.0.weight` (및 `v6~v8` `critic.units.0.weight`)의 끝 2열을 `0.0`으로 패딩해 초기 로짓·가치함수 보존(`b6_k48.pt` 실환경 실측 `max_logit_diff = 1.19e-7`, `max_val_diff = 0.0`).
+  - `--resume` 및 `eval_compare`/`tactical_eval`에서는 `obs_units_columns` 불일치를 거부합니다.
+
+---
+
+## 3. PPO 롤아웃 온도 제어 (`--rollout-temperature`, `A57`)
+
+| 항목 | 규격 |
+|---|---|
+| CLI 플래그 | `rl.ppo` · `rl.run_gate` `--rollout-temperature` (기본 `1.0`, 허용 `(0.1, 2.0]`) |
+| 분포 정합성 | `collect()` · `update()` · `sil_loss()` 모두 `logits / rollout_temperature`를 동일 적용 (`on-policy` 첫 스텝 `approx_kl == 0.0`, 편향 0) |
+| 체크포인트·재개 | 체크포인트 및 `train.jsonl`에 `rollout_temperature` 기록; `--resume` 시 불일치 거부(`ValueError`) |
+| 하위 호환 | 기본 `1.0`일 때 `scale_rollout_logits()`는 항등 반환, 기존 7종 드라이런 CLI·SHA-256 100% 불변 |
+
+---
+
+## 4. `T1` 대규모 평가 진단 정밀화 (`rl/eval_compare.py`, `A56` · `A57`)
+
+1. **미학습 시드 구간 엄수**: `rl.eval_compare`는 held-out 평가 시드 `[200000, 300000)`만 허용(`ValueError` 강제).
+2. **종료 프레임 제외 필터 (`A57`, `S56 §6` 반영)**: `T1DiagnosticsEnv.step()`은 결정 프레임(`not (term or trunc)`)에서만 `self.observe(obs)`를 호출해, 패배 직후 빼앗긴 자국 수도가 `enemy_city_sighted`로 오집계되는 현상을 차단합니다.
+3. **공개 지표 확장 (`A56`)**: `win_rate` / `loss_rate` / `timeout_rate` 및 공개 퍼널(`met_major`, `enemy_city_sighted`, `enemy_cap_sighted`, `war_declared`) 기록.
+
+---
+
+## 5. L1 검증 도구 연계 (`H65`)
+
+- `eval/contract_checker.py`: `validate_observation(..., contract_version="0.7", cities_columns=20, units_columns=18)` 및 `verify_env_contract(..., cities_columns=..., units_columns=...)` 지원(패딩·자국/야만인·도시국가·주요문명 `16..17`열 FoW/범위 자동 감사).
+- `eval/sync_ckpts.py`: `kaggle-eval --obs-units-columns {16,18}` 패스스루 및 `manifest.json` 공개 스칼라(`obs_units_columns`, `rollout_temperature`) 기록.
+- `sim/l2_runner.py`: `--obs-units-columns {16,18}` 옵트인 지원(기본 `16` 시 기존 출력 바이트 불변).

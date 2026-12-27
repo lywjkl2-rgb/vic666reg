@@ -41,7 +41,9 @@ SUMMARY_SCALAR_KEYS: tuple[str, ...] = (
     "arch",
     "obs_units_layout",
     "obs_cities_layout",
+    "obs_units_columns",
     "obs_cities_columns",
+    "rollout_temperature",
 )
 
 
@@ -90,6 +92,8 @@ B8_PPO_FLAGS = (
     "--lr-max 7.5e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
     "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 80 --seed 42"
 )
+
+B9_PPO_FLAGS = f"{B8_PPO_FLAGS} --rollout-temperature 0.7"
 
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
@@ -205,27 +209,51 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
     ),
     "b8": TrackSpec(
         slug="vic666-b8-v06ab1-t1-sharp16",
-        title="vic666 B8 v06ab1 T1 sharp 16c",
+        title="vic666 b8 v06ab1 t1 sharp16",
         commands=(
             "python -m eval.sync_ckpts pull --release-tag ckpt-b6 --aliases b6_k48 --dest runs/synced_ckpts",
             f"python -m rl.relay {B5_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b8_tr_cd",
             f"python -m rl.ppo {B5_COMMON} {B8_PPO_FLAGS} --relay-pool runs/b8_tr_cd_k48.jsonl,runs/b8_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-max-turns 120 --init-weights runs/synced_ckpts/b6_k48.pt --stop-best-fitness 0.30 --env-seed-start 89000000 --out runs/kaggle_b8_t1sharp16_v06ab1_k1_s42",
-            f"python -m rl.eval_compare {B5_COMMON} --env sim --episodes 128 --seed-start 10000 --eval-policy greedy --jobs 4 --extra-checkpoints b6_k48=runs/synced_ckpts/b6_k48.pt,b8_best=runs/kaggle_b8_t1sharp16_v06ab1_k1_s42/best_ppo.pt --output /kaggle/working/b8_eval128.json",
+            f"python -m rl.eval_compare {B5_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b6_k48=runs/synced_ckpts/b6_k48.pt,b8_best=runs/kaggle_b8_t1sharp16_v06ab1_k1_s42/best_ppo.pt --output /kaggle/working/b8_eval128.json",
         ),
         tar_name="vic666_b8_v06ab1_t1_sharp16_s42.tar.gz",
         tar_paths=("runs/kaggle_b8_*_v06ab1_k1_s42",),
     ),
     "b8b": TrackSpec(
         slug="vic666-b8b-v06ab1-t1-sharp20c",
-        title="vic666 B8b v06ab1 T1 sharp 20c",
+        title="vic666 b8b v06ab1 t1 sharp20c",
         commands=(
             "python -m eval.sync_ckpts pull --release-tag ckpt-b6 --aliases b6_k48 --dest runs/synced_ckpts",
             f"python -m rl.relay {B5_COMMON} --obs-cities-columns 20 --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b8b_tr_cd",
             f"python -m rl.ppo {B5_COMMON} --obs-cities-columns 20 {B8_PPO_FLAGS} --relay-pool runs/b8b_tr_cd_k48.jsonl,runs/b8b_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-max-turns 120 --init-weights runs/synced_ckpts/b6_k48.pt --stop-best-fitness 0.30 --env-seed-start 90000000 --out runs/kaggle_b8b_t1sharp20c_v06ab1_k1_s42",
-            f"python -m rl.eval_compare {B5_COMMON} --obs-cities-columns 20 --env sim --episodes 128 --seed-start 10000 --eval-policy greedy --jobs 4 --extra-checkpoints b8b_best=runs/kaggle_b8b_t1sharp20c_v06ab1_k1_s42/best_ppo.pt --output /kaggle/working/b8b_eval128.json",
+            f"python -m rl.eval_compare {B5_COMMON} --obs-cities-columns 20 --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b8b_best=runs/kaggle_b8b_t1sharp20c_v06ab1_k1_s42/best_ppo.pt --output /kaggle/working/b8b_eval128.json",
         ),
         tar_name="vic666_b8b_v06ab1_t1_sharp20c_s42.tar.gz",
         tar_paths=("runs/kaggle_b8b_*_v06ab1_k1_s42",),
+    ),
+    "b9": TrackSpec(
+        slug="vic666-b9-v06ab1-t1-temp16",
+        title="vic666 b9 v06ab1 t1 temp16",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b6 --aliases b6_k48 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B5_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b9_tr_cd",
+            f"python -m rl.ppo {B5_COMMON} {B9_PPO_FLAGS} --relay-pool runs/b9_tr_cd_k48.jsonl,runs/b9_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-max-turns 120 --init-weights runs/synced_ckpts/b6_k48.pt --stop-best-fitness 0.35 --env-seed-start 91000000 --out runs/kaggle_b9_t1temp16_v06ab1_k1_s42",
+            f"python -m rl.eval_compare {B5_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b6_k48=runs/synced_ckpts/b6_k48.pt,b9_best=runs/kaggle_b9_t1temp16_v06ab1_k1_s42/best_ppo.pt --output /kaggle/working/b9_eval128.json",
+        ),
+        tar_name="vic666_b9_v06ab1_t1_temp16_s42.tar.gz",
+        tar_paths=("runs/kaggle_b9_*_v06ab1_k1_s42",),
+    ),
+    "b9b": TrackSpec(
+        slug="vic666-b9b-v06ab1-t1-u18c20",
+        title="vic666 b9b v06ab1 t1 u18c20",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b6 --aliases b6_k48 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B5_COMMON} --obs-units-columns 18 --obs-cities-columns 20 --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b9b_tr_cd",
+            f"python -m rl.ppo {B5_COMMON} --obs-units-columns 18 --obs-cities-columns 20 {B9_PPO_FLAGS} --relay-pool runs/b9b_tr_cd_k48.jsonl,runs/b9b_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-max-turns 120 --init-weights runs/synced_ckpts/b6_k48.pt --stop-best-fitness 0.35 --env-seed-start 92000000 --out runs/kaggle_b9b_t1u18c20_v06ab1_k1_s42",
+            f"python -m rl.eval_compare {B5_COMMON} --obs-units-columns 18 --obs-cities-columns 20 --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b9b_best=runs/kaggle_b9b_t1u18c20_v06ab1_k1_s42/best_ppo.pt --output /kaggle/working/b9b_eval128.json",
+        ),
+        tar_name="vic666_b9b_v06ab1_t1_u18c20_s42.tar.gz",
+        tar_paths=("runs/kaggle_b9b_*_v06ab1_k1_s42",),
     ),
     "b1-eval": TrackSpec(
         slug="vic666-b1-v06b5-eval",
@@ -371,6 +399,25 @@ def run(cmd: list[str], *, cwd: Path | None = None) -> None:
     print(f"[DONE {{time.time() - t0:.1f}}s] {{cmd[0]}}", flush=True)
 
 
+def pack_outputs() -> None:
+    if not (TAR_NAME and TAR_GLOBS):
+        return
+    out_tar = WORK_ROOT / TAR_NAME
+    matched: list[Path] = []
+    for pattern in TAR_GLOBS:
+        for hit in sorted(glob.glob(str(REPO_DIR / pattern))):
+            matched.append(Path(hit))
+    if not matched:
+        print(f"[PACK SKIP] no paths matched {{TAR_GLOBS}}", flush=True)
+        return
+    with tarfile.open(out_tar, mode="w:gz") as tf:
+        for item in matched:
+            arcname = item.relative_to(REPO_DIR).as_posix()
+            tf.add(item, arcname=arcname)
+    size_mb = out_tar.stat().st_size / (1024 * 1024)
+    print(f"[PACKED] {{out_tar}} ({{size_mb:.2f}} MiB, roots={{len(matched)}})", flush=True)
+
+
 def main() -> None:
     if not (REPO_DIR / ".git").exists():
         run(["git", "clone", REPO_URL, str(REPO_DIR)])
@@ -382,24 +429,14 @@ def main() -> None:
     run([sys.executable, "-m", "pip", "install", "-q", "gymnasium", "numpy", "psutil", "pytest", "ruff"])
     run(["git", "log", "-n", "1", "--oneline"], cwd=REPO_DIR)
 
-    for raw_cmd in COMMANDS:
-        parts = shlex.split(raw_cmd)
-        if parts and parts[0] == "python":
-            parts[0] = sys.executable
-        run(parts, cwd=REPO_DIR)
-
-    if TAR_NAME and TAR_GLOBS:
-        out_tar = WORK_ROOT / TAR_NAME
-        matched: list[Path] = []
-        for pattern in TAR_GLOBS:
-            for hit in sorted(glob.glob(str(REPO_DIR / pattern))):
-                matched.append(Path(hit))
-        with tarfile.open(out_tar, mode="w:gz") as tf:
-            for item in matched:
-                arcname = item.relative_to(REPO_DIR).as_posix()
-                tf.add(item, arcname=arcname)
-        size_mb = out_tar.stat().st_size / (1024 * 1024)
-        print(f"[PACKED] {{out_tar}} ({{size_mb:.2f}} MiB, roots={{len(matched)}})", flush=True)
+    try:
+        for raw_cmd in COMMANDS:
+            parts = shlex.split(raw_cmd)
+            if parts and parts[0] == "python":
+                parts[0] = sys.executable
+            run(parts, cwd=REPO_DIR)
+    finally:
+        pack_outputs()
 
 
 if __name__ == "__main__":
@@ -605,7 +642,7 @@ def format_summary_markdown(kernel_ref: str, summary: dict[str, Any]) -> str:
             lines.append(
                 f"| `{r.get('run_dir', '-')}` | {r.get('logged_updates', 0)} "
                 f"| {r.get('best_iteration', '-')} | {r.get('best_ppo_fitness', '-')} "
-                f"| `arch={r.get('arch', '-')}`, `cols={r.get('obs_cities_columns', 16)}` |"
+                f"| `arch={r.get('arch', '-')}`, `u={r.get('obs_units_columns', 16)}/c={r.get('obs_cities_columns', 16)}` |"
             )
     ckpts = summary.get("checkpoints") or []
     if ckpts:

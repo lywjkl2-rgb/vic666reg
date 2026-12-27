@@ -140,7 +140,9 @@ def read_safe_run_summary(run_dir: Path) -> dict[str, Any]:
         "arch",
         "obs_units_layout",
         "obs_cities_layout",
+        "obs_units_columns",
         "obs_cities_columns",
+        "rollout_temperature",
         "best_iteration",
         "best_ppo_fitness",
         "iteration",
@@ -546,6 +548,8 @@ def cmd_kaggle_eval(args: argparse.Namespace) -> int:
         eval_cmd.extend(["--timeout-reward-mode", str(args.timeout_reward_mode)])
     if getattr(args, "max_turns", None) is not None:
         eval_cmd.extend(["--max-turns", str(args.max_turns)])
+    if getattr(args, "obs_units_columns", 16) != 16:
+        eval_cmd.extend(["--obs-units-columns", str(args.obs_units_columns)])
     if getattr(args, "obs_cities_columns", 16) != 16:
         eval_cmd.extend(["--obs-cities-columns", str(args.obs_cities_columns)])
     print("RUN:", " ".join(eval_cmd), flush=True)
@@ -822,6 +826,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         choices=(120,),
         help="Optional explicit medieval T120 horizon (forwarded to rl.eval_compare; requires A52)",
+    )
+    p_kag.add_argument(
+        "--obs-units-columns",
+        type=int,
+        choices=(16, 18),
+        default=16,
+        help="Unit observation width (16 default omitted; 18 forwarded to rl.eval_compare)",
     )
     p_kag.add_argument(
         "--obs-cities-columns",

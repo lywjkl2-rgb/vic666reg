@@ -114,7 +114,40 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--obs-cities-columns 20" in b8b_script
     assert "--entropy-coef 0.0002" in b8b_script
     assert "--eval-seeds 64" in b8b_script
+    assert "--seed-start 200000" in b8b_script
     assert "b8b_eval128.json" in b8b_script
+    assert "finally:\n        pack_outputs()" in b8b_script
+
+    rc_b9 = kaggle_runner.main(
+        ["push", "--track", "b9", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b9 == 0
+    b9_script = (jobs_dir / "vic666-b9-v06ab1-t1-temp16" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--rollout-temperature 0.7" in b9_script
+    assert "--seed-start 200000" in b9_script
+    assert "b9_eval128.json" in b9_script
+
+    rc_b9b = kaggle_runner.main(
+        ["push", "--track", "b9b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b9b == 0
+    b9b_script = (jobs_dir / "vic666-b9b-v06ab1-t1-u18c20" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--obs-units-columns 18" in b9b_script
+    assert "--obs-cities-columns 20" in b9b_script
+    assert "--rollout-temperature 0.7" in b9b_script
+    assert "--seed-start 200000" in b9b_script
+    assert "b9b_eval128.json" in b9b_script
+
+    # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
+    for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
+        slugified_title = "-".join(spec.title.lower().split())
+        assert slugified_title == spec.slug, (
+            f"Track {name!r} title {spec.title!r} slugifies to {slugified_title!r} != {spec.slug!r}"
+        )
 
 
 def test_parse_kernel_status_variants() -> None:
