@@ -9,6 +9,9 @@ and what do the CONTRACT v0.6 rules b2 ~ b5 cost::
     python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/b9/best_ppo.pt --v06-preset b1 --jobs 4
     python -m sim.t1_anatomy --render-from runs/t1_b9.json runs/t1_b9b.json      # side by side, no game is played
 
+S59: a column is headed by ``--label``, else by the checkpoint name, with its folder when the name says nothing
+(``b9/best_ppo.pt``). ``--render-from`` takes one ``--label`` per file and tells equal headers apart by the file name.
+
 ``--v06-preset b1`` / ``b5`` are the rules of the Kaggle tracks (``eval/kaggle_runner.py`` B5_COMMON / B5B_COMMON), so
 ``ai_noncapital_walls`` belongs to ``b5``. ``--rules-on`` / ``--rules-off`` switch single rules on top of the preset
 (factor ablation).
@@ -16,6 +19,8 @@ and what do the CONTRACT v0.6 rules b2 ~ b5 cost::
 Public information: the policy receives ``obs`` and nothing else. The simulator state is read only to score the game
 after the fact; it is never written, no random number is drawn (``state_hash()`` with and without the collector is the
 same, see tests/sim/test_s58_t1_anatomy.py). The JSON holds counts, turns and rates, no positions and no ids of civs.
+With ``loyalty`` the collector also looks right before and after ``World._loyalty_turn``: the garrison of a city that
+changes sides is thrown out in that call (S59). Only the player's own cities are described.
 
 ``torch`` / ``rl`` are imported only for ``--policy checkpoint``.
 """
@@ -94,6 +99,16 @@ STAGES = (  # S56 §3.1: where a game that ran out of time stopped (exclusive, i
     "noncapital_only",
 )
 
+# S59: how the player had got a city that it lost to loyalty (exclusive)
+LOSS_ORIGINS = (
+    "captured_noncapital",
+    "captured_capital",  # original capital of a major AI
+    "captured_city_state",
+    "own_settled",  # founded by the player, also if it was taken back in between
+    "joined",  # had joined the player by loyalty
+)
+GENERIC_NAMES = ("best_ppo", "best_conquest", "best", "latest", "last", "final")
+
 PolicyFn = Callable[[Mapping[str, np.ndarray]], int]
 
 
@@ -127,6 +142,10 @@ class T1Collector:
             self.turns.update(weariness_turns=0)
         if w.loyalty:
             self.turns.update(loyalty_falling_turns=0)
+            self.losses: list[dict[str, Any]] = []
+            self.own_since: dict[int, int] = {}  # own city -> turn the player got it
+            self.joined: set[int] = set()
+            self._watch_loyalty_turn()
         self.at_war = self._at_war()
         self.held = set(w.held_ai_capitals())
         self.win_war: str | None = None
@@ -155,6 +174,60 @@ class T1Collector:
             for kc in self.w.known_cities.values()
             if kc["owner"] < self.w.n_major and (kc["owner"] in self.at_war) == war
         ]
+
+    # ------------------------------------------------------------- loyalty
+    def _watch_loyalty_turn(self) -> None:
+        """Describe the player's cities right before the loyalty step and keep the ones it takes away."""
+        w = self.w
+        step = w._loyalty_turn
+
+        def watched() -> None:
+            own = w.owner_alive_cities(PLAYER)
+            self.own_since = {c: self.own_since.get(c, int(w.turn)) for c in own}
+            self.joined &= set(own)
+            state = {cid: self._city_loyalty(w.cities[cid]) for cid in own}
+            step()
+            now = set(w.owner_alive_cities(PLAYER))
+            self.losses += [state[cid] for cid in own if cid not in now]
+            self.joined |= now - set(own)
+
+        w._loyalty_turn = watched  # type: ignore[method-assign]
+
+    def _city_loyalty(self, city: dict[str, Any]) -> dict[str, Any]:
+        """What the player's own city screens show at the end of the turn."""
+        w, rule = self.w, self.w.C["loyalty"]
+        cid, founder = city["id"], int(city["orig_owner"])
+        if cid in self.joined:
+            origin = "joined"
+        elif founder == PLAYER:
+            origin = "own_settled"
+        elif founder >= w.n_major:
+            origin = "captured_city_state"
+        else:
+            origin = f"captured_{'' if city['orig_capital'] else 'non'}capital"
+        mid = int(w.mil[city["r"], city["c"]])
+        garrisoned = mid >= 0 and w.units[mid]["owner"] == PLAYER
+        change = w.loyalty_change(city)
+        unguarded = (
+            not garrisoned and city["occupied"] and w.hostile(PLAYER, founder)
+        )  # the only case in which a garrison changes anything
+        others = (w.cities[c] for c in w.owner_alive_cities(PLAYER) if c != cid)
+        return {
+            "turn": int(w.turn),
+            "origin": origin,
+            "palace": bool(city["capital"]),
+            "garrisoned": garrisoned,
+            "turns_held": int(w.turn) - self.own_since[cid],
+            "loyalty_change": round(float(change), 2),
+            "garrison_would_hold": bool(
+                unguarded and change - float(rule["occupied_at_war"]) >= 0
+            ),
+            "support_cities": sum(
+                dist(city["r"], city["c"], ct["r"], ct["c"])
+                <= int(rule["pressure_range"])
+                for ct in others
+            ),
+        }
 
     # ----------------------------------------------------- decision frames
     def observe(self, obs: Mapping[str, np.ndarray]) -> None:
@@ -378,6 +451,7 @@ class T1Collector:
             "loyalty_cities_lost": int(w.p["loyalty_cities_lost"])
             if w.loyalty
             else None,
+            "loyalty_losses": self.losses if w.loyalty else None,
             "peace_count": int(w.p["peace_count"]) if w.peace_treaty else None,
             "peace_refusals": int(w.p["peace_refusals"]) if w.peace_treaty else None,
         }
@@ -463,6 +537,25 @@ def wilson(k: int, n: int, z: float = 1.96) -> list[float]:
     mid = (p + z * z / (2 * n)) / d
     half = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
     return [round(max(0.0, mid - half), 4), round(min(1.0, mid + half), 4)]
+
+
+def _loyalty_losses(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S59: the cities lost to loyalty by origin, garrison and support; ``None`` while the rule is off."""
+    on = games[0]["loyalty_losses"] is not None
+    lost = [x for g in games for x in g["loyalty_losses"] or ()]
+    out: dict[str, Any] = {
+        **{
+            f"loyalty_lost_{o}": sum(x["origin"] == o for x in lost)
+            for o in LOSS_ORIGINS
+        },
+        "loyalty_lost_palace": sum(x["palace"] for x in lost),
+        "loyalty_lost_garrisoned": sum(x["garrisoned"] for x in lost),
+        "loyalty_lost_ungarrisoned": sum(not x["garrisoned"] for x in lost),
+        "loyalty_lost_garrison_would_hold": sum(x["garrison_would_hold"] for x in lost),
+        "loyalty_lost_unsupported": sum(x["support_cities"] == 0 for x in lost),
+        "loyalty_lost_turns_held": _dist([x["turns_held"] for x in lost]),
+    }
+    return out if on else dict.fromkeys(out)
 
 
 def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -553,6 +646,7 @@ def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         },
         "friction": {
             "loyalty_cities_lost": total("loyalty_cities_lost"),
+            **_loyalty_losses(games),
             "loyalty_falling_turn_rate": _rate(t["loyalty_falling_turns"], t["turns"])
             if "loyalty_falling_turns" in games[0]["turn_counts"]
             else None,
@@ -587,7 +681,13 @@ def paired(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any] |
     k = lost + gained
     p = min(1.0, 2 * sum(comb(k, i) for i in range(min(lost, gained) + 1)) / 2**k)
     # games that went the same way in every measurement both rule sets have
-    only_rule = {"turn_counts", "loyalty_cities_lost", "peace_count", "peace_refusals"}
+    only_rule = {
+        "turn_counts",
+        "loyalty_cities_lost",
+        "loyalty_losses",
+        "peace_count",
+        "peace_refusals",
+    }
     same = sum(
         all(x[key] == y[key] for key in x if key not in only_rule)
         for x, y in zip(base["games"], cand["games"], strict=True)
@@ -608,6 +708,7 @@ def run_anatomy(
     jobs: int = 1,
     rules_on: Sequence[str] = (),
     rules_off: Sequence[str] = (),
+    label: str | None = None,
 ) -> dict[str, Any]:
     """Play the games and return the public report. The result does not depend on ``jobs``.
 
@@ -616,6 +717,10 @@ def run_anatomy(
     """
     if (policy == "checkpoint") != (checkpoint is not None):
         raise ValueError("--checkpoint goes with --policy checkpoint (and only there)")
+    if label is not None:
+        label = _checked_label(label)
+    elif checkpoint is not None:
+        label = _checkpoint_label(checkpoint)
     if episodes < 1 or not 1 <= jobs <= 16:
         raise ValueError("episodes must be positive, jobs in 1..16")
     bad = [r for r in (*rules_on, *rules_off) if r not in ABLATION_RULES]
@@ -671,6 +776,7 @@ def run_anatomy(
         "source": "vic666reg-sim",
         "policy": policy,
         "checkpoint": Path(checkpoint).name if checkpoint else None,
+        "label": label,
         "preset": preset,
         "rules_on": sorted(rules_on),
         "rules_off": sorted(rules_off),
@@ -691,8 +797,37 @@ def run_anatomy(
 
 
 # ----------------------------------------------------------------------- output
+def _checked_label(text: str) -> str:
+    text = text.strip()
+    if not text or not text.isprintable() or set("|`") & set(text):
+        raise ValueError("--label: one line of text without | and `")
+    return text
+
+
+def _checkpoint_label(path: str) -> str:
+    """The file name; ``folder/name`` when the name is one that every run uses (never the whole local path)."""
+    p = Path(path)
+    if p.stem in GENERIC_NAMES and p.parent.name not in ("", ".."):
+        return f"{p.parent.name}/{p.name}".replace("|", "_").replace("`", "_")
+    return p.name
+
+
+def _tell_apart(reports: Sequence[dict[str, Any]], paths: Sequence[str]) -> None:
+    """Add the report's file name to headers that are equal, e.g. of files written before S59."""
+    heads = [_label(r) for r in reports]
+    stems = [Path(p).stem for p in paths]
+    for rep, head, stem, path in zip(reports, heads, stems, paths, strict=True):
+        if heads.count(head) > 1:
+            folder = Path(path).parent.name if stems.count(stem) > 1 else ""
+            rep["label"] = f"{_name(rep)} [{folder + '/' if folder else ''}{stem}]"
+
+
+def _name(rep: Mapping[str, Any]) -> str:
+    return rep.get("label") or rep["checkpoint"] or rep["policy"]
+
+
 def _label(rep: Mapping[str, Any]) -> str:
-    name = rep["checkpoint"] or rep["policy"]
+    name = _name(rep)
     rules = "".join(f" +{r}" for r in rep["rules_on"])
     rules += "".join(f" -{r}" for r in rep["rules_off"])
     return (
@@ -730,6 +865,12 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
 
     def fr(key: str, fmt: Callable[[Any], str] = num) -> Callable[..., str]:
         return lambda s: fmt(s["friction"][key])
+
+    def lost(*keys: str) -> Callable[[Mapping[str, Any]], str]:
+        # .get: reports written before S59 have no breakdown
+        return lambda s: " / ".join(
+            num(s["friction"].get(f"loyalty_lost_{k}")) for k in keys
+        )
 
     rows: list[tuple[str, Callable[[Mapping[str, Any]], str]]] = [
         (
@@ -798,6 +939,19 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
         ("평균 최종 도시 수", lambda s: num(s["opening"]["cities_final_mean"])),
         ("판당 골드 정찰병", lambda s: num(s["opening"]["gold_scouts_per_game"])),
         ("충성도로 잃은 도시", fr("loyalty_cities_lost")),
+        (
+            "— 점령 비수도 / 점령 수도 / 점령 도시국가 / 직접 건설 / 편입",
+            lost(*LOSS_ORIGINS),
+        ),
+        ("— 주둔 / 무주둔", lost("garrisoned", "ungarrisoned")),
+        (
+            "— 주둔했으면 유지 / 9칸 안 다른 자국 도시 없음",
+            lost("garrison_would_hold", "unsupported"),
+        ),
+        (
+            "— 보유 턴: 중앙값 / 평균",
+            lambda s: mid(s["friction"].get("loyalty_lost_turns_held") or {"n": 0}),
+        ),
         ("충성도가 내려가는 도시가 있는 턴", fr("loyalty_falling_turn_rate", pct)),
         ("쾌적도 적자 턴", fr("amenity_deficit_turn_rate", pct)),
         ("전쟁 피로 페널티 턴", fr("weariness_turn_rate", pct)),
@@ -863,6 +1017,12 @@ def main(argv: list[str] | None = None) -> int:
         "--policy", default="conquest", choices=(*POLICIES[::-1], "checkpoint")
     )
     ap.add_argument("--checkpoint", help="rl.ppo .pt file, played greedily")
+    ap.add_argument(
+        "--label",
+        action="append",
+        help="column header instead of the checkpoint / policy name; "
+        "with --render-from once per file",
+    )
     ap.add_argument("--v06-preset", default="b1", choices=tuple(PRESETS))
     names = ", ".join(ABLATION_RULES)
     ap.add_argument(
@@ -899,10 +1059,18 @@ def main(argv: list[str] | None = None) -> int:
         help="print the table of saved reports side by side instead of playing",
     )
     args = ap.parse_args(argv)
+    labels = args.label or []
     try:
         if args.render_from:
             reports = [load_report(p) for p in args.render_from]
+            if labels and len(labels) != len(reports):
+                raise ValueError("--render-from needs one --label per file")
+            for rep, text in zip(reports, labels, strict=False):
+                rep["label"] = _checked_label(text)
+            _tell_apart(reports, args.render_from)
         else:
+            if len(labels) > 1:
+                raise ValueError("one run has one --label")
             reports = [
                 run_anatomy(
                     policy=args.policy,
@@ -916,6 +1084,7 @@ def main(argv: list[str] | None = None) -> int:
                     jobs=args.jobs,
                     rules_on=args.rules_on,
                     rules_off=args.rules_off,
+                    label=labels[0] if labels else None,
                 )
             ]
         if args.json_out and not args.render_from:
