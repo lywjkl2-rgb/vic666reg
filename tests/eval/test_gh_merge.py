@@ -177,3 +177,60 @@ def test_cli_check_files_and_dry_run_merge(capsys: pytest.CaptureFixture[str]) -
     assert rc == 0
     out = capsys.readouterr().out
     assert out.index("gh pr merge 169") < out.index("gh pr merge 171")
+
+
+def test_ship_and_intake_dry_run_enforce_ownership(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = tmp_path / "H66.md"
+    body.write_text("# H66\n", encoding="utf-8")
+    with mock.patch.object(
+        subprocess,
+        "run",
+        side_effect=AssertionError("subprocess.run must not execute on --dry-run"),
+    ):
+        rc_ok = gh_merge.main(
+            [
+                "ship",
+                "--branch",
+                "h66-test",
+                "--title",
+                "H66: Ship test",
+                "--body-file",
+                str(body),
+                "--kaggle-track",
+                "b9",
+                "--dry-run",
+                "eval/gh_merge.py",
+                "docs/HANDOFF.md",
+            ]
+        )
+        assert rc_ok == 0
+        rc_bad = gh_merge.main(
+            [
+                "ship",
+                "--branch",
+                "h66-test",
+                "--title",
+                "H66: Bad cross edit",
+                "--body-file",
+                str(body),
+                "--dry-run",
+                "sim/env.py",
+            ]
+        )
+        assert rc_bad == 1
+        rc_in = gh_merge.main(
+            [
+                "intake",
+                "--kaggle-track",
+                "b9",
+                "--pull-complete",
+                "--fetch",
+                "--dry-run",
+            ]
+        )
+        assert rc_in == 0
+    out = capsys.readouterr().out
+    assert "[DRY-RUN] ship H66" in out
+    assert "[DRY-RUN] intake:" in out

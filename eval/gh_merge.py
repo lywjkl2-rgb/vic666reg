@@ -474,6 +474,177 @@ def cmd_merge(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ship(args: argparse.Namespace) -> int:
+    """One-shot phase finisher: audit -> branch -> commit -> push -> PR -> merge -> sync -> Kaggle push."""
+    finding = audit_pr_files(
+        args.title,
+        args.files,
+        strict_ownership=not args.no_strict_ownership,
+    )
+    if not finding.ok:
+        for v in finding.violations:
+            print(f"[VIOLATION] {v}", file=sys.stderr)
+        return 1
+    body_file = Path(args.body_file)
+    if not body_file.is_file():
+        print(f"[SHIP FAILED] body file not found: {body_file}", file=sys.stderr)
+        return 1
+
+    tracks: list[str] = list(args.kaggle_track or ())
+    if args.dry_run:
+        print(
+            f"[DRY-RUN] ship {finding.task_id}: branch={args.branch}, files={len(args.files)}, "
+            f"kaggle_tracks={tracks}"
+        )
+        return 0
+
+    cur = _run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False)
+    cur_branch = cur.stdout.strip()
+    if cur_branch != args.branch:
+        if cur_branch != "main":
+            print(
+                f"[SHIP FAILED] expected branch 'main' or {args.branch!r}, got {cur_branch!r}",
+                file=sys.stderr,
+            )
+            return 1
+        co = _run_cmd(["git", "checkout", "-b", args.branch, "main"], check=False)
+        if co.returncode != 0:
+            print(
+                f"[SHIP FAILED] git checkout -b: {co.stderr.strip()}", file=sys.stderr
+            )
+            return co.returncode or 1
+
+    for step_name, cmd in (
+        ("git add", ["git", "add", "--", *args.files]),
+        ("git commit", ["git", "commit", "-m", args.title]),
+        ("git push", ["git", "push", "-u", "origin", args.branch]),
+    ):
+        res = _run_cmd(cmd, check=False)
+        if res.returncode != 0:
+            print(
+                f"[SHIP FAILED] {step_name}: {(res.stderr or res.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return res.returncode or 1
+        print(f"[OK] {step_name}", flush=True)
+
+    pr_res = _run_cmd(
+        [
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            args.repo,
+            "--base",
+            "main",
+            "--head",
+            args.branch,
+            "--title",
+            args.title,
+            "--body-file",
+            str(body_file),
+        ],
+        check=False,
+    )
+    if pr_res.returncode != 0:
+        print(
+            f"[SHIP FAILED] gh pr create: {(pr_res.stderr or pr_res.stdout).strip()}",
+            file=sys.stderr,
+        )
+        return pr_res.returncode or 1
+    pr_url = pr_res.stdout.strip()
+    m = re.search(r"/pull/(\d+)", pr_url)
+    if not m:
+        print(
+            f"[SHIP FAILED] could not parse PR number from: {pr_url!r}", file=sys.stderr
+        )
+        return 1
+    pr_num = int(m.group(1))
+    print(f"[PR CREATED] #{pr_num}: {pr_url}", flush=True)
+
+    merge_cmd = [
+        "gh",
+        "pr",
+        "merge",
+        str(pr_num),
+        "--repo",
+        args.repo,
+        "--merge",
+        "--delete-branch",
+    ]
+    m_res = _run_cmd(merge_cmd, check=False)
+    if m_res.returncode != 0:
+        print(
+            f"[SHIP FAILED] gh pr merge #{pr_num}: {(m_res.stderr or m_res.stdout).strip()}",
+            file=sys.stderr,
+        )
+        return m_res.returncode or 1
+    print(f"[MERGED] PR #{pr_num}: {args.title}", flush=True)
+    sync_local_main()
+
+    if tracks:
+        from eval import kaggle_runner
+
+        for track in tracks:
+            rc_push = kaggle_runner.main(["push", "--track", track])
+            if rc_push != 0:
+                return rc_push
+            rc_stat = kaggle_runner.main(["status", "--track", track])
+            if rc_stat != 0:
+                return rc_stat
+    return 0
+
+
+def cmd_intake(args: argparse.Namespace) -> int:
+    """One-shot phase intake: check/pull Kaggle tracks, fetch git origin, and audit open PRs."""
+    tracks: list[str] = list(args.kaggle_track or ())
+    if args.dry_run:
+        print(
+            f"[DRY-RUN] intake: tracks={tracks}, pull_complete={args.pull_complete}, "
+            f"fetch={args.fetch}"
+        )
+        return 0
+
+    if tracks:
+        from eval import kaggle_runner
+
+        kaggle_bin = kaggle_runner.find_kaggle_cli()
+        if not kaggle_bin:
+            print("[INTAKE FAILED] kaggle CLI not found", file=sys.stderr)
+            return 1
+        for track in tracks:
+            rc_st = kaggle_runner.main(["status", "--track", track])
+            if rc_st != 0:
+                continue
+            if args.pull_complete:
+                kref, _ = kaggle_runner._resolve_kernel_ref(
+                    argparse.Namespace(track=track, slug=None, username=None),
+                    kaggle_bin,
+                )
+                st = kaggle_runner._run_kaggle(kaggle_bin, ["kernels", "status", kref])
+                if kaggle_runner.parse_kernel_status(st.stdout) == "complete":
+                    rc_pull = kaggle_runner.main(["pull", "--track", track])
+                    if rc_pull != 0:
+                        return rc_pull
+
+    if args.fetch:
+        f_res = _run_cmd(["git", "fetch", "origin"], check=False)
+        if f_res.returncode != 0:
+            print(f"[INTAKE WARN] git fetch: {f_res.stderr.strip()}", file=sys.stderr)
+        else:
+            print("[FETCHED] origin", flush=True)
+
+    audit_args = argparse.Namespace(
+        repo=args.repo,
+        numbers=[],
+        no_strict_ownership=args.no_strict_ownership,
+        require_ci=False,
+        allow_pending_ci=False,
+    )
+    cmd_audit(audit_args)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m eval.gh_merge",
@@ -528,6 +699,36 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--no-sync-local", action="store_true")
             p.add_argument("--dry-run", action="store_true")
         p.set_defaults(func=fn)
+
+    p_ship = sub.add_parser(
+        "ship",
+        help="One-shot audit -> branch -> commit -> push -> PR -> merge -> sync -> Kaggle launch",
+    )
+    p_ship.add_argument("--repo", default=DEFAULT_REPO)
+    p_ship.add_argument("--branch", required=True)
+    p_ship.add_argument("--title", required=True)
+    p_ship.add_argument("--body-file", required=True)
+    p_ship.add_argument("--no-strict-ownership", action="store_true")
+    p_ship.add_argument(
+        "--kaggle-track",
+        action="append",
+        help="Built-in Kaggle track to push & check after merging (repeatable)",
+    )
+    p_ship.add_argument("--dry-run", action="store_true")
+    p_ship.add_argument("files", nargs="+")
+    p_ship.set_defaults(func=cmd_ship)
+
+    p_intake = sub.add_parser(
+        "intake",
+        help="One-shot Kaggle status/pull + git fetch + open PR audit",
+    )
+    p_intake.add_argument("--repo", default=DEFAULT_REPO)
+    p_intake.add_argument("--kaggle-track", action="append")
+    p_intake.add_argument("--pull-complete", action="store_true")
+    p_intake.add_argument("--fetch", action="store_true")
+    p_intake.add_argument("--no-strict-ownership", action="store_true")
+    p_intake.add_argument("--dry-run", action="store_true")
+    p_intake.set_defaults(func=cmd_intake)
 
     return parser
 

@@ -142,6 +142,32 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--seed-start 200000" in b9b_script
     assert "b9b_eval128.json" in b9b_script
 
+    rc_b10 = kaggle_runner.main(
+        ["push", "--track", "b10", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b10 == 0
+    b10_script = (jobs_dir / "vic666-b10-v06ab1-t1-dp16" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--mode conquest_draw_penalty --draw-penalty -0.25" in b10_script
+    assert "--rollout-temperature 1.0 --rollout-temperature-end 0.7" in b10_script
+    assert "--relay-ratio 0.50 --relay-ratio-end 0.20" in b10_script
+    assert "--release-tag ckpt-b9 --aliases b9_t1" in b10_script
+    assert "b10_eval128.json" in b10_script
+    assert "b10_anatomy32.json" in b10_script
+
+    rc_b10b = kaggle_runner.main(
+        ["push", "--track", "b10b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b10b == 0
+    b10b_script = (jobs_dir / "vic666-b10b-v06ab1-t1-dpu18c20" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--obs-units-columns 18 --obs-cities-columns 20" in b10b_script
+    assert "--mode conquest_draw_penalty --draw-penalty -0.25" in b10b_script
+    assert "--rollout-temperature 1.0 --rollout-temperature-end 0.7" in b10b_script
+    assert "b10b_anatomy32.json" in b10b_script
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())
