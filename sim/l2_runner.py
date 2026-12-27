@@ -33,6 +33,8 @@ plays the game with the T120 horizon (like ``rl.relay`` / ``rl.ppo``; before S53
 rule switched on, the payload gets ``v06_options`` and ``l2_v06`` (:class:`V06Checklist`: what the player's own city
 and report screens show, for the L2 checklist of docs/submissions/S52.md §6). The ``yield_gap`` reward is not
 exported: it is computed from the yields of the AI civs, which the player cannot see.
+
+S57: ``--obs-units-columns 18`` is one more display opt-in (city-state / diplomacy columns of the visible units).
 """
 
 from __future__ import annotations
@@ -48,7 +50,9 @@ import numpy as np
 
 from sim.env import (
     DEFAULT_OBS_CITIES_COLUMNS,
+    DEFAULT_OBS_UNITS_COLUMNS,
     OBS_CITIES_COLUMNS,
+    OBS_UNITS_COLUMNS,
     TIMEOUT_REWARD_MODES,
     V06_DEFAULTS,
     Civ6EraEnv,
@@ -299,7 +303,8 @@ def run_l2_trajectory(
     runner only calls ``reset`` / ``step`` with the policy's actions and reads ``info``.
 
     S53: with a CONTRACT v0.6 rule on, ``v06_options`` and ``l2_v06`` (:class:`V06Checklist`) are added, with 20 city
-    columns ``obs_cities_columns``. Otherwise the payload is the pre-S53 one.
+    columns ``obs_cities_columns``, with 18 unit columns ``obs_units_columns`` (S57). Otherwise the payload is the
+    pre-S53 one.
     """
     obs, info = env.reset(seed=seed)
     summaries: list[dict[str, Any]] = [
@@ -347,6 +352,8 @@ def run_l2_trajectory(
         payload.update(v06_options=options, l2_v06=checklist.result())
     if env.obs_cities_columns != DEFAULT_OBS_CITIES_COLUMNS:
         payload["obs_cities_columns"] = env.obs_cities_columns
+    if env.obs_units_columns != DEFAULT_OBS_UNITS_COLUMNS:
+        payload["obs_units_columns"] = env.obs_units_columns
     check_public(payload)
     return payload
 
@@ -411,6 +418,13 @@ def add_v06_args(ap: argparse.ArgumentParser) -> None:
         choices=OBS_CITIES_COLUMNS,
         help="obs['cities'] columns (CONTRACT v0.6 §3)",
     )
+    ap.add_argument(
+        "--obs-units-columns",
+        type=int,
+        default=DEFAULT_OBS_UNITS_COLUMNS,
+        choices=OBS_UNITS_COLUMNS,
+        help="obs['units'] columns; 18 adds is_city_state and diplo (S57)",
+    )
 
 
 def v06_config(args: argparse.Namespace) -> dict[str, Any]:
@@ -422,7 +436,11 @@ def v06_config(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(
             f"{', '.join(on)}: CONTRACT v0.6 rules need --stage classical or medieval"
         )
-    return {**rules, "obs_cities_columns": args.obs_cities_columns}
+    return {
+        **rules,
+        "obs_cities_columns": args.obs_cities_columns,
+        "obs_units_columns": args.obs_units_columns,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
