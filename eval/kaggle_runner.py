@@ -95,6 +95,27 @@ B8_PPO_FLAGS = (
 
 B9_PPO_FLAGS = f"{B8_PPO_FLAGS} --rollout-temperature 0.7"
 
+B10_COMMON = (
+    "--stage medieval --max-turns 120 --difficulty prince "
+    "--continue-after-capital --victory-capitals 1 "
+    "--conquest-edge-fixes --rome-capture-effects"
+)
+
+B10_PPO_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.25 --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.0005 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.15 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 5e-5 --lr-schedule adaptive "
+    "--lr-max 7.5e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 80 --seed 42 "
+    "--rollout-temperature 1.0 --rollout-temperature-end 0.7"
+)
+
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
     "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
@@ -254,6 +275,33 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
         ),
         tar_name="vic666_b9b_v06ab1_t1_u18c20_s42.tar.gz",
         tar_paths=("runs/kaggle_b9b_*_v06ab1_k1_s42",),
+    ),
+    "b10": TrackSpec(
+        slug="vic666-b10-v06ab1-t1-dp16",
+        title="vic666 b10 v06ab1 t1 dp16",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b6 --aliases b6_k48 --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b9 --aliases b9_t1 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B10_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b10_tr_cd",
+            f"python -m rl.ppo {B10_COMMON} {B10_PPO_FLAGS} --relay-pool runs/b10_tr_cd_k48.jsonl,runs/b10_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-ratio-end 0.20 --relay-max-turns 120 --init-weights runs/synced_ckpts/b9_t1.pt --stop-best-fitness 0.40 --env-seed-start 93000000 --out runs/kaggle_b10_t1dp16_v06ab1_k1_s42",
+            f"python -m rl.eval_compare {B10_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b6_k48=runs/synced_ckpts/b6_k48.pt,b9_t1=runs/synced_ckpts/b9_t1.pt,b10_best=runs/kaggle_b10_t1dp16_v06ab1_k1_s42/best_ppo.pt --output /kaggle/working/b10_eval128.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b10_t1dp16_v06ab1_k1_s42/best_ppo.pt --v06-preset b1 --difficulty prince --seed-start 200000 --episodes 32 --jobs 4 --json-out /kaggle/working/b10_anatomy32.json",
+        ),
+        tar_name="vic666_b10_v06ab1_t1_dp16_s42.tar.gz",
+        tar_paths=("runs/kaggle_b10_*_v06ab1_k1_s42",),
+    ),
+    "b10b": TrackSpec(
+        slug="vic666-b10b-v06ab1-t1-dpu18c20",
+        title="vic666 b10b v06ab1 t1 dpu18c20",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b6 --aliases b6_k48 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B10_COMMON} --obs-units-columns 18 --obs-cities-columns 20 --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 4700000 --turns-before-capture 36,48 --max-seeds 3840 --output-prefix runs/b10b_tr_cd",
+            f"python -m rl.ppo {B10_COMMON} --obs-units-columns 18 --obs-cities-columns 20 {B10_PPO_FLAGS} --relay-pool runs/b10b_tr_cd_k48.jsonl,runs/b10b_tr_cd_k36.jsonl --relay-pool-weights 0.80,0.20 --relay-ratio 0.50 --relay-ratio-end 0.20 --relay-max-turns 120 --init-weights runs/synced_ckpts/b6_k48.pt --stop-best-fitness 0.40 --env-seed-start 94000000 --out runs/kaggle_b10b_t1dpu18c20_v06ab1_k1_s42",
+            f"python -m rl.eval_compare {B10_COMMON} --obs-units-columns 18 --obs-cities-columns 20 --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b10b_best=runs/kaggle_b10b_t1dpu18c20_v06ab1_k1_s42/best_ppo.pt --output /kaggle/working/b10b_eval128.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b10b_t1dpu18c20_v06ab1_k1_s42/best_ppo.pt --v06-preset b1 --difficulty prince --obs-units-columns 18 --obs-cities-columns 20 --seed-start 200000 --episodes 32 --jobs 4 --json-out /kaggle/working/b10b_anatomy32.json",
+        ),
+        tar_name="vic666_b10b_v06ab1_t1_dpu18c20_s42.tar.gz",
+        tar_paths=("runs/kaggle_b10b_*_v06ab1_k1_s42",),
     ),
     "b1-eval": TrackSpec(
         slug="vic666-b1-v06b5-eval",
