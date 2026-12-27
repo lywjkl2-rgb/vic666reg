@@ -1,0 +1,933 @@
+"""S58: read-only anatomy of full T1 -> T120 games (CONTRACT v0.7), the S56 numbers as a reusable tool.
+
+Plays games from turn 1 with a built-in policy or an ``rl.ppo`` checkpoint and answers: where do the games stop, who
+started the wars that were won, do the troops reach the front, how often does the policy face friend / foe ambiguity,
+and what do the CONTRACT v0.6 rules b2 ~ b5 cost::
+
+    python -m sim.t1_anatomy --policy conquest --v06-preset b5 --obs-units-columns 18 --obs-cities-columns 20 \\
+        --seed-start 200000 --episodes 32 --jobs 4 --json-out runs/t1_b5.json
+    python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/b9/best_ppo.pt --v06-preset b1 --jobs 4
+    python -m sim.t1_anatomy --render-from runs/t1_b9.json runs/t1_b9b.json      # side by side, no game is played
+
+``--v06-preset b1`` / ``b5`` are the rules of the Kaggle tracks (``eval/kaggle_runner.py`` B5_COMMON / B5B_COMMON), so
+``ai_noncapital_walls`` belongs to ``b5``. ``--rules-on`` / ``--rules-off`` switch single rules on top of the preset
+(factor ablation).
+
+Public information: the policy receives ``obs`` and nothing else. The simulator state is read only to score the game
+after the fact; it is never written, no random number is drawn (``state_hash()`` with and without the collector is the
+same, see tests/sim/test_s58_t1_anatomy.py). The JSON holds counts, turns and rates, no positions and no ids of civs.
+
+``torch`` / ``rl`` are imported only for ``--policy checkpoint``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import sys
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from math import comb, sqrt
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from sim.env import (
+    A_BUY,
+    A_DECLARE_WAR,
+    A_MOVE,
+    A_PRODUCE,
+    A_RANGED,
+    DEFAULT_OBS_CITIES_COLUMNS,
+    DEFAULT_OBS_UNITS_COLUMNS,
+    OBS_CITIES_COLUMNS,
+    OBS_UNITS_COLUMNS,
+    PH_CITY,
+    PH_UNIT,
+    V06_DEFAULTS,
+    Civ6EraEnv,
+)
+from sim.hexgrid import DIRS, RANGED_OFFSETS, dist
+from sim.l2_runner import check_public
+from sim.replay_inspector import POLICIES, builtin_policy
+from sim.rules import DIFFICULTY_CHOICES, UNIT_CLASS_SCOUT
+from sim.world import MK_ATTACK_CITY, MK_CAPTURE_CITY, MK_MOVE, PLAYER, World
+
+SCHEMA = "vic666reg.t1_anatomy/1"
+HORIZON = 120
+FRONT_RADIUS = 3  # S56 §2.1
+FAR, NEAR = 9, 3  # S56 §3.1: hexes to the nearest known city of a war enemy
+
+# the opt-in rules of the Kaggle tracks: B-5 .. B-9 (b1) and B-5b .. B-7b (b1 ~ b5)
+_B1: dict[str, Any] = {
+    "continue_after_capital": True,
+    "victory_capitals": 1,
+    "timeout_reward_mode": "yield_gap",
+    "conquest_edge_fixes": True,
+    "rome_capture_effects": True,
+}
+PRESETS: dict[str, dict[str, Any]] = {
+    "b1": _B1,
+    "b5": {
+        **_B1,
+        "peace_treaty": True,
+        "loyalty": True,
+        "amenities": True,
+        "war_weariness": True,
+        "ai_noncapital_walls": True,
+    },
+}
+ABLATION_RULES = (
+    "peace_treaty",
+    "loyalty",
+    "amenities",
+    "war_weariness",
+    "ai_noncapital_walls",
+)
+STAGES = (  # S56 §3.1: where a game that ran out of time stopped (exclusive, in this order)
+    "no_enemy_city",
+    "no_war",
+    "no_city_attack",
+    "no_capture",
+    "noncapital_only",
+)
+
+PolicyFn = Callable[[Mapping[str, np.ndarray]], int]
+
+
+class T1Collector:
+    """Counters of one game. ``observe`` on every decision frame, ``before`` / ``after`` around every ``step``.
+
+    The frame after the last step is never observed: a capital lost there would count as a sighted enemy city.
+    """
+
+    def __init__(self, env: Civ6EraEnv) -> None:
+        self.env = env
+        w = env.world
+        assert w is not None
+        self.w: World = w
+        self.first: dict[str, int] = {}  # event -> first turn
+        self.war_by: dict[int, str] = {}  # major -> who started the latest war with it
+        self.wars: Counter[str] = Counter()
+        self.first_war_by: str | None = None
+        self.front = 0
+        self.combat_max = 0
+        self.c: Counter[str] = Counter()  # friend / foe, march and city attack counters
+        self.built: list[str] = []
+        self.gold_scouts = 0
+        # a key exists while its rule is on, also in a game that never founds a city
+        self.turns: Counter[str] = Counter(turns=0)
+        if w.amenities:
+            self.turns.update(
+                city_turns=0, amenity_deficit_turns=0, amenity_deficit_city_turns=0
+            )
+        if w.war_weariness:
+            self.turns.update(weariness_turns=0)
+        if w.loyalty:
+            self.turns.update(loyalty_falling_turns=0)
+        self.at_war = self._at_war()
+        self.held = set(w.held_ai_capitals())
+        self.win_war: str | None = None
+        self._sample_turn()
+
+    # ------------------------------------------------------------ helpers
+    def _at_war(self) -> set[int]:
+        w = self.w
+        return {pid for pid in range(1, w.n_major) if w.players[pid]["at_war"]}
+
+    def _mark(self, event: str) -> None:
+        self.first.setdefault(event, int(self.w.turn))
+
+    def _combat_units(self) -> list[dict[str, Any]]:
+        w = self.w
+        return [
+            u
+            for u in w.units_of(PLAYER).values()
+            if w.is_combat(u["type"]) and w.it_class[u["type"]] != UNIT_CLASS_SCOUT
+        ]
+
+    def _known(self, war: bool) -> list[tuple[int, int]]:
+        """Remembered (public) cities of the majors the player is (not) at war with."""
+        return [
+            (kc["r"], kc["c"])
+            for kc in self.w.known_cities.values()
+            if kc["owner"] < self.w.n_major and (kc["owner"] in self.at_war) == war
+        ]
+
+    # ----------------------------------------------------- decision frames
+    def observe(self, obs: Mapping[str, np.ndarray]) -> None:
+        if obs["global"][19] > 0:
+            self._mark("met_major")
+        rows = obs["cities"][obs["cities_mask"]]
+        rows = rows[(rows[:, 1] < 0.5) & (rows[:, 2] < 0.5)]  # major AIs
+        if len(rows):
+            self._mark("enemy_city_sighted")
+            if (rows[:, 3] >= 0.5).any():
+                self._mark("enemy_cap_sighted")
+        units = self._combat_units()
+        self.combat_max = max(self.combat_max, len(units))
+        if self.at_war:
+            for ct in self.w.cities.values():
+                if ct["owner"] in self.at_war:
+                    n = sum(
+                        dist(u["r"], u["c"], ct["r"], ct["c"]) <= FRONT_RADIUS
+                        for u in units
+                    )
+                    self.front = max(self.front, n)
+        if self.env.phase == PH_UNIT:
+            self._friend_or_foe(obs, rows)
+
+    def _friend_or_foe(self, obs: Mapping[str, np.ndarray], majors: np.ndarray) -> None:
+        """S56 §4.1. The situation is the same for 16 and 18 / 20 columns; ``*_unresolved`` counts the decisions in
+        which the observation does not carry the right answer."""
+        w, c = self.w, self.c
+        cr, cc = self.env._center()
+        units = obs["units"][obs["units_mask"]]
+        units = units[(units[:, 1] < -0.25) & (units[:, 1] > -0.75)]  # not barbarians
+        war = bool(self.at_war)
+        c["war_decisions"] += war
+        if len(units):
+            owner = []
+            for dr, dc in np.rint(units[:, 9:11] * 16.0).astype(int).tolist():
+                r, col = cr + dr, cc + dc
+                uid = max(int(w.mil[r, col]), int(w.civ[r, col]), int(w.sup[r, col]))
+                owner.append(w.units[uid]["owner"])
+            city_state = [pid >= w.n_major for pid in owner]
+            enemy = [pid in self.at_war for pid in owner]
+            c["foreign_rows"] += len(owner)
+            c["city_state_rows"] += sum(city_state)
+            wide = units.shape[1] > 16
+            if wide:
+                c["wrong_labels"] += (units[:, 16] > 0.5).tolist() != city_state
+                c["wrong_labels"] += (units[:, 17] > 0.5).tolist() != enemy
+            if war:
+                c["war_unit_decisions"] += 1
+                c["war_units_all_neutral"] += not any(enemy)
+                c["war_units_unresolved"] += not any(enemy) and not wide
+        if war and len(majors):
+            by_tile = {(k["r"], k["c"]): k["owner"] for k in w.known_cities.values()}
+            enemy = [
+                by_tile[cr + dr, cc + dc] in self.at_war
+                for dr, dc in np.rint(majors[:, 4:6] * 16.0).astype(int).tolist()
+            ]
+            wide = majors.shape[1] > 16
+            if wide:
+                c["wrong_labels"] += (majors[:, 19] > 0.5).tolist() != enemy
+            c["war_cities_all_neutral"] += not any(enemy)
+            c["war_cities_mixed"] += any(enemy) and not all(enemy)
+            c["war_cities_unresolved"] += not all(enemy) and not wide
+
+    # ----------------------------------------------------------- one step
+    def before(self, action: int) -> None:
+        env, w = self.env, self.w
+        self._target = -1  # the major an action 93 will hit
+        own = w.owner_alive_cities(PLAYER)
+        self._prod = {cid: w.cities[cid]["prod"] for cid in own}
+        if env.phase == PH_CITY:
+            ct = w.cities[env.active_city]
+            if action == A_DECLARE_WAR:
+                self._target = w._nearest_remembered(
+                    w.declare_war_candidates(), ct["r"], ct["c"]
+                )
+            elif A_PRODUCE <= action < A_PRODUCE + 16:
+                self._prod[ct["id"]] = action - A_PRODUCE
+            elif A_BUY <= action < A_BUY + 5:
+                self.gold_scouts += env.rules.buy_units[action - A_BUY] == w.SCOUT
+        elif env.phase == PH_UNIT:
+            self._unit_action(w.units[env.active_unit], action)
+        # the item a slot stands for is resolved now, research may change it at the end of the turn
+        self._items = {
+            cid: env.rules.items[w.slot_item(PLAYER, s, w.cities[cid])]["key"]
+            for cid, s in self._prod.items()
+            if s >= 0 and len(self.built) < 3
+        }
+
+    def _unit_action(self, u: dict[str, Any], action: int) -> None:
+        w = self.w
+        if A_MOVE <= action < A_MOVE + 6:
+            dr, dc = DIRS[action - A_MOVE]
+            r, c = u["r"] + dr, u["c"] + dc
+            kind = w.move_kind(u, r, c)
+            if kind in (MK_ATTACK_CITY, MK_CAPTURE_CITY):
+                self._city_attack(w.cities[int(w.city_at[r, c])])
+            elif (
+                kind == MK_MOVE
+                and self.at_war
+                and w.is_combat(u["type"])
+                and w.it_class[u["type"]] != UNIT_CLASS_SCOUT
+            ):
+                self._march(u, r, c)
+        elif A_RANGED <= action < A_RANGED + 18:
+            dr, dc = RANGED_OFFSETS[action - A_RANGED]
+            r, c = u["r"] + dr, u["c"] + dc
+            cid, mid = int(w.city_at[r, c]), int(w.mil[r, c])
+            if cid >= 0 and (
+                mid < 0 or w.units[mid]["owner"] == w.cities[cid]["owner"]
+            ):
+                self._city_attack(w.cities[cid])
+
+    def _city_attack(self, city: dict[str, Any]) -> None:
+        if not 1 <= city["owner"] < self.w.n_major:
+            return
+        self.c["city_attacks"] += 1
+        if city.get("wall_hp", 0) > 0:
+            key = "capital" if city["capital"] else "noncapital"
+            self.c[f"walled_{key}_attacks"] += 1
+
+    def _march(self, u: dict[str, Any], r: int, c: int) -> None:
+        """Did a combat unit in a war move toward the nearest known city of an enemy (or of a neutral major)?"""
+
+        def step(cities: list[tuple[int, int]]) -> tuple[int, int]:
+            d0 = min(dist(u["r"], u["c"], *p) for p in cities)
+            return d0, min(dist(r, c, *p) for p in cities) - d0
+
+        enemy, neutral = self._known(True), self._known(False)
+        if not enemy:
+            return
+        d, x = step(enemy)
+        band = "far" if d >= FAR else "near" if d <= NEAR else "mid"
+        self.c[f"{band}_moves"] += 1
+        self.c[f"{band}_toward"] += x < 0
+        self.c[f"{band}_away"] += x > 0
+        if neutral:
+            self.c["choice_moves"] += 1
+            self.c["wrong_way_moves"] += x >= 0 and step(neutral)[1] < 0
+
+    def after(self, info: Mapping[str, Any]) -> None:
+        w = self.w
+        now = self._at_war()
+        for pid in sorted(now - self.at_war):
+            by = "player" if pid == self._target else "ai"
+            self.war_by[pid] = by
+            self.wars[by] += 1
+            if self.first_war_by is None:
+                self.first_war_by = by
+        if now - self.at_war:
+            self._mark("any_war")
+        self.at_war = now
+        held = set(w.held_ai_capitals())
+        for cid in sorted(held - self.held):
+            self.win_war = self.war_by.get(int(w.cities[cid]["orig_owner"]))
+        self.held = held
+        if info["l2_turn_summaries"]:
+            for cid, item in self._items.items():
+                ct = w.cities.get(cid)  # completed: still the player's, queue empty
+                if ct is not None and ct["owner"] == PLAYER and ct["prod"] < 0:
+                    self.built = [*self.built, item][:3]
+            if not self.env.done:
+                self._sample_turn()
+
+    def _sample_turn(self) -> None:
+        """The player's city screens at the start of a turn."""
+        w, t = self.w, self.turns
+        own = w.owner_alive_cities(PLAYER)
+        if not own:
+            return
+        t["turns"] += 1
+        if w.amenities:
+            surplus = w.amenity_surplus()
+            t["city_turns"] += len(own)
+            t["amenity_deficit_turns"] += any(a < 0 for a in surplus.values())
+            t["amenity_deficit_city_turns"] += sum(a < 0 for a in surplus.values())
+        if w.war_weariness:
+            t["weariness_turns"] += sum(w.city_weariness().values()) > 0
+        if w.loyalty:
+            pressure = w._loyalty_pressure()
+            t["loyalty_falling_turns"] += any(
+                w.loyalty_change(w.cities[c], pressure) < 0 for c in own
+            )
+
+    # ------------------------------------------------------------- result
+    def result(self, seed: int, info: Mapping[str, Any]) -> dict[str, Any]:
+        w, c, t = self.w, self.c, self.turns
+        m = info["episode_metrics"]
+        won = bool(m["won"])
+        outcome = "win" if won else "loss" if self.env.terminated else "timeout"
+        captured = int(m["captured_enemy_cities"])
+        stage = None
+        if outcome == "timeout":
+            passed = (
+                "enemy_city_sighted" in self.first,
+                bool(self.wars),
+                c["city_attacks"] > 0,
+                captured > 0,
+            )
+            stage = STAGES[passed.index(False) if False in passed else 4]
+        return {
+            "seed": int(seed),
+            "outcome": outcome,
+            "ended_turn": int(m["ended_turn"]),
+            "win_war_declared_by": (self.win_war or "none") if won else None,
+            "timeout_stage": stage,
+            "first_turn": {k: self.first[k] for k in sorted(self.first)},
+            "war_declared": int(m["wars_declared_by_player"]) > 0,
+            "wars_by_player": self.wars["player"],
+            "wars_by_ai": self.wars["ai"],
+            "first_war_by": self.first_war_by,
+            "front_max": self.front,
+            "combat_units_max": self.combat_max,
+            "cities_final": int(m["cities_count"]),
+            "captured_cities": captured,
+            "first_builds": self.built,
+            "gold_scouts": int(self.gold_scouts),
+            "counts": {k: int(c[k]) for k in sorted(c)},
+            "turn_counts": {k: int(t[k]) for k in sorted(t)},
+            # None: the rule is off
+            "loyalty_cities_lost": int(w.p["loyalty_cities_lost"])
+            if w.loyalty
+            else None,
+            "peace_count": int(w.p["peace_count"]) if w.peace_treaty else None,
+            "peace_refusals": int(w.p["peace_refusals"]) if w.peace_treaty else None,
+        }
+
+
+def play_episode(env: Civ6EraEnv, policy_fn: PolicyFn, seed: int) -> dict[str, Any]:
+    """One game from ``env.reset(seed=seed)`` to its end; read-only apart from ``reset`` / ``step``."""
+    obs, info = env.reset(seed=int(seed))
+    col = T1Collector(env)
+    done = False
+    while not done:
+        col.observe(obs)
+        action = int(policy_fn(obs))
+        col.before(action)
+        obs, _r, term, trunc, info = env.step(action)
+        col.after(info)
+        done = bool(term or trunc)
+    return col.result(seed, info)
+
+
+# --------------------------------------------------------------------- policies
+def _checkpoint_agent(path: str) -> Any:
+    """``rl.ppo.PPO`` with the checkpoint's own observation widths and layouts (``torch`` is imported here)."""
+    import torch
+
+    from rl.ppo import PPO
+
+    torch.set_num_threads(1)
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    agent = PPO()
+    agent.restore(
+        path,
+        weights_only=True,
+        requested_columns=saved.get("obs_cities_columns", 16),
+        requested_units_columns=saved.get("obs_units_columns", 16),
+        allow_expansion=False,
+    )
+    return agent
+
+
+def _greedy(agent: Any) -> PolicyFn:
+    import torch
+
+    from rl.ppo import tensors
+
+    def act(obs: Mapping[str, np.ndarray]) -> int:
+        batch = {k: np.asarray(v)[None] for k, v in obs.items()}
+        with torch.inference_mode():
+            return int(agent.forward(tensors(batch, agent.device))[0].argmax(-1)[0])
+
+    return act
+
+
+def _play_seeds(
+    task: tuple[dict[str, Any], str, str | None, list[int]],
+) -> list[dict[str, Any]]:
+    config, policy, checkpoint, seeds = task
+    act = _greedy(_checkpoint_agent(checkpoint)) if checkpoint else None
+    env = Civ6EraEnv(config)
+    return [play_episode(env, act or builtin_policy(policy, s), s) for s in seeds]
+
+
+# ---------------------------------------------------------------------- summary
+def _rate(n: float, d: float) -> float | None:
+    return round(n / d, 4) if d else None
+
+
+def _dist(values: Sequence[float]) -> dict[str, Any]:
+    if not values:
+        return {"n": 0, "median": None, "mean": None, "min": None, "max": None}
+    return {
+        "n": len(values),
+        "median": round(float(statistics.median(values)), 2),
+        "mean": round(statistics.fmean(values), 2),
+        "min": min(values),
+        "max": max(values),
+    }
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> list[float]:
+    """95 % Wilson interval of a proportion."""
+    p, d = k / n, 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / d
+    half = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return [round(max(0.0, mid - half), 4), round(min(1.0, mid + half), 4)]
+
+
+def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    n = len(games)
+    out = Counter(g["outcome"] for g in games)
+    c: Counter[str] = Counter()
+    t: Counter[str] = Counter()
+    for g in games:
+        c.update(g["counts"])
+        t.update(g["turn_counts"])
+
+    def total(key: str) -> int | None:  # None while the rule is off
+        return None if games[0][key] is None else sum(g[key] for g in games)
+
+    def events(key: str) -> dict[str, Any]:
+        turns = [g["first_turn"][key] for g in games if key in g["first_turn"]]
+        return {"games": len(turns), "rate": _rate(len(turns), n), **_dist(turns)}
+
+    by = Counter(g["win_war_declared_by"] for g in games)
+    builds = Counter(" > ".join(g["first_builds"]) for g in games)
+    top, top_n = min(builds.items(), key=lambda kv: (-kv[1], kv[0]))
+    items = Counter(x for g in games for x in g["first_builds"])
+    amen = "city_turns" in games[0]["turn_counts"]
+    weary = "weariness_turns" in games[0]["turn_counts"]
+    return {
+        "episodes": n,
+        "wins": out["win"],
+        "timeouts": out["timeout"],
+        "losses": out["loss"],
+        "win_rate": _rate(out["win"], n),
+        "win_rate_ci95": wilson(out["win"], n),
+        "timeout_rate": _rate(out["timeout"], n),
+        "loss_rate": _rate(out["loss"], n),
+        "wins_player_declared_war": by["player"],
+        "wins_ai_declared_war": by["ai"],
+        "wins_no_war": by["none"],
+        "timeout_stage": {
+            s: sum(g["timeout_stage"] == s for g in games) for s in STAGES
+        },
+        "funnel": {
+            **{
+                k: events(k)
+                for k in ("met_major", "enemy_city_sighted", "enemy_cap_sighted")
+            },
+            "war_declared": {
+                "games": sum(g["war_declared"] for g in games),
+                "rate": _rate(sum(g["war_declared"] for g in games), n),
+            },
+            "any_war": events("any_war"),
+        },
+        "front_max": _dist([g["front_max"] for g in games]),
+        "front_max_by_outcome": {
+            o: _dist([g["front_max"] for g in games if g["outcome"] == o])
+            for o in ("win", "timeout", "loss")
+        },
+        "combat_units_max": _dist([g["combat_units_max"] for g in games]),
+        "march": {
+            f"{band}_{way}": _rate(c[f"{band}_{way}"], c[f"{band}_moves"])
+            for band in ("far", "near")
+            for way in ("toward", "away")
+        },
+        "friend_or_foe": {
+            "city_state_share_of_foreign_rows": _rate(
+                c["city_state_rows"], c["foreign_rows"]
+            ),
+            "war_only_neutral_units": _rate(
+                c["war_units_all_neutral"], c["war_unit_decisions"]
+            ),
+            "war_only_neutral_cities": _rate(
+                c["war_cities_all_neutral"], c["war_decisions"]
+            ),
+            "war_mixed_cities": _rate(c["war_cities_mixed"], c["war_decisions"]),
+            "unresolved_units": _rate(
+                c["war_units_unresolved"], c["war_unit_decisions"]
+            ),
+            "unresolved_cities": _rate(c["war_cities_unresolved"], c["war_decisions"]),
+            "wrong_labels": c["wrong_labels"],
+            "wrong_way_moves": _rate(c["wrong_way_moves"], c["choice_moves"]),
+        },
+        "opening": {
+            "first_three_builds": top,
+            "first_three_builds_games": top_n,
+            "most_common_item": min(items.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+            if items
+            else None,
+            "cities_final_mean": _dist([g["cities_final"] for g in games])["mean"],
+            "gold_scouts_per_game": _rate(sum(g["gold_scouts"] for g in games), n),
+        },
+        "friction": {
+            "loyalty_cities_lost": total("loyalty_cities_lost"),
+            "loyalty_falling_turn_rate": _rate(t["loyalty_falling_turns"], t["turns"])
+            if "loyalty_falling_turns" in games[0]["turn_counts"]
+            else None,
+            "peace_count": total("peace_count"),
+            "peace_refusals": total("peace_refusals"),
+            "amenity_deficit_turn_rate": _rate(t["amenity_deficit_turns"], t["turns"])
+            if amen
+            else None,
+            "amenity_deficit_city_turn_rate": _rate(
+                t["amenity_deficit_city_turns"], t["city_turns"]
+            )
+            if amen
+            else None,
+            "weariness_turn_rate": _rate(t["weariness_turns"], t["turns"])
+            if weary
+            else None,
+            "city_attacks": c["city_attacks"],
+            "walled_noncapital_attacks": c["walled_noncapital_attacks"],
+            "walled_capital_attacks": c["walled_capital_attacks"],
+        },
+    }
+
+
+def paired(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Same-seed win flips and the exact two-sided sign (McNemar) test; ``None`` for different seeds."""
+    a = {g["seed"]: g["outcome"] == "win" for g in base["games"]}
+    b = {g["seed"]: g["outcome"] == "win" for g in cand["games"]}
+    if a.keys() != b.keys():
+        return None
+    lost = sum(a[s] and not b[s] for s in a)
+    gained = sum(b[s] and not a[s] for s in a)
+    k = lost + gained
+    p = min(1.0, 2 * sum(comb(k, i) for i in range(min(lost, gained) + 1)) / 2**k)
+    # games that went the same way in every measurement both rule sets have
+    only_rule = {"turn_counts", "loyalty_cities_lost", "peace_count", "peace_refusals"}
+    same = sum(
+        all(x[key] == y[key] for key in x if key not in only_rule)
+        for x, y in zip(base["games"], cand["games"], strict=True)
+    )
+    return {"lost": lost, "gained": gained, "p": round(p, 4), "identical_games": same}
+
+
+def run_anatomy(
+    *,
+    policy: str = "conquest",
+    checkpoint: str | None = None,
+    preset: str = "b1",
+    difficulty: str = "prince",
+    units_columns: int | None = None,
+    cities_columns: int | None = None,
+    seed_start: int = 200000,
+    episodes: int = 32,
+    jobs: int = 1,
+    rules_on: Sequence[str] = (),
+    rules_off: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Play the games and return the public report. The result does not depend on ``jobs``.
+
+    ``None`` columns: the checkpoint's widths, 16 for a built-in policy. Built-in policies play with the CONTRACT v0.4
+    row layouts (the env default), checkpoints with their own.
+    """
+    if (policy == "checkpoint") != (checkpoint is not None):
+        raise ValueError("--checkpoint goes with --policy checkpoint (and only there)")
+    if episodes < 1 or not 1 <= jobs <= 16:
+        raise ValueError("episodes must be positive, jobs in 1..16")
+    bad = [r for r in (*rules_on, *rules_off) if r not in ABLATION_RULES]
+    if bad or set(rules_on) & set(rules_off):
+        raise ValueError(
+            f"rules_on / rules_off: distinct names of {ABLATION_RULES}, got {bad}"
+        )
+    config: dict[str, Any] = {
+        "stage": "medieval",
+        "max_turns": HORIZON,
+        "difficulty": difficulty,
+        **PRESETS[preset],
+        **dict.fromkeys(rules_on, True),
+        **dict.fromkeys(rules_off, False),
+    }
+    if checkpoint is not None:
+        if not Path(checkpoint).is_file():
+            raise ValueError(f"checkpoint not found: {checkpoint}")
+        agent = _checkpoint_agent(checkpoint)
+        for name, want, have in (
+            ("units", units_columns, agent.obs_units_columns),
+            ("cities", cities_columns, agent.obs_cities_columns),
+        ):
+            if want not in (None, have):
+                raise ValueError(
+                    f"--obs-{name}-columns {want}: the checkpoint has {have}"
+                )
+        units_columns, cities_columns = (
+            agent.obs_units_columns,
+            agent.obs_cities_columns,
+        )
+        config["obs_units_layout"] = agent.obs_units_layout
+        config["obs_cities_layout"] = agent.obs_cities_layout
+    config["obs_units_columns"] = units_columns or DEFAULT_OBS_UNITS_COLUMNS
+    config["obs_cities_columns"] = cities_columns or DEFAULT_OBS_CITIES_COLUMNS
+    env = Civ6EraEnv(config)  # refuses an illegal combination before any worker starts
+    seeds = list(range(seed_start, seed_start + episodes))
+    jobs = min(jobs, episodes)
+    if jobs > 1:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+
+        # small interleaved chunks: long games do not pile up in one worker, a checkpoint is loaded once per chunk
+        n = min(episodes, 4 * jobs)
+        tasks = [(config, policy, checkpoint, seeds[i::n]) for i in range(n)]
+        with ProcessPoolExecutor(jobs, mp_context=mp.get_context("spawn")) as ex:
+            games = [g for part in ex.map(_play_seeds, tasks) for g in part]
+        games.sort(key=lambda g: g["seed"])
+    else:
+        games = _play_seeds((config, policy, checkpoint, seeds))
+    report = {
+        "schema": SCHEMA,
+        "source": "vic666reg-sim",
+        "policy": policy,
+        "checkpoint": Path(checkpoint).name if checkpoint else None,
+        "preset": preset,
+        "rules_on": sorted(rules_on),
+        "rules_off": sorted(rules_off),
+        "v06_options": {k: env.config[k] for k in V06_DEFAULTS if k in env.config},
+        "difficulty": difficulty,
+        "horizon": HORIZON,
+        "obs_units_columns": env.obs_units_columns,
+        "obs_cities_columns": env.obs_cities_columns,
+        "obs_units_layout": env.obs_units_layout,
+        "obs_cities_layout": env.obs_cities_layout,
+        "seed_start": int(seed_start),
+        "episodes": int(episodes),
+        "summary": summarize(games),
+        "games": games,
+    }
+    check_public(report)
+    return report
+
+
+# ----------------------------------------------------------------------- output
+def _label(rep: Mapping[str, Any]) -> str:
+    name = rep["checkpoint"] or rep["policy"]
+    rules = "".join(f" +{r}" for r in rep["rules_on"])
+    rules += "".join(f" -{r}" for r in rep["rules_off"])
+    return (
+        f"{name} · {rep['preset']}{rules} · "
+        f"{rep['obs_units_columns']}u+{rep['obs_cities_columns']}c"
+    )
+
+
+def render(reports: Sequence[Mapping[str, Any]]) -> str:
+    """Markdown table, one column per report; with equal seeds also the paired comparison with the first one."""
+
+    def pct(x: float | None) -> str:
+        return "—" if x is None else f"{100 * x:.1f}%"
+
+    def num(x: float | None) -> str:
+        return "—" if x is None else f"{x:g}"
+
+    def mid(d: Mapping[str, Any]) -> str:
+        if not d["n"]:
+            return "—"
+        return f"{num(d['median'])} / {num(d['mean'])} [{d['min']}~{d['max']}]"
+
+    def funnel(key: str) -> Callable[[Mapping[str, Any]], str]:
+        def cell(s: Mapping[str, Any]) -> str:
+            f = s["funnel"][key]
+            turn = f.get("median")
+            return f"{f['games']} ({pct(f['rate'])})" + (
+                f", T{num(turn)}" if turn is not None else ""
+            )
+
+        return cell
+
+    def ff(key: str) -> Callable[[Mapping[str, Any]], str]:
+        return lambda s: pct(s["friend_or_foe"][key])
+
+    def fr(key: str, fmt: Callable[[Any], str] = num) -> Callable[..., str]:
+        return lambda s: fmt(s["friction"][key])
+
+    rows: list[tuple[str, Callable[[Mapping[str, Any]], str]]] = [
+        (
+            "승 / 시간 종료 / 패",
+            lambda s: f"{s['wins']} / {s['timeouts']} / {s['losses']}",
+        ),
+        (
+            "승률 (95% 구간)",
+            lambda s: (
+                f"{pct(s['win_rate'])} "
+                f"({pct(s['win_rate_ci95'][0])}~{pct(s['win_rate_ci95'][1])})"
+            ),
+        ),
+        (
+            "승리한 전쟁의 개시: 플레이어 / AI / 전쟁 없음",
+            lambda s: (
+                f"{s['wins_player_declared_war']} / "
+                f"{s['wins_ai_declared_war']} / {s['wins_no_war']}"
+            ),
+        ),
+        (
+            "시간 종료가 멈춘 곳: 도시 미발견 / 평화 / 공격 없음 / 점령 0 / 비수도만",
+            lambda s: " / ".join(str(s["timeout_stage"][k]) for k in STAGES),
+        ),
+        ("주요 문명 조우 (첫 턴 중앙값)", funnel("met_major")),
+        ("적 도시 발견", funnel("enemy_city_sighted")),
+        ("적 수도 발견", funnel("enemy_cap_sighted")),
+        ("플레이어 선전포고 (`93`)", funnel("war_declared")),
+        ("전쟁 시작 (누가 했든)", funnel("any_war")),
+        ("적 도시 3칸 안 최대 병력: 중앙값 / 평균", lambda s: mid(s["front_max"])),
+        *(
+            (
+                f"— {name}",
+                lambda s, o=o: mid(s["front_max_by_outcome"][o]),
+            )
+            for o, name in (
+                ("win", "승리"),
+                ("timeout", "시간 종료"),
+                ("loss", "패배"),
+            )
+        ),
+        ("전투 유닛 최대 수: 중앙값 / 평균", lambda s: mid(s["combat_units_max"])),
+        *(
+            (
+                f"행군, 적 도시까지 {name}: 접근 / 이탈",
+                lambda s, b=band: (
+                    f"{pct(s['march'][f'{b}_toward'])} / {pct(s['march'][f'{b}_away'])}"
+                ),
+            )
+            for band, name in (("far", f"{FAR}칸 이상"), ("near", f"{NEAR}칸 이내"))
+        ),
+        ("외국 유닛 중 도시국가", ff("city_state_share_of_foreign_rows")),
+        ("전쟁 중 비전쟁 유닛만 보임", ff("war_only_neutral_units")),
+        ("전쟁 중 아는 도시가 모두 비상대", ff("war_only_neutral_cities")),
+        ("전쟁 중 상대·비상대 도시 섞임", ff("war_mixed_cities")),
+        ("관측으로 구별 불가: 유닛", ff("unresolved_units")),
+        ("관측으로 구별 불가: 도시", ff("unresolved_cities")),
+        ("비상대 도시 쪽으로만 간 행군", ff("wrong_way_moves")),
+        (
+            "첫 3생산 최빈",
+            lambda s: (
+                f"{s['opening']['first_three_builds'] or '—'} "
+                f"({s['opening']['first_three_builds_games']}판)"
+            ),
+        ),
+        ("평균 최종 도시 수", lambda s: num(s["opening"]["cities_final_mean"])),
+        ("판당 골드 정찰병", lambda s: num(s["opening"]["gold_scouts_per_game"])),
+        ("충성도로 잃은 도시", fr("loyalty_cities_lost")),
+        ("충성도가 내려가는 도시가 있는 턴", fr("loyalty_falling_turn_rate", pct)),
+        ("쾌적도 적자 턴", fr("amenity_deficit_turn_rate", pct)),
+        ("전쟁 피로 페널티 턴", fr("weariness_turn_rate", pct)),
+        (
+            "휴전 / 거절",
+            lambda s: (
+                f"{num(s['friction']['peace_count'])} / "
+                f"{num(s['friction']['peace_refusals'])}"
+            ),
+        ),
+        ("주요 문명 도시 공격", fr("city_attacks")),
+        ("— 성벽 있는 비수도", fr("walled_noncapital_attacks")),
+        ("— 성벽 있는 수도", fr("walled_capital_attacks")),
+    ]
+    first = reports[0]
+    head = " | ".join(_label(r) for r in reports)
+    lines = [
+        *(
+            f"- `{_label(r)}`: {r['difficulty']} T{r['horizon']}, 시드 {r['seed_start']}.."
+            f"{r['seed_start'] + r['episodes'] - 1}, {r['obs_units_layout']} + {r['obs_cities_layout']}"
+            for r in reports
+        ),
+        "",
+        f"| 항목 | {head} |",
+        "|---|" + "---:|" * len(reports),
+    ]
+    for name, cell in rows:
+        lines.append(f"| {name} | {' | '.join(cell(r['summary']) for r in reports)} |")
+    pairs = [paired(first, r) for r in reports[1:]]
+    if any(pairs):
+        cells = [
+            "—"
+            if p is None
+            else f"-{p['lost']} / +{p['gained']}, p={p['p']:g}, 완전히 같은 판 {p['identical_games']}"
+            for p in pairs
+        ]
+        lines.append(
+            f"| 같은 시드 승패 변화 (첫 열 대비) | 기준 | {' | '.join(cells)} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def load_report(path: str) -> dict[str, Any]:
+    """Read a ``--json-out`` file; ``ValueError`` when it is not a report of this tool."""
+    try:
+        rep = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"cannot read {path}: {e}") from None
+    if not isinstance(rep, dict) or rep.get("schema") != SCHEMA:
+        raise ValueError(f"{path} is not a {SCHEMA} report")
+    check_public(rep)
+    return rep
+
+
+def main(argv: list[str] | None = None) -> int:
+    def rules(text: str) -> list[str]:
+        return [x.strip() for x in text.split(",") if x.strip()]
+
+    ap = argparse.ArgumentParser(
+        description="Read-only anatomy of T1 -> T120 games (medieval, CONTRACT v0.7)."
+    )
+    ap.add_argument(
+        "--policy", default="conquest", choices=(*POLICIES[::-1], "checkpoint")
+    )
+    ap.add_argument("--checkpoint", help="rl.ppo .pt file, played greedily")
+    ap.add_argument("--v06-preset", default="b1", choices=tuple(PRESETS))
+    names = ", ".join(ABLATION_RULES)
+    ap.add_argument(
+        "--rules-on", type=rules, default=[], help=f"comma list added to it: {names}"
+    )
+    ap.add_argument(
+        "--rules-off", type=rules, default=[], help="comma list removed from it"
+    )
+    ap.add_argument(
+        "--difficulty", default="prince", type=str.lower, choices=DIFFICULTY_CHOICES
+    )
+    ap.add_argument(
+        "--obs-units-columns",
+        type=int,
+        choices=OBS_UNITS_COLUMNS,
+        help="default: 16, or the width of the checkpoint",
+    )
+    ap.add_argument(
+        "--obs-cities-columns",
+        type=int,
+        choices=OBS_CITIES_COLUMNS,
+        help="default: 16, or the width of the checkpoint",
+    )
+    ap.add_argument("--seed-start", type=int, default=200000)
+    ap.add_argument("--episodes", type=int, default=32)
+    ap.add_argument(
+        "--jobs", type=int, default=1, choices=range(1, 17), metavar="1..16"
+    )
+    ap.add_argument("--json-out", help="write the report (parent folders are created)")
+    ap.add_argument(
+        "--render-from",
+        nargs="+",
+        metavar="PATH",
+        help="print the table of saved reports side by side instead of playing",
+    )
+    args = ap.parse_args(argv)
+    try:
+        if args.render_from:
+            reports = [load_report(p) for p in args.render_from]
+        else:
+            reports = [
+                run_anatomy(
+                    policy=args.policy,
+                    checkpoint=args.checkpoint,
+                    preset=args.v06_preset,
+                    difficulty=args.difficulty,
+                    units_columns=args.obs_units_columns,
+                    cities_columns=args.obs_cities_columns,
+                    seed_start=args.seed_start,
+                    episodes=args.episodes,
+                    jobs=args.jobs,
+                    rules_on=args.rules_on,
+                    rules_off=args.rules_off,
+                )
+            ]
+        if args.json_out and not args.render_from:
+            out = Path(args.json_out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            text = json.dumps(reports[0], ensure_ascii=False, indent=1, sort_keys=True)
+            out.write_text(text + "\n", encoding="utf-8")
+        sys.stdout.write(render(reports))
+    except ValueError as e:
+        ap.error(str(e))
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
