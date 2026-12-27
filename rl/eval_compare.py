@@ -27,6 +27,8 @@ from .ppo import PPO
 from .relay import DIFFICULTIES, HORIZONS, env_config, parse_sim_args, v06_overrides
 from .rewards import conquest_won, episode_metrics, terminal
 
+WAR_WINS = ("player_declared_war_win", "ai_declared_war_win", "peaceful_win")
+
 
 class T1DiagnosticsEnv:
     """Count sightings only on decision frames. A lost capital can change owners at termination."""
@@ -49,16 +51,32 @@ class T1DiagnosticsEnv:
         self.actions = Counter()
         obs, info = self.env.reset(seed=seed)
         self.observe(obs)
+        self.wars = obs["global"][24]
+        self.initiator = "peaceful"
         return obs, info
 
     def step(self, action):
         obs, reward, term, trunc, info = self.env.step(action)
         self.actions[action] += 1
+        # A capture may end the war on this step. Retain the last public declaration.
+        wars = obs["global"][24]
+        if action == A_DECLARE_WAR:
+            self.initiator = "player_declared_war"
+        elif wars > self.wars:
+            self.initiator = "ai_declared_war"
+        self.wars = wars
         if not (term or trunc):
             self.observe(obs)
         if term or trunc:
             a = self.actions
+            metrics = episode_metrics(info) or {}
+            if self.initiator == "peaceful" and metrics.get(
+                "wars_declared_by_player", 0
+            ):
+                self.initiator = "player_declared_war"
+            won = conquest_won(metrics)
             events = {
+                **{key: won and key == f"{self.initiator}_win" for key in WAR_WINS},
                 "met": self.met,
                 "enemy_city_sighted": self.city,
                 "enemy_capital_sighted": self.capital,
@@ -85,6 +103,9 @@ def t1_summary(games):
         rates[f"{key}_rate"] = totals[key] / len(games)
     for key in ("move", "fortify", "pass"):
         rates[f"{key}_rate"] = totals[key] / totals["decisions"]
+    for key in WAR_WINS:
+        rates[f"{key}_count"] = totals[key]
+        rates[f"{key}_rate"] = totals[key] / len(games)
     return rates
 
 
