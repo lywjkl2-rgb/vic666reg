@@ -20,10 +20,16 @@ from .obs_layout import (
     validate_cities_columns,
     validate_units_columns,
 )
+from .rewards import conquest_won, episode_metrics
 
 DIFFICULTIES = ("prince", "king", "emperor", "deity")
 TRAIN_SEED_MIN = 1_000_000
 HORIZONS = {"ancient": 30, "classical": 55, "medieval": 80}
+# Both countdowns use the simulator's existing siege_contact wire format.
+COUNTDOWNS = {
+    "capture_countdown": ("turns_before_capture", "1,2,4,8", "k"),
+    "pre_war_countdown": ("turns_before_war", "1,4,8", "pw"),
+}
 
 
 def parse_sim_args(parser, argv=None):
@@ -177,6 +183,7 @@ def validate(pool, stage, difficulty=None, *, max_turns=None):
     turns = set()
     modes = set()
     levels = set()
+    pre_war = None
     for snap in pool:
         mode = snap.get("relay_mode", "era")
         modes.add(mode)
@@ -202,6 +209,18 @@ def validate(pool, stage, difficulty=None, *, max_turns=None):
         turn = snap["turn"]
         if type(turn) is not int or not 1 <= turn < limit or snap["decision"]["done"]:
             raise ValueError("Expected a live in-horizon snapshot")
+        if pre_war is None:
+            pre_war = "turns_before_war" in snap
+        elif ("turns_before_war" in snap) != pre_war:
+            raise ValueError("Separate pre_war_countdown from other relay pools")
+        if pre_war:
+            if mode != "siege_contact" or "turns_before_capture" in snap:
+                raise ValueError("Invalid pre_war_countdown metadata")
+            k = snap["turns_before_war"]
+            if type(k) is not int or k < 1 or turn + k > limit:
+                raise ValueError(
+                    "turns_before_war must be a positive in-horizon integer"
+                )
         if "turns_before_capture" in snap:
             k = snap["turns_before_capture"]
             if type(k) is not int or k < 1:
@@ -241,6 +260,7 @@ def _metadata(path):
                         "relay_mode",
                         "contract_version",
                         "turns_before_capture",
+                        "turns_before_war",
                     )
                     if k in snap
                 } | {
@@ -357,16 +377,61 @@ def _band_suffix(spec):
     return f"hp{spec}"
 
 
-def countdown_keys(spec):
+def countdown_keys(spec, flag="--turns-before-capture"):
     tokens = [x.strip() for x in spec.split(",")]
     if not all(x.isdecimal() for x in tokens):
-        raise ValueError("Expected positive integers for --turns-before-capture")
+        raise ValueError(f"Expected positive integers for {flag}")
     keys = list(map(int, tokens))
     if min(keys) < 1 or len(keys) != len(set(keys)):
-        raise ValueError(
-            "Expected distinct positive integers for --turns-before-capture"
-        )
+        raise ValueError(f"Expected distinct positive integers for {flag}")
     return keys
+
+
+def countdown_paths(prefix, target, spec=None):
+    field, default, suffix = COUNTDOWNS[target]
+    flag = "--" + field.replace("_", "-")
+    keys = countdown_keys(default if spec is None else spec, flag)
+    return {k: Path(f"{prefix}_{suffix}{k}.jsonl") for k in keys}
+
+
+def play_to_pre_war_countdown(env, policy, seed, keys):
+    """Keep only eligible turn starts preceding the last public declaration in a win."""
+    from sim.env import A_DECLARE_WAR
+
+    history = deque(maxlen=min(max(keys) + 1, env.max_turns))
+    candidates = {}
+    obs, info = env.reset(seed=seed)
+    last_turn = None
+    while True:
+        turn = info["turn"]
+        wars = obs["global"][24]
+        if turn != last_turn:
+            last_turn = turn
+            # Same public major-city test as T1 diagnostics, on this frame only.
+            if wars == 0.0 and any(
+                row[1] < 0.5 and row[2] < 0.5
+                for row in obs["cities"][obs["cities_mask"]]
+            ):
+                history.append((turn, env.export_snapshot()))
+
+        action = int(policy(obs))
+        obs, _, term, trunc, info = env.step(action)
+        now = obs["global"][24]
+        if action == A_DECLARE_WAR:
+            starts = dict(history)
+            candidates = {k: starts[turn - k] for k in keys if turn - k in starts}
+        elif now > wars:
+            candidates.clear()  # A later public AI declaration takes precedence.
+        if term or trunc:
+            # A winning capture can itself return the public war count to zero.
+            if not conquest_won(episode_metrics(info) or {}):
+                return {}
+            return {
+                k: dict(snap, relay_mode="siege_contact", turns_before_war=k)
+                for k, snap in candidates.items()
+            }
+        if now == 0.0 and candidates:
+            candidates.clear()
 
 
 def _sources():
@@ -398,6 +463,8 @@ def _play(
 
     if target == "era":
         return {None: play_to_era_relay(env, policy, seed, target_era=target_era)}
+    if target == "pre_war_countdown":
+        return play_to_pre_war_countdown(env, policy, seed, keys)
     limit = env.max_turns - 1
     if target == "capture_countdown":
         return snapshot_pool.play_to_capture_countdown(
@@ -440,7 +507,7 @@ def generate(
     ladder_bands=None,
     output_prefix=None,
     max_seeds=None,
-    turns_before_capture="1,2,4,8",
+    turns_before_capture=None,
     min_units=2,
     max_dist=3,
     v06=None,
@@ -448,6 +515,7 @@ def generate(
     max_turns=None,
     jobs=1,
     obs_units_columns=16,
+    turns_before_war=None,
 ):
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
@@ -459,7 +527,11 @@ def generate(
         raise ValueError("Choose --ladder-hp or --ladder-bands, not both")
     ladder = ladder_hp is not None or ladder_bands is not None
     target = target or ("siege_contact" if ladder else "era")
-    countdown = target == "capture_countdown"
+    countdown = target in COUNTDOWNS
+    if turns_before_war is not None and target != "pre_war_countdown":
+        raise ValueError("--turns-before-war requires pre_war_countdown")
+    if target == "pre_war_countdown" and turns_before_capture is not None:
+        raise ValueError("Use --turns-before-war with pre_war_countdown")
     mode = "siege_contact" if countdown else target
     if min_units < 1 or max_dist < 1:
         raise ValueError("Expected positive --min-units and --max-dist")
@@ -468,12 +540,15 @@ def generate(
     if countdown:
         if output is not None or not output_prefix or ladder:
             raise ValueError(
-                "capture_countdown requires --output-prefix without HP ladders or --output"
+                f"{target} requires --output-prefix without HP ladders or --output"
             )
-        paths = {
-            k: Path(f"{output_prefix}_k{k}.jsonl")
-            for k in countdown_keys(turns_before_capture)
-        }
+        field = COUNTDOWNS[target][0]
+        spec = (
+            turns_before_war if target == "pre_war_countdown" else turns_before_capture
+        )
+        paths = countdown_paths(output_prefix, target, spec)
+        if target == "pre_war_countdown" and max(paths) >= horizon(stage, max_turns):
+            raise ValueError("--turns-before-war must be below the turn limit")
     elif ladder:
         if (
             output is not None
@@ -573,6 +648,9 @@ def generate(
         if type(max_seeds) is not int or max_seeds < size:
             raise ValueError("max_seeds must be an integer >= size")
         attempts = max_seeds
+    elif target == "pre_war_countdown":
+        # A known city several turns before a player-initiated win is rare.
+        attempts = max(size * 100, 1000)
     elif countdown:
         attempts = max(size * 6, 200)
     elif target == "siege_contact" and difficulty == "king":
@@ -637,7 +715,7 @@ def generate(
                     or snap["turn"] >= env.max_turns
                 ):
                     continue
-                if countdown and snap.get("turns_before_capture") != hp:
+                if countdown and snap.get(field) != hp:
                     raise ValueError("Countdown snapshot does not match requested k")
                 if snap.get("relay_mode", "era") != mode:
                     raise ValueError("Unexpected generated relay_mode")
@@ -661,7 +739,7 @@ def generate(
             f"band={hp[0]}..{hp[1]}" if isinstance(hp, tuple) else f"max_known_hp={hp}"
         )
         if countdown:
-            band_desc = f"turns_before_capture={hp}"
+            band_desc = f"{field}={hp}"
         elif target == "siege_contact":
             band_desc += f" min_units={min_units} max_dist={max_dist}"
         print(
@@ -678,13 +756,14 @@ def main(argv=None):
         type=float,
         help="Exclusive public HP lower bound for siege_contact (S15)",
     )
-    parser.add_argument(
-        "--target", choices=("era", "siege_contact", "capture_countdown")
-    )
+    parser.add_argument("--target", choices=("era", "siege_contact", *COUNTDOWNS))
     parser.add_argument(
         "--turns-before-capture",
-        default="1,2,4,8",
-        help="Distinct positive offsets for capture_countdown with --output-prefix",
+        help="Distinct positive offsets for capture_countdown (default 1,2,4,8)",
+    )
+    parser.add_argument(
+        "--turns-before-war",
+        help="Distinct positive offsets for pre_war_countdown (default 1,4,8). Writes <prefix>_pwK.jsonl",
     )
     parser.add_argument("--min-units", type=int, default=2)
     parser.add_argument("--max-dist", type=int, default=3)

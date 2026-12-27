@@ -15,7 +15,7 @@ from pathlib import Path
 from .cli import positive_int
 from .log_summary import number, pool_totals, read_log
 from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS
-from .relay import HORIZONS, parse_sim_args, v06_overrides
+from .relay import COUNTDOWNS, HORIZONS, countdown_paths, parse_sim_args, v06_overrides
 from .rewards import (
     default_bootstrap,
     validate_draw_penalty,
@@ -89,11 +89,10 @@ def size_tag(tag, train_size, val_size):
     return f"{tag}_s{train_size}_v{val_size}"
 
 
-def pool_step(common, name, size, seed, flags, *, countdown=False, budget=None):
-    target = "capture_countdown" if countdown else "siege_contact"
+def pool_step(common, name, size, seed, flags, *, target="siege_contact", budget=None):
     output = (
         ["--output-prefix", f"runs/{name}"]
-        if countdown
+        if target in COUNTDOWNS
         else ["--output", f"runs/{name}.jsonl"]
     )
     args = common + ["--target", target, "--policies", "conquest"]
@@ -242,9 +241,16 @@ def gate_t120(
     include_k48=False,
     include_t1=False,
     t1_relay_ratio=None,
+    t1_pre_war_k=None,
 ):
     if include_t1 and not include_k48:
         raise ValueError("include_t1 requires include_k48")
+    if t1_pre_war_k is not None and (
+        not include_t1 or t1_relay_ratio == 0 or not 1 <= t1_pre_war_k < 120
+    ):
+        raise ValueError(
+            "--t1-pre-war-k requires --include-t1, positive relay ratio and k in 1..119"
+        )
     steps = countdown_gate(
         "t120",
         "prince",
@@ -256,9 +262,10 @@ def gate_t120(
         init_weights,
     )
     if include_t1:
-        # Keep the k48/k36 training mix, but evaluate only fresh games.
+        # Only training uses relay pools. T1 evaluation stays fresh.
         k48 = steps[-1]
-        name = f"{size_tag('t120', train_size, val_size)}_t1"
+        tag = size_tag("t120", train_size, val_size)
+        name = f"{tag}_t1"
         args = k48["args"].copy()
         pos = args.index("--eval-relay-pool")
         del args[pos : pos + 2]
@@ -273,7 +280,30 @@ def gate_t120(
             ("--init-weights", f"runs/{k48['name']}/best_ppo.pt"),
         ):
             args[args.index(flag) + 1] = value
-        if t1_relay_ratio == 0:
+        if t1_pre_war_k is not None:
+            # Reserve a separate training band below k36/k48 (4700000) and
+            # validation (4800000). Keep the existing T1 checkpoint separate.
+            prefix = f"{tag}_tr_war"
+            # Defer this search until k48 has passed.
+            steps.append(
+                pool_step(
+                    ["--stage", "medieval", "--difficulty", "prince"],
+                    prefix,
+                    train_size,
+                    4600000,
+                    ["--turns-before-war", str(t1_pre_war_k)],
+                    target="pre_war_countdown",
+                    budget=min(100000, max(1000, train_size * 100)),
+                ),
+            )
+            override_option(args, "--out", f"runs/{name}_pw{t1_pre_war_k}")
+            override_option(
+                args,
+                "--relay-pool",
+                f"runs/{prefix}_pw{t1_pre_war_k}.jsonl,runs/{tag}_tr_cd_k36.jsonl",
+            )
+            override_option(args, "--relay-pool-weights", "0.60,0.40")
+        elif t1_relay_ratio == 0:
             for flag in ("--relay-pool", "--relay-pool-weights", "--relay-max-turns"):
                 pos = args.index(flag)
                 del args[pos : pos + 2]
@@ -347,7 +377,7 @@ def countdown_gate(
                     n,
                     seed + offset,
                     flags,
-                    countdown=i == 0,
+                    target="capture_countdown" if i == 0 else "siege_contact",
                     budget=budget,
                 )
             )
@@ -476,12 +506,16 @@ def option(args, key):
 def relay_outputs(args, force):
     if "--output-prefix" not in args:
         return [Path(option(args, "--output"))]
-    from .relay import countdown_keys
-
     prefix = option(args, "--output-prefix")
-    flag = "--turns-before-capture"
-    keys = countdown_keys(option(args, flag) if flag in args else "1,2,4,8")
-    paths = {k: Path(f"{prefix}_k{k}.jsonl") for k in keys}
+    target = (
+        "pre_war_countdown"
+        if "--target" in args and option(args, "--target") == "pre_war_countdown"
+        else "capture_countdown"
+    )
+    flag = "--" + COUNTDOWNS[target][0].replace("_", "-")
+    paths = countdown_paths(
+        prefix, target, option(args, flag) if flag in args else None
+    )
     pending = [str(k) for k, p in paths.items() if not p.is_file()]
     if not force and pending and len(pending) < len(paths):
         if flag in args:
@@ -1023,6 +1057,11 @@ def main(argv=None):
         help="Training relay fraction for --include-t1 only (0 to 0.9, default 0.50)",
     )
     parser.add_argument(
+        "--t1-pre-war-k",
+        type=positive_int,
+        help="For --include-t1, mix pre-war K and capture k36 training pools 60/40",
+    )
+    parser.add_argument(
         "--train-size", type=int, default=32, help="Training snapshots per preset pool"
     )
     parser.add_argument(
@@ -1151,6 +1190,8 @@ def main(argv=None):
         parser.error("--t1-relay-ratio requires --include-t1 and a value in [0, 0.9]")
     if opts.include_t1 and (opts.preset != "gate_t120" or not opts.include_k48):
         parser.error("--include-t1 requires --preset gate_t120 --include-k48")
+    if opts.t1_pre_war_k is not None and not opts.include_t1:
+        parser.error("--t1-pre-war-k requires --include-t1")
     if opts.preset == "gate_t120":
         opts.max_turns = 120
     elif opts.include_k48:
@@ -1221,6 +1262,7 @@ def main(argv=None):
                 include_k48=True,
                 include_t1=opts.include_t1,
                 t1_relay_ratio=opts.t1_relay_ratio,
+                t1_pre_war_k=opts.t1_pre_war_k,
             )
         steps = builder(train_size=opts.train_size, val_size=opts.val_size, **kwargs)
     else:
@@ -1255,12 +1297,16 @@ def main(argv=None):
             and not opts.force
         ):
             # A standalone checkpoint need not come with T120 pools.
-            pools = [s for s in steps if s["module"] == "relay"]
+            pools = [s for s in steps if s["module"] == "relay" and s not in selected]
             if opts.include_t1 and selected[0] is steps[-1]:
                 # Fresh validation needs no saved games. Prepare only training inputs.
                 train = pools[0]["args"]
-                train[train.index("--turns-before-capture") + 1] = "36,48"
-                pools = pools[:1]
+                if opts.t1_pre_war_k is not None:
+                    train[train.index("--turns-before-capture") + 1] = "36"
+                    pools = [pools[0], pools[-1]]
+                else:
+                    train[train.index("--turns-before-capture") + 1] = "36,48"
+                    pools = pools[:1]
             selected = pools + selected
         steps = selected
     if opts.relay_ratio_end is not None and any(

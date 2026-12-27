@@ -1066,7 +1066,12 @@ def _inspect_relay_pools(
         if pool_paths
         else []
     )
-    pool_modes = [p.relay_mode for p in loaded_pools] if loaded_pools else None
+    # Pre-war pools use siege_contact on disk. Validation enforces a single
+    # kind per file, so the first record identifies the whole pool.
+    pool_modes = [
+        "pre_war_countdown" if "turns_before_war" in p.snaps[0] else p.relay_mode
+        for p in loaded_pools
+    ] or None
     pool_versions = (
         [
             sorted("legacy" if v is None else str(v) for v in p.contract_versions)
@@ -1085,7 +1090,12 @@ def _inspect_relay_pools(
     if include_countdowns:
         countdowns = [
             sorted(
-                {s["turns_before_capture"] for s in pool if "turns_before_capture" in s}
+                {
+                    s[key]
+                    for s in pool
+                    for key in ("turns_before_capture", "turns_before_war")
+                    if key in s
+                }
             )
             for pool in loaded_pools
         ]
