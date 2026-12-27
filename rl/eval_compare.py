@@ -27,6 +27,7 @@ from .ppo import PPO
 from .relay import DIFFICULTIES, HORIZONS, env_config, parse_sim_args, v06_overrides
 from .rewards import conquest_won, episode_metrics, terminal
 
+PPO_CHECKPOINTS = ("latest.pt", "best_ppo.pt", "best_conquest.pt")
 WAR_WINS = ("player_declared_war_win", "ai_declared_war_win", "peaceful_win")
 
 
@@ -326,7 +327,7 @@ def compare(
     max_turns=None,
     obs_units_columns=16,
 ):
-    if ppo_checkpoint not in ("latest.pt", "best_ppo.pt"):
+    if ppo_checkpoint not in PPO_CHECKPOINTS:
         raise ValueError("Invalid PPO checkpoint")
     if strategy_card_out and factory is not Civ6EraEnv:
         raise ValueError("Strategy cards require --env sim")
@@ -515,7 +516,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--ppo-checkpoint",
-        choices=("latest.pt", "best_ppo.pt"),
+        choices=PPO_CHECKPOINTS,
         default="latest.pt",
         help="VIC-Zero weights selected before held-out evaluation",
     )

@@ -5,6 +5,7 @@ import json
 from contextlib import nullcontext
 from copy import deepcopy
 from functools import partial, wraps
+from math import fsum
 from pathlib import Path
 from time import perf_counter
 
@@ -42,6 +43,7 @@ from .rewards import (
     shaping_rewards,
     terminal,
     validate_draw_penalty,
+    validate_eval_score_mode,
     validate_resume_objective,
 )
 from .sil import (
@@ -929,7 +931,11 @@ class PPO:
         progress=0.0,
         eval_jobs=1,
         pool=None,
+        eval_score_mode="sparse",
+        draw_penalty=-0.25,
     ):
+        if eval_score_mode not in ("sparse", "draw_penalty"):
+            raise ValueError("Unknown eval_score_mode")
         if not 1 <= seeds <= 100000:
             raise ValueError("validation seeds must stay below the held-out range")
         infos = []
@@ -971,9 +977,19 @@ class PPO:
             terminal(m, "sparse" if classical else "stage1_neutral_end")
             for m in metrics
         ]
-        return float(np.mean(scores)), np.mean(
-            [i["behavior_descriptor"] for i in infos], axis=0
-        )
+        score = float(np.mean(scores))
+        if eval_score_mode == "draw_penalty":
+            if not classical:
+                raise ValueError(
+                    "draw_penalty evaluation requires classical or medieval"
+                )
+            self.eval_metrics["eval_sparse_fitness"] = score
+            # Make exact ties independent of episode order for custom penalties.
+            score = fsum(
+                terminal(m, "conquest_draw_penalty", draw_penalty=draw_penalty)
+                for m in metrics
+            ) / len(metrics)
+        return score, np.mean([i["behavior_descriptor"] for i in infos], axis=0)
 
     def profile(self, batch, targets):
         import torch
@@ -1154,6 +1170,8 @@ def train(
     rollout_temperature=1.0,
     rollout_temperature_end=None,
     relay_ratio_end=None,
+    eval_score_mode="sparse",
+    save_best_conquest=False,
 ):
     import torch
 
@@ -1169,6 +1187,7 @@ def train(
         raise ValueError("sil_max_adv must be finite and positive")
     validate_eviction(sil_eviction, sil_max_per_episode)
     validate_draw_penalty(draw_penalty)
+    validate_eval_score_mode(mode, eval_score_mode)
     if type(sil_max_per_seed) is not int or sil_max_per_seed < 0:
         raise ValueError("sil_max_per_seed must be a nonnegative integer")
     if type(min_stage_updates) is not int or min_stage_updates < 0:
@@ -1273,10 +1292,21 @@ def train(
     drop_streak = kl_stops = 0
     previous = {}
     last_evaluation = None
+    best_conquest = None
+    best_conquest_iteration = None
     if resume:
         with (Path(out) / "train.jsonl").open() as log:
             for line in log:
                 previous = json.loads(line)
+                if (
+                    save_best_conquest
+                    and previous.get("best_conquest_iteration") is not None
+                ):
+                    best_conquest = (
+                        previous["best_conquest_rate"],
+                        previous["best_conquest_survival_rate"],
+                    )
+                    best_conquest_iteration = previous["best_conquest_iteration"]
                 if gate_enabled:
                     pool0_wins += (previous.get("rollout_pool_conquests") or {}).get(
                         "0", 0
@@ -1284,6 +1314,8 @@ def train(
                 if previous.get("evaluated", True):
                     last_evaluation = previous
                 kl_stops += int(previous.get("kl_stopped", False))
+        if previous.get("eval_score_mode", "sparse") != eval_score_mode:
+            raise ValueError("Resume requires matching eval_score_mode")
         if previous.get("obs_units_columns", 16) != obs_units_columns:
             raise ValueError(
                 "Resume requires matching obs_units_columns in log and CLI"
@@ -1407,6 +1439,8 @@ def train(
                 "Resume with matching stage, difficulty, max_turns, relay pool/weights, relay ratio, relay_max_turns, eval_relay_pool, classical reward mode, draw_penalty and evaluation settings (including v06)"
             )
         best_tie = previous.get("best_tie", 0.0)
+        if isinstance(best_tie, list):
+            best_tie = tuple(best_tie)
         best_score = previous.get("best_ppo_fitness", -float("inf"))
         if best_score is None:
             best_score = -float("inf")
@@ -1543,6 +1577,7 @@ def train(
 
         def evaluate_candidate(progress):
             nonlocal best_score, best_tie, best_iteration
+            nonlocal best_conquest, best_conquest_iteration
             # Evaluate a frozen policy on whole episodes, independent of rollout boundaries.
             score, bd = agent.evaluate(
                 factory,
@@ -1552,8 +1587,21 @@ def train(
                 greedy=eval_policy == "greedy",
                 temperature=temperature,
                 progress=progress,
+                eval_score_mode=eval_score_mode,
+                draw_penalty=draw_penalty,
             )
-            tie = selection_tie(mode, agent.eval_metrics)
+            metrics = agent.eval_metrics
+            tie = selection_tie(mode, metrics)
+            if save_best_conquest or eval_score_mode == "draw_penalty":
+                rank = (metrics["conquest_rate"], metrics["survival_rate"])
+                if eval_score_mode == "draw_penalty":
+                    tie = (*rank, metrics["eval_tie"])
+                if save_best_conquest and (
+                    best_conquest is None or rank >= best_conquest
+                ):
+                    agent.save(out / "best_conquest.pt")
+                    best_conquest = rank
+                    best_conquest_iteration = agent.iteration
             ckpt = out / f"elite-{agent.iteration}.pt"
             if archive.insert(
                 bd, score, ckpt, tie_score=agent.eval_metrics.get("eval_tie", tie)
@@ -1817,6 +1865,17 @@ def train(
                 **archive.stats(),
                 **agent.profile(batch, targets),
             )
+            if eval_score_mode == "draw_penalty":
+                row["eval_score_mode"] = eval_score_mode
+                row.setdefault("eval_sparse_fitness", None)
+            if save_best_conquest:
+                row.update(
+                    best_conquest_rate=best_conquest[0] if best_conquest else None,
+                    best_conquest_survival_rate=best_conquest[1]
+                    if best_conquest
+                    else None,
+                    best_conquest_iteration=best_conquest_iteration,
+                )
             if rollback:
                 drop_streak = 0
             lr = next_lr
@@ -1851,6 +1910,10 @@ def main(argv=None):
         default=-0.25,
         help="Timeout reward in conquest_draw_penalty mode [-0.9, 0]",
     )
+    parser.add_argument(
+        "--eval-score-mode", choices=("sparse", "draw_penalty"), default="sparse"
+    )
+    parser.add_argument("--save-best-conquest", action="store_true")
     parser.add_argument("--sil-eviction", choices=EVICTIONS, default="score")
     parser.add_argument("--sil-max-per-episode", type=int, default=64)
     parser.add_argument("--sil-balance-pools", action="store_true")
