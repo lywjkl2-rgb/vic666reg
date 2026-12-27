@@ -16,7 +16,12 @@ from .cli import positive_int
 from .log_summary import number, pool_totals, read_log
 from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS
 from .relay import HORIZONS, parse_sim_args, v06_overrides
-from .rewards import default_bootstrap, validate_resume_objective
+from .rewards import (
+    default_bootstrap,
+    validate_draw_penalty,
+    validate_eval_score_mode,
+    validate_resume_objective,
+)
 
 PASS, FAIL, UNSEEN = "✅ 통과", "❌ 실패", "⬜ 미관측"
 
@@ -392,6 +397,38 @@ def countdown_gate(
     return steps
 
 
+def override_option(args, flag, value):
+    if value is None:
+        return
+    if flag in args:
+        option(args, flag)  # Validate custom flags before overriding.
+        args[args.index(flag) + 1] = str(value)
+    else:
+        args.extend([flag, str(value)])
+
+
+def configure_selection(args, opts):
+    """Reject incompatible scoring before launching any relay jobs."""
+    override_option(args, "--mode", opts.mode)
+    override_option(args, "--draw-penalty", opts.draw_penalty)
+    if opts.eval_score_mode != "sparse":
+        override_option(args, "--eval-score-mode", opts.eval_score_mode)
+    if opts.save_best_conquest and "--save-best-conquest" not in args:
+        args.append("--save-best-conquest")
+
+    mode, scoring, penalty = selection_options(args)
+    validate_eval_score_mode(mode, scoring)
+    validate_draw_penalty(penalty)
+
+
+def selection_options(args):
+    return (
+        option(args, "--mode") if "--mode" in args else None,
+        option(args, "--eval-score-mode") if "--eval-score-mode" in args else "sparse",
+        float(option(args, "--draw-penalty")) if "--draw-penalty" in args else -0.25,
+    )
+
+
 def configure_objective(args, opts, rows):
     flags = {"--bootstrap-on-truncation": True, "--no-bootstrap-on-truncation": False}
     bootstrap = opts.bootstrap_on_truncation
@@ -407,7 +444,14 @@ def configure_objective(args, opts, rows):
         raise ValueError("--entropy-coef must be finite and nonnegative")
     if rows:
         stage = option(args, "--stage") if "--stage" in args else "ancient"
-        mode = option(args, "--mode") if "--mode" in args else None
+        mode, scoring, penalty = selection_options(args)
+        if rows[-1].get("eval_score_mode", "sparse") != scoring:
+            raise ValueError("Resume requires matching eval_score_mode")
+        if (
+            mode == "conquest_draw_penalty"
+            and rows[-1].get("draw_penalty", -0.25) != penalty
+        ):
+            raise ValueError("Resume requires matching draw_penalty")
         bootstrap = next(
             (flags[arg] for arg in reversed(args) if arg in flags),
             default_bootstrap(stage, mode),
@@ -816,13 +860,7 @@ def execute(steps, opts, emit, stamp):
                     ("--logit-l2-coef", opts.logit_l2_coef or None),
                     ("--logit-mean-l2-coef", opts.logit_mean_l2_coef or None),
                 ):
-                    if value is not None:
-                        if flag in args:
-                            # Validate custom flags before overriding.
-                            option(args, flag)
-                            args[args.index(flag) + 1] = str(value)
-                        else:
-                            args.extend([flag, str(value)])
+                    override_option(args, flag, value)
                 if opts.eval_at_start and "--eval-at-start" not in args:
                     args.append("--eval-at-start")
                 minimum = step.get("min_pool0_conquests", 0)
@@ -1079,6 +1117,21 @@ def main(argv=None):
     parser.add_argument("--logit-l2-coef", type=float, default=0.0)
     parser.add_argument("--logit-mean-l2-coef", type=float, default=0.0)
     parser.add_argument("--eval-at-start", action="store_true")
+    parser.add_argument(
+        "--mode",
+        choices=(
+            "sparse",
+            "stage3_conquest_anneal",
+            "conquest_draw_penalty",
+            "anneal",
+            "stage1_neutral_end",
+        ),
+    )
+    parser.add_argument("--draw-penalty", type=float)
+    parser.add_argument(
+        "--eval-score-mode", choices=("sparse", "draw_penalty"), default="sparse"
+    )
+    parser.add_argument("--save-best-conquest", action="store_true")
     parser.add_argument("--entropy-coef", type=float)
     parser.add_argument("--critic-warmup-updates", type=int)
     parser.add_argument("--sil-max-adv", type=float)
@@ -1216,6 +1269,9 @@ def main(argv=None):
         parser.error(
             "--relay-ratio-end requires --relay-pool in each selected PPO step"
         )
+    for step in steps:
+        if step["module"] == "ppo":
+            configure_selection(step["args"], opts)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if opts.dry_run:
         execute(steps, opts, print, stamp)

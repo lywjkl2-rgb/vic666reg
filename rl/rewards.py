@@ -16,6 +16,15 @@ def conquest_won(metrics):
     return metrics.get("captured_ai_capitals", 0) >= 1
 
 
+def validate_eval_score_mode(mode, eval_score_mode):
+    if eval_score_mode not in ("sparse", "draw_penalty"):
+        raise ValueError("Unknown eval_score_mode")
+    if eval_score_mode == "draw_penalty" and mode != "conquest_draw_penalty":
+        raise ValueError(
+            "--eval-score-mode draw_penalty requires --mode conquest_draw_penalty"
+        )
+
+
 def validate_draw_penalty(value):
     if not -0.9 <= value <= 0:
         raise ValueError("draw_penalty must be in [-0.9, 0]")
