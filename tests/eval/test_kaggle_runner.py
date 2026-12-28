@@ -239,6 +239,35 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--turns-before-capture 24,36,48 --max-seeds 3200" in b13b_script
     assert "b13b_king_eval128.json" in b13b_script
 
+    rc_b14 = kaggle_runner.main(
+        ["push", "--track", "b14", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b14 == 0
+    b14_script = (jobs_dir / "vic666-b14-v06ab1-t1-pw0push" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--release-tag ckpt-b13 --aliases b13_conq" in b14_script
+    assert "--target pre_war_countdown" in b14_script
+    assert "--turns-before-war 0 --max-seeds 1280" in b14_script
+    assert "--relay-ratio 0.15 --relay-ratio-end 0.00" in b14_script
+    assert "--episodes 200" in b14_script
+    assert "--card-seeds 32" in b14_script
+    assert "b14_eval200.json" in b14_script
+    assert "b14_conq_anatomy64.json" in b14_script
+
+    rc_b14b = kaggle_runner.main(
+        ["push", "--track", "b14b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b14b == 0
+    b14b_script = (
+        jobs_dir / "vic666-b14b-king-b1-siege-k4k24" / "script.py"
+    ).read_text(encoding="utf-8")
+    assert "--release-tag ckpt-b13 --aliases b13_conq" in b14b_script
+    assert "--difficulty king" in b14b_script
+    assert "--turns-before-capture 4,8,12,16,24 --max-seeds 3840" in b14b_script
+    assert "b14b_king_eval64.json" in b14b_script
+    assert "b14b_king_anatomy32.json" in b14b_script
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())

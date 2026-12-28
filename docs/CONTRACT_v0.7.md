@@ -61,3 +61,14 @@
 - `eval/contract_checker.py`: `validate_observation(..., contract_version="0.7", cities_columns=20, units_columns=18)` 및 `verify_env_contract(..., cities_columns=..., units_columns=...)` 지원(패딩·자국/야만인·도시국가·주요문명 `16..17`열 FoW/범위 자동 감사).
 - `eval/sync_ckpts.py`: `kaggle-eval --obs-units-columns {16,18}` 패스스루 및 `manifest.json` 공개 스칼라(`obs_units_columns`, `rollout_temperature`) 기록.
 - `sim/l2_runner.py`: `--obs-units-columns {16,18}` 옵트인 지원(기본 `16` 시 기존 출력 바이트 불변).
+
+---
+
+## 6. [H70 추록 · 승인 완료] `ai_capital_walls` 옵트인 규칙 규격 (`S61 §5.4` → `S62` 구현 · `A63` 연동)
+
+- **배경**: `S61` 정밀 분해에서 `prince` 자생 정복 전략(`b11_t1`·`b12_t1`·`b13_conq`)과 `king` 정복 실패(`0~3.9%`)를 가르는 단일 장벽이 **AI 수도 고대 성벽(`ai_classical_capital_walls`, `T35~36`)** 임이 입증되었습니다. `king`의 산출·전투력·초기 유닛 보너스를 분리하고 **성벽 돌파 능력만 독립 학습·L2 검증**할 수 있도록 기본 꺼짐 옵트인 규칙 `ai_capital_walls`를 승인합니다.
+- **설정 키 및 기본값**: `sim/env.py` `V06_DEFAULTS["ai_capital_walls"] = False` (bool).
+  - **`False` (기본값)**: 기존 난이도 테이블(`data/game_constants.json` `difficulty.*.ai_classical_capital_walls`: `PRINCE=False`, `KING/EMPEROR/DEITY=True`)을 **100% 그대로 유지**합니다. 기본값 실행 시 관측·스냅샷·`state_hash()`·`deity 90/90` 지문·기존 `v0.6a~b5` 해시·7종 드라이런 SHA-256이 1바이트도 바뀌지 않습니다.
+  - **`True` (옵트인, `--ai-capital-walls`)**: `World._ai_cls_walls = True`로 강제 활성화하여 **`PRINCE` 난이도에서도 AI 주요 문명 수도가 `KING`과 동일한 고전 성벽 규칙(`ai_behaviour.classical`)을 적용**받게 합니다(산출·전투력·초기 유닛 보너스는 `PRINCE` 그대로 유지). `KING`/`EMPEROR`/`DEITY`에서는 이미 `True`이므로 추가 변경 없이 호환됩니다.
+- **상태·스냅샷 일관성**: `ai_capital_walls`는 규칙 옵션이므로 `_NOT_STATE_CONFIG`에 넣지 않습니다. 단, `False`(기본값)일 때는 기존 `v0.6` 기본 스냅샷·`state_hash()`와 바이트 동일성을 유지하고, `True`일 때만 규칙 상태에 반영합니다(`ai_noncapital_walls`와 동일 패턴).
+- **병렬 안전 적용 순서**: `S62`가 `sim/env.py`·`sim/world.py`·`sim/t1_anatomy.py`·`tests/sim/`에 먼저 구현해 병합한 뒤, 후속 `A63`이 `rl/` CLI 패스스루를 연결합니다.

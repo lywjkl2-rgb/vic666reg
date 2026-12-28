@@ -518,29 +518,34 @@ def cmd_ship(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return st.returncode or 1
-        rc_merge = cmd_merge(
-            argparse.Namespace(
-                repo=args.repo,
-                numbers=merge_prs,
-                no_strict_ownership=args.no_strict_ownership,
-                require_ci=False,
-                allow_pending_ci=False,
-                wait_ci=False,
-                poll_seconds=15,
-                timeout_seconds=1800,
-                keep_branch=False,
-                no_sync_local=False,
-                dry_run=False,
-            )
-        )
-        if dirty:
-            pop = _run_cmd(["git", "stash", "pop"], check=False)
-            if pop.returncode != 0:
-                print(
-                    f"[SHIP FAILED] git stash pop: {(pop.stderr or pop.stdout).strip()}",
-                    file=sys.stderr,
+        pop_rc = 0
+        try:
+            rc_merge = cmd_merge(
+                argparse.Namespace(
+                    repo=args.repo,
+                    numbers=merge_prs,
+                    no_strict_ownership=args.no_strict_ownership,
+                    require_ci=False,
+                    allow_pending_ci=False,
+                    wait_ci=False,
+                    poll_seconds=15,
+                    timeout_seconds=1800,
+                    keep_branch=False,
+                    no_sync_local=False,
+                    dry_run=False,
                 )
-                return pop.returncode or 1
+            )
+        finally:
+            if dirty:
+                pop = _run_cmd(["git", "stash", "pop"], check=False)
+                if pop.returncode != 0:
+                    print(
+                        f"[SHIP FAILED] git stash pop: {(pop.stderr or pop.stdout).strip()}",
+                        file=sys.stderr,
+                    )
+                    pop_rc = pop.returncode or 1
+        if pop_rc != 0:
+            return pop_rc
         if rc_merge != 0:
             return rc_merge
 
