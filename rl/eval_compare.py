@@ -167,8 +167,11 @@ def summarize(infos, rows, classical):
     }
 
 
-def evaluate_group(task, *, factory, config, seeds, temperature, record=False):
+def evaluate_group(
+    task, *, factory, config, seeds, temperature, record=False, record_policy=None
+):
     name, path, policy = task
+    record = record and (record_policy is None or name == record_policy)
     if config.get("stage") != "ancient":
         factory = partial(T1DiagnosticsEnv, factory)
     torch.set_num_threads(1)
@@ -228,7 +231,33 @@ def write_card(path, config, name, seed, info):
     return write_panel(path, config, name, [(seed, info)])
 
 
-def write_panel(path, config, name, games):
+def panel_metrics(traces, games):
+    """Count completed production and public war wins on the replayed seeds only."""
+    units = (
+        ("WARRIOR", "전사"),
+        ("CATAPULT", "투석기"),
+        ("ARCHER", "궁수"),
+        ("SLINGER", "투석병"),
+    )
+    produced = Counter()
+    for trace in traces:
+        produced.update(trace["units_produced"])
+    counts = " · ".join(
+        f"{label} {produced[key]}기 ({produced[key] / len(traces):.2f})"
+        for key, label in units
+    )
+    diagnostics = [info.get("t1_diagnostics") for _, info in games]
+    if None in diagnostics:
+        # Ancient evaluations have no war attribution.
+        wins = "pWarW · aWarW ⬜ 미관측"
+    else:
+        player = sum(d["player_declared_war_win"] for d in diagnostics)
+        ai = sum(d["ai_declared_war_win"] for d in diagnostics)
+        wins = f"직접 선포 승(pWarW) {player} · AI 선포 승(aWarW) {ai}"
+    return f"| 생산 합계 (판당 평균, 구매 제외) | {counts} |\n| 개전별 승수 | {wins} |"
+
+
+def write_panel(path, config, name, games, *, include_metrics=True):
     from sim.replay_inspector import (
         format_multi_seed_card,
         format_strategy_card,
@@ -242,6 +271,9 @@ def write_panel(path, config, name, games):
     else:
         summary = summarize_traces(traces)
         markdown = format_multi_seed_card(summary)
+        if include_metrics:
+            table, _, notes = markdown.rpartition("\n\n")
+            markdown = f"{table}\n{panel_metrics(traces, games)}\n\n{notes}"
         metadata = {"seeds": summary["seeds"], "episodes": summary["episodes"]}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(markdown, encoding="utf-8")
@@ -326,9 +358,12 @@ def compare(
     obs_cities_columns=16,
     max_turns=None,
     obs_units_columns=16,
+    strategy_card_policy=None,
 ):
     if ppo_checkpoint not in PPO_CHECKPOINTS:
         raise ValueError("Invalid PPO checkpoint")
+    if strategy_card_policy is not None and not strategy_card_out:
+        raise ValueError("--strategy-card-policy requires --strategy-card-out")
     if strategy_card_out and factory is not Civ6EraEnv:
         raise ValueError("Strategy cards require --env sim")
     candidate = None
@@ -383,12 +418,20 @@ def compare(
         tasks.extend(checkpoint_tasks)
     if len({name for name, _, _ in tasks}) != len(tasks):
         raise ValueError("Run directory names must be unique")
+    if strategy_card_policy is not None:
+        learned = [name for name, path, _ in tasks if path is not None]
+        if strategy_card_policy not in learned:
+            raise ValueError(
+                f"Unknown --strategy-card-policy {strategy_card_policy!r}. "
+                f"Choose a learned policy from {learned}"
+            )
     evaluate = partial(
         evaluate_group,
         factory=factory,
         config=config,
         seeds=seeds,
         record=strategy_card_out is not None,
+        record_policy=strategy_card_policy,
         temperature=temperature,
     )
     # Keep complete policy batches together for reproducible stochastic actions.
@@ -437,7 +480,7 @@ def compare(
                 summaries[name]["arch"] = infos[0]["arch"]
                 summaries[name]["obs_units_layout"] = infos[0]["obs_units_layout"]
                 summaries[name]["obs_cities_layout"] = infos[0]["obs_cities_layout"]
-                if strategy_card_out:
+                if strategy_card_out and strategy_card_policy in (None, name):
                     # Rank on all outcomes. Keep the multi-seed panel independent of scores.
                     mean = summaries[name]["score"]
                     rank = (mean, summaries[name]["survival_rate"])
@@ -495,7 +538,12 @@ def compare(
     if strategy_card_out:
         if candidate is None:
             raise ValueError("Strategy cards require a learned policy")
-        extra["strategy_card"] = write_panel(strategy_card_out, config, *candidate[1:])
+        extra["strategy_card"] = write_panel(
+            strategy_card_out,
+            config,
+            *candidate[1:],
+            include_metrics=classical or strategy_card_policy is not None,
+        )
     return {
         **extra,
         "metrics": details,
@@ -534,6 +582,11 @@ def main(argv=None):
         help="Replay first N held-out games (default up to 8), or 1 for the representative game",
     )
     parser.add_argument("--strategy-card-out", type=Path)
+    parser.add_argument(
+        "--strategy-card-policy",
+        help="Exact learned policy name (e.g. NAME/greedy with --eval-policy both). "
+        "Defaults to the best score, breaking ties by survival.",
+    )
     parser.add_argument("--output", type=Path, default=Path("runs/comparison.json"))
     parser.add_argument("--env", choices=["mock", "sim"], default="sim")
     parser.add_argument("--max-turns", type=int, choices=[120])
@@ -563,6 +616,7 @@ def main(argv=None):
                 jobs=args.jobs,
                 episodes=args.episodes,
                 strategy_card_out=args.strategy_card_out,
+                strategy_card_policy=args.strategy_card_policy,
                 card_seeds=args.card_seeds,
                 difficulty=args.difficulty,
                 v06=args.v06,

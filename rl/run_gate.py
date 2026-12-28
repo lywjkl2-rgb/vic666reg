@@ -246,13 +246,21 @@ def gate_t120(
     val_size=16,
     *,
     difficulty="prince",
+    include_close_siege=False,
     include_k48=False,
     include_t1=False,
     t1_relay_ratio=None,
+    t1_relay_ratio_end=None,
     t1_pre_war_k=None,
 ):
     if include_t1 and not include_k48:
         raise ValueError("include_t1 requires include_k48")
+    if t1_relay_ratio_end is not None and (
+        not include_t1 or t1_relay_ratio == 0 or not 0 <= t1_relay_ratio_end <= 1
+    ):
+        raise ValueError(
+            "--t1-relay-ratio-end requires --include-t1, a positive starting ratio and a value in [0, 1]"
+        )
     if t1_pre_war_k is not None and (
         not include_t1
         or t1_relay_ratio == 0
@@ -266,6 +274,9 @@ def gate_t120(
         raise ValueError("Unknown difficulty")
     # Keep pools and checkpoints separate when switching difficulty.
     base = "t120" if difficulty == "prince" else f"t120_{difficulty}"
+    if include_close_siege:
+        # A completed single-pool k8 must not skip the new entry stage.
+        base += "_siege"
     steps = countdown_gate(
         base,
         difficulty,
@@ -275,6 +286,7 @@ def gate_t120(
         train_size,
         val_size,
         init_weights,
+        close_siege=include_close_siege,
     )
     if include_t1:
         # Only training uses relay pools. T1 evaluation stays fresh.
@@ -295,6 +307,7 @@ def gate_t120(
             ("--init-weights", f"runs/{k48['name']}/best_ppo.pt"),
         ):
             args[args.index(flag) + 1] = value
+        override_option(args, "--relay-ratio-end", t1_relay_ratio_end)
         if t1_pre_war_k is not None:
             # Reserve a separate training band below k36/k48 (4700000) and
             # validation (4800000). Keep the existing T1 checkpoint separate.
@@ -338,6 +351,8 @@ def countdown_gate(
     train_size,
     val_size,
     init_weights=None,
+    *,
+    close_siege=False,
 ):
     common = ["--stage", "medieval", "--difficulty", difficulty]
     tag = size_tag(base, train_size, val_size)
@@ -345,6 +360,8 @@ def countdown_gate(
     contact_tag = "c15" if tag == "g20" else tag
     keys = [label[1:] for label, _, _ in stages if label.startswith("k")]
     countdown_only = len(keys) == len(stages)
+    # B-14b uses the extra offsets only for training.
+    review = {"k8": "4", "k16": "12"} if close_siege else {}
     steps = []
     for split, n, seed in [
         ("tr", train_size, seed_start),
@@ -368,7 +385,10 @@ def countdown_gate(
             contact_budget = 10 * n
         else:
             cd_budget = contact_budget = None
-        pools = [(f"{tag}_{split}_cd", ["--turns-before-capture", ",".join(keys)])]
+        offsets = keys
+        if split == "tr" and review:
+            offsets = sorted([*keys, *review.values()], key=int)
+        pools = [(f"{tag}_{split}_cd", ["--turns-before-capture", ",".join(offsets)])]
         if not countdown_only and (king or emperor):
             pools.append((f"{tag}_{split}_hp150", ["--max-known-hp", "150"]))
         if not countdown_only and (not emperor or split == "va"):
@@ -403,8 +423,10 @@ def countdown_gate(
                 )
             )
 
-    previous = None
+    prior_name = prior_pool = None
     for i, (label, limit, threshold) in enumerate(stages):
+        if close_siege and label == "k8":
+            limit = 24
         name = f"{tag}_{label}"
         prefix = contact_tag if label == "contact" else tag
         suffix = "cd_" + label if label.startswith("k") else label
@@ -421,20 +443,26 @@ def countdown_gate(
         ]
         if countdown_only:
             args += ["--relay-ratio", "1.0"]
-        if previous:
-            prior_name, prior_pool = previous
+        if label in review:
+            args += [
+                "--relay-pool",
+                f"{pool},runs/{tag}_tr_cd_k{review[label]}.jsonl",
+                "--relay-pool-weights",
+                "0.70,0.30",
+            ]
+        elif prior_pool:
             args += [
                 "--relay-pool",
                 f"{pool},{prior_pool}",
                 "--relay-pool-weights",
                 "0.80,0.20",
-                "--init-weights",
-                f"runs/{prior_name}/best_ppo.pt",
             ]
         else:
             args += ["--relay-pool", pool]
-            if init_weights:
-                args += ["--init-weights", str(init_weights)]
+        if prior_name:
+            args += ["--init-weights", f"runs/{prior_name}/best_ppo.pt"]
+        elif init_weights:
+            args += ["--init-weights", str(init_weights)]
         steps.append(
             {
                 "name": name,
@@ -444,7 +472,7 @@ def countdown_gate(
                 "min_best_fitness": threshold,
             }
         )
-        previous = name, pool
+        prior_name, prior_pool = name, pool
     return steps
 
 
@@ -468,6 +496,15 @@ def configure_selection(args, opts):
         args.append("--save-best-conquest")
 
     mode, scoring, penalty = selection_options(args)
+    if mode == "conquest_draw_penalty" and (
+        opts.v06.get("timeout_reward_mode") == "yield_gap"
+        or "--timeout-reward-mode=yield_gap" in args
+        or (
+            "--timeout-reward-mode" in args
+            and option(args, "--timeout-reward-mode") == "yield_gap"
+        )
+    ):
+        raise ValueError("--timeout-reward-mode yield_gap requires --mode sparse")
     validate_eval_score_mode(mode, scoring)
     validate_draw_penalty(penalty)
 
@@ -1063,6 +1100,11 @@ def main(argv=None):
     src.add_argument("--preset", choices=list(presets))
     src.add_argument("--config", type=Path)
     parser.add_argument(
+        "--include-close-siege",
+        action="store_true",
+        help="Start gate_t120 with k8/k4 (24 turns) and k16/k12 training mixes (70/30)",
+    )
+    parser.add_argument(
         "--include-k48",
         action="store_true",
         help="Extend gate_t120 with k48 after k36 and increase pool search budgets",
@@ -1173,7 +1215,13 @@ def main(argv=None):
     parser.add_argument("--gamma", type=float)
     parser.add_argument("--rollout-temperature", type=float)
     parser.add_argument("--rollout-temperature-end", type=float)
-    parser.add_argument("--relay-ratio-end", type=float)
+    ratio_end = parser.add_mutually_exclusive_group()
+    ratio_end.add_argument("--relay-ratio-end", type=float)
+    ratio_end.add_argument(
+        "--t1-relay-ratio-end",
+        type=float,
+        help="Anneal the training relay fraction in the T1 step only (0 to 1)",
+    )
     parser.add_argument("--logit-l2-coef", type=float, default=0.0)
     parser.add_argument("--logit-mean-l2-coef", type=float, default=0.0)
     parser.add_argument("--eval-at-start", action="store_true")
@@ -1201,6 +1249,8 @@ def main(argv=None):
     opts = parse_sim_args(parser, argv)
     if opts.difficulty is not None and opts.preset != "gate_t120":
         parser.error("--difficulty requires --preset gate_t120")
+    if opts.include_close_siege and opts.preset != "gate_t120":
+        parser.error("--include-close-siege requires --preset gate_t120")
     opts.v06 = v06_overrides(opts.v06)
     opts.sim_flags = []
     if (
@@ -1214,6 +1264,8 @@ def main(argv=None):
         not opts.include_t1 or not 0 <= opts.t1_relay_ratio <= 0.9
     ):
         parser.error("--t1-relay-ratio requires --include-t1 and a value in [0, 0.9]")
+    if opts.t1_relay_ratio_end is not None and not opts.include_t1:
+        parser.error("--t1-relay-ratio-end requires --include-t1")
     if opts.include_t1 and (opts.preset != "gate_t120" or not opts.include_k48):
         parser.error("--include-t1 requires --preset gate_t120 --include-k48")
     if opts.t1_pre_war_k is not None and not opts.include_t1:
@@ -1285,11 +1337,13 @@ def main(argv=None):
         kwargs = {"init_weights": opts.init_weights} if opts.init_weights else {}
         if opts.difficulty is not None:
             kwargs["difficulty"] = opts.difficulty
-        if opts.include_k48:
+        if opts.preset == "gate_t120":
             kwargs.update(
-                include_k48=True,
+                include_close_siege=opts.include_close_siege,
+                include_k48=opts.include_k48,
                 include_t1=opts.include_t1,
                 t1_relay_ratio=opts.t1_relay_ratio,
+                t1_relay_ratio_end=opts.t1_relay_ratio_end,
                 t1_pre_war_k=opts.t1_pre_war_k,
             )
         steps = builder(train_size=opts.train_size, val_size=opts.val_size, **kwargs)
