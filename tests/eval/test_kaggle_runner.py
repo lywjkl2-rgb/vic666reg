@@ -268,6 +268,31 @@ def test_resolve_username_never_exposes_secret_key(
     assert "b14b_king_eval64.json" in b14b_script
     assert "b14b_king_anatomy32.json" in b14b_script
 
+    rc_b15 = kaggle_runner.main(
+        ["push", "--track", "b15", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b15 == 0
+    b15_script = (
+        jobs_dir / "vic666-b15-v06ab1-t1-teacherbeat400" / "script.py"
+    ).read_text(encoding="utf-8")
+    assert "--release-tag ckpt-b14 --aliases b14_conq" in b15_script
+    assert "--episodes 400" in b15_script
+    assert "--card-seeds 64" in b15_script
+    assert "--turns-before-war 0 --max-seeds 1280" in b15_script
+    assert "b15_eval400.json" in b15_script
+
+    rc_b15b = kaggle_runner.main(
+        ["push", "--track", "b15b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b15b == 0
+    b15b_script = (
+        jobs_dir / "vic666-b15b-king-b1-k20k36-siege" / "script.py"
+    ).read_text(encoding="utf-8")
+    assert "--release-tag ckpt-b14 --aliases b14_conq,b14b_s2_k16" in b15b_script
+    assert "--turns-before-capture 16,20,24,36 --max-seeds 3840" in b15b_script
+    assert "b15b_king_eval64.json" in b15b_script
+    assert "b15b_king_strategy_card.md" in b15b_script
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())
