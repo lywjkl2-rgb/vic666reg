@@ -216,6 +216,29 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--release-tag ckpt-b11 --aliases b11_t1,b11b_t1" in b12b_script
     assert "b12b_eval128.json" in b12b_script
 
+    rc_b13 = kaggle_runner.main(
+        ["push", "--track", "b13", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b13 == 0
+    b13_script = (jobs_dir / "vic666-b13-v06ab1-t1-pure200" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--release-tag ckpt-b12 --aliases b12_t1" in b13_script
+    assert "--episodes 200" in b13_script
+    assert "--strategy-card-out /kaggle/working/b13_strategy_card.md" in b13_script
+    assert "b13_eval200.json" in b13_script
+
+    rc_b13b = kaggle_runner.main(
+        ["push", "--track", "b13b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b13b == 0
+    b13b_script = (jobs_dir / "vic666-b13b-king-b1-k48-bridge" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--difficulty king" in b13b_script
+    assert "--turns-before-capture 24,36,48 --max-seeds 3200" in b13b_script
+    assert "b13b_king_eval128.json" in b13b_script
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())

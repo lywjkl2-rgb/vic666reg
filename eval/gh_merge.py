@@ -491,15 +491,58 @@ def cmd_ship(args: argparse.Namespace) -> int:
         return 1
 
     tracks: list[str] = list(args.kaggle_track or ())
+    merge_prs: list[int] = list(args.merge_pr or ())
     sync_spec: str | None = getattr(args, "sync_checkpoints", None)
     sync_tag: str = getattr(args, "sync_release_tag", "ckpt-latest")
     sync_run_tag: str | None = getattr(args, "sync_run_tag", None)
     if args.dry_run:
         print(
-            f"[DRY-RUN] ship {finding.task_id}: branch={args.branch}, files={len(args.files)}, "
-            f"sync_tag={sync_tag if sync_spec else None}, kaggle_tracks={tracks}"
+            f"[DRY-RUN] ship {finding.task_id}: merge_prs={merge_prs}, branch={args.branch}, "
+            f"files={len(args.files)}, sync_tag={sync_tag if sync_spec else None}, kaggle_tracks={tracks}"
         )
         return 0
+
+    if merge_prs:
+        # Stash local H* edits if present so PR merge + main ff-pull stays clean, then pop back.
+        dirty = bool(
+            _run_cmd(["git", "status", "--porcelain"], check=False).stdout.strip()
+        )
+        if dirty:
+            st = _run_cmd(
+                ["git", "stash", "push", "-u", "-m", f"ship-pre-merge-{args.branch}"],
+                check=False,
+            )
+            if st.returncode != 0:
+                print(
+                    f"[SHIP FAILED] git stash push: {(st.stderr or st.stdout).strip()}",
+                    file=sys.stderr,
+                )
+                return st.returncode or 1
+        rc_merge = cmd_merge(
+            argparse.Namespace(
+                repo=args.repo,
+                numbers=merge_prs,
+                no_strict_ownership=args.no_strict_ownership,
+                require_ci=False,
+                allow_pending_ci=False,
+                wait_ci=False,
+                poll_seconds=15,
+                timeout_seconds=1800,
+                keep_branch=False,
+                no_sync_local=False,
+                dry_run=False,
+            )
+        )
+        if dirty:
+            pop = _run_cmd(["git", "stash", "pop"], check=False)
+            if pop.returncode != 0:
+                print(
+                    f"[SHIP FAILED] git stash pop: {(pop.stderr or pop.stdout).strip()}",
+                    file=sys.stderr,
+                )
+                return pop.returncode or 1
+        if rc_merge != 0:
+            return rc_merge
 
     if sync_spec:
         from eval import sync_ckpts
@@ -730,6 +773,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship.add_argument("--title", required=True)
     p_ship.add_argument("--body-file", required=True)
     p_ship.add_argument("--no-strict-ownership", action="store_true")
+    p_ship.add_argument(
+        "--merge-pr",
+        type=int,
+        action="append",
+        help="Optional audited feature PR numbers (A*/S*) to merge into main before branching H*",
+    )
     p_ship.add_argument(
         "--sync-checkpoints",
         help="Optional ALIAS=PATH[,ALIAS=PATH...] to upload to GitHub Release before launching Kaggle",
