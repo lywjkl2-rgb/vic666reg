@@ -217,9 +217,9 @@ def validate(pool, stage, difficulty=None, *, max_turns=None):
             if mode != "siege_contact" or "turns_before_capture" in snap:
                 raise ValueError("Invalid pre_war_countdown metadata")
             k = snap["turns_before_war"]
-            if type(k) is not int or k < 1 or turn + k > limit:
+            if type(k) is not int or k < 0 or turn + k > limit:
                 raise ValueError(
-                    "turns_before_war must be a positive in-horizon integer"
+                    "turns_before_war must be a nonnegative in-horizon integer"
                 )
         if "turns_before_capture" in snap:
             k = snap["turns_before_capture"]
@@ -378,12 +378,14 @@ def _band_suffix(spec):
 
 
 def countdown_keys(spec, flag="--turns-before-capture"):
+    minimum = 0 if flag == "--turns-before-war" else 1
+    kind = "nonnegative" if minimum == 0 else "positive"
     tokens = [x.strip() for x in spec.split(",")]
     if not all(x.isdecimal() for x in tokens):
-        raise ValueError(f"Expected positive integers for {flag}")
+        raise ValueError(f"Expected {kind} integers for {flag}")
     keys = list(map(int, tokens))
-    if min(keys) < 1 or len(keys) != len(set(keys)):
-        raise ValueError(f"Expected distinct positive integers for {flag}")
+    if min(keys) < minimum or len(keys) != len(set(keys)):
+        raise ValueError(f"Expected distinct {kind} integers for {flag}")
     return keys
 
 
@@ -395,7 +397,7 @@ def countdown_paths(prefix, target, spec=None):
 
 
 def play_to_pre_war_countdown(env, policy, seed, keys):
-    """Keep only eligible turn starts preceding the last public declaration in a win."""
+    """Keep peaceful turn starts up to and including the declaration turn (pw0)."""
     from sim.env import A_DECLARE_WAR
 
     history = deque(maxlen=min(max(keys) + 1, env.max_turns))
@@ -763,7 +765,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--turns-before-war",
-        help="Distinct positive offsets for pre_war_countdown (default 1,4,8). Writes <prefix>_pwK.jsonl",
+        help="Distinct nonnegative offsets for pre_war_countdown (default 1,4,8; 0 = declaration turn start). Writes <prefix>_pwK.jsonl",
     )
     parser.add_argument("--min-units", type=int, default=2)
     parser.add_argument("--max-dist", type=int, default=3)

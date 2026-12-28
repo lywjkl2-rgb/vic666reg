@@ -1088,6 +1088,7 @@ def _inspect_relay_pools(
         overlap = len(training_seeds & {s["seed"] for s in hold})
     result = pool_modes, pool_versions, overlap, hold
     if include_countdowns:
+        # Check key presence, since pw0 is a valid zero offset even on resume.
         countdowns = [
             sorted(
                 {

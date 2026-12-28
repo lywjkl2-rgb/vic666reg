@@ -15,7 +15,14 @@ from pathlib import Path
 from .cli import positive_int
 from .log_summary import number, pool_totals, read_log
 from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS
-from .relay import COUNTDOWNS, HORIZONS, countdown_paths, parse_sim_args, v06_overrides
+from .relay import (
+    COUNTDOWNS,
+    DIFFICULTIES,
+    HORIZONS,
+    countdown_paths,
+    parse_sim_args,
+    v06_overrides,
+)
 from .rewards import (
     default_bootstrap,
     validate_draw_penalty,
@@ -238,6 +245,7 @@ def gate_t120(
     train_size=32,
     val_size=16,
     *,
+    difficulty="prince",
     include_k48=False,
     include_t1=False,
     t1_relay_ratio=None,
@@ -246,14 +254,21 @@ def gate_t120(
     if include_t1 and not include_k48:
         raise ValueError("include_t1 requires include_k48")
     if t1_pre_war_k is not None and (
-        not include_t1 or t1_relay_ratio == 0 or not 1 <= t1_pre_war_k < 120
+        not include_t1
+        or t1_relay_ratio == 0
+        or type(t1_pre_war_k) is not int
+        or not 0 <= t1_pre_war_k < 120
     ):
         raise ValueError(
-            "--t1-pre-war-k requires --include-t1, positive relay ratio and k in 1..119"
+            "--t1-pre-war-k requires --include-t1, positive relay ratio and k in 0..119"
         )
+    if difficulty not in DIFFICULTIES:
+        raise ValueError("Unknown difficulty")
+    # Keep pools and checkpoints separate when switching difficulty.
+    base = "t120" if difficulty == "prince" else f"t120_{difficulty}"
     steps = countdown_gate(
-        "t120",
-        "prince",
+        base,
+        difficulty,
         4700000,
         72000000,
         T120_STAGES if include_k48 else T120_STAGES[:-1],
@@ -264,7 +279,7 @@ def gate_t120(
     if include_t1:
         # Only training uses relay pools. T1 evaluation stays fresh.
         k48 = steps[-1]
-        tag = size_tag("t120", train_size, val_size)
+        tag = size_tag(base, train_size, val_size)
         name = f"{tag}_t1"
         args = k48["args"].copy()
         pos = args.index("--eval-relay-pool")
@@ -287,7 +302,7 @@ def gate_t120(
             # Defer this search until k48 has passed.
             steps.append(
                 pool_step(
-                    ["--stage", "medieval", "--difficulty", "prince"],
+                    ["--stage", "medieval", "--difficulty", difficulty],
                     prefix,
                     train_size,
                     4600000,
@@ -308,6 +323,9 @@ def gate_t120(
                 pos = args.index(flag)
                 del args[pos : pos + 2]
         steps.append({**k48, "name": name, "args": args, "min_best_fitness": 0.05})
+    # Preserve --start-from-step t120_k* / t120_t1 across difficulties.
+    for step in steps:
+        step["name"] = step["name"].replace(base, "t120", 1)
     return steps
 
 
@@ -337,6 +355,9 @@ def countdown_gate(
         emperor = difficulty == "emperor"
         if countdown_only:
             cd_budget = max(1500, n * 30) if "48" in keys else max(1000, n * 20)
+            if difficulty != "prince":
+                # S60 §3.1 recommends at least 3200 attempts for 128 king starts.
+                cd_budget = max(3840, n * 30)
             contact_budget = None
         elif emperor:
             cd_budget, contact_budget = max(n * 130, 4200), max(n * 30, 1000)
@@ -348,7 +369,7 @@ def countdown_gate(
         else:
             cd_budget = contact_budget = None
         pools = [(f"{tag}_{split}_cd", ["--turns-before-capture", ",".join(keys)])]
-        if king or emperor:
+        if not countdown_only and (king or emperor):
             pools.append((f"{tag}_{split}_hp150", ["--max-known-hp", "150"]))
         if not countdown_only and (not emperor or split == "va"):
             pools.extend(
@@ -1058,7 +1079,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--t1-pre-war-k",
-        type=positive_int,
+        type=int,
         help="For --include-t1, mix pre-war K and capture k36 training pools 60/40",
     )
     parser.add_argument(
@@ -1174,7 +1195,12 @@ def main(argv=None):
     parser.add_argument("--entropy-coef", type=float)
     parser.add_argument("--critic-warmup-updates", type=int)
     parser.add_argument("--sil-max-adv", type=float)
+    parser.add_argument(
+        "--difficulty", choices=DIFFICULTIES, help="gate_t120 only (default prince)"
+    )
     opts = parse_sim_args(parser, argv)
+    if opts.difficulty is not None and opts.preset != "gate_t120":
+        parser.error("--difficulty requires --preset gate_t120")
     opts.v06 = v06_overrides(opts.v06)
     opts.sim_flags = []
     if (
@@ -1257,6 +1283,8 @@ def main(argv=None):
     if opts.preset:
         builder = presets[opts.preset]
         kwargs = {"init_weights": opts.init_weights} if opts.init_weights else {}
+        if opts.difficulty is not None:
+            kwargs["difficulty"] = opts.difficulty
         if opts.include_k48:
             kwargs.update(
                 include_k48=True,

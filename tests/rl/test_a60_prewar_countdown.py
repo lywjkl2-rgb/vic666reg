@@ -102,7 +102,7 @@ def test_public_turn_starts_and_last_declaration():
     assert again[1]["turn"] == 8
 
 
-@pytest.mark.parametrize("spec", ["", "1,", "1,0", "-1", "1,1", "1.5", "120"])
+@pytest.mark.parametrize("spec", ["", "1,", "0,0", "-1", "1,1", "1.5", "120"])
 def test_bad_offsets(tmp_path, spec):
     with pytest.raises(ValueError, match="turns-before-war"):
         relay.generate(target=PW, output_prefix=tmp_path / "bad", turns_before_war=spec)
@@ -159,9 +159,9 @@ def test_gate(tmp_path, monkeypatch, capsys):
         run_gate.main([*flags, "--t1-relay-ratio", "0"])
 
 
-def generate(prefix, target, jobs):
+def generate(prefix, target, jobs, war_offsets="1,4"):
     offsets = (
-        ["--turns-before-war", "1,4"]
+        ["--turns-before-war", war_offsets]
         if target == PW
         else ["--turns-before-capture", "36"]
     )
@@ -234,7 +234,7 @@ def test_pool_metadata_and_fresh_starts(starts, tmp_path):
         _, info = env.reset(seed=seed)
         assert env.active_pool_idx == expected
         assert (info["turn"] == 1) == (expected is None)
-    for invalid in (False, 0, 1.5, "4", 120):
+    for invalid in (False, -1, 1.5, "4", 120):
         with pytest.raises(ValueError, match="turns_before_war"):
             relay.validate(
                 [snap | {"turns_before_war": invalid}], "medieval", max_turns=120
@@ -251,6 +251,10 @@ def test_pool_metadata_and_fresh_starts(starts, tmp_path):
 
 
 def test_train_resume(starts, tmp_path):
+    check_train_resume(starts, tmp_path, 4)
+
+
+def check_train_resume(starts, tmp_path, k):
     path, cd = starts
     out = tmp_path / "ppo"
     flags = [
@@ -294,7 +298,7 @@ def test_train_resume(starts, tmp_path):
     assert isinstance(rows[0]["rollout_pool_conquests"], dict)
     for row in rows:
         assert row["relay_pool_modes"] == [PW, "siege_contact"]
-        assert row["relay_pool_countdowns"] == [[4], [36]]
+        assert row["relay_pool_countdowns"] == [[k], [36]]
         assert row["relay_pool_weights"] == [0.6, 0.4]
         assert (
             row["eval_score_mode"] == "draw_penalty" and row["eval_relay_pool"] is None
