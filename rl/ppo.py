@@ -27,6 +27,7 @@ from .relay import (
     DIFFICULTIES,
     HORIZONS,
     TRAIN_SEED_MIN,
+    check_capital_walls,
     env_config,
     load_pool,
     load_pools,
@@ -334,6 +335,7 @@ class PPO:
         self.current_rollout_temperature = rollout_temperature
         self.current_relay_ratio = 0.0
         self.annealing_updates = 0
+        self.ai_capital_walls = False
         self._build(arch, obs_cities_columns, obs_units_columns)
 
     def _build(self, arch, columns, units_columns):
@@ -406,6 +408,7 @@ class PPO:
                 "obs_units_columns": self.obs_units_columns,
                 "rollout_temperature": self.rollout_temperature,
                 **self.schedule_metadata(),
+                **({"ai_capital_walls": True} if self.ai_capital_walls else {}),
                 "model": self.model.state_dict(),
                 "optimizer": self.opt.state_dict(),
                 "scaler": self.scaler.state_dict(),
@@ -423,10 +426,16 @@ class PPO:
         requested_columns=None,
         requested_units_columns=None,
         allow_expansion=True,
+        expected_capital_walls=None,
     ):
         import torch
 
         data = torch.load(path, map_location=self.device, weights_only=True)
+        if (
+            expected_capital_walls is not None
+            and data.get("ai_capital_walls", False) != expected_capital_walls
+        ):
+            raise ValueError("Resume requires matching ai_capital_walls in checkpoint")
         self.obs_units_layout = validate_layout(data.get("obs_units_layout", "legacy"))
         self.obs_cities_layout = validate_cities_layout(
             data.get("obs_cities_layout", "legacy")
@@ -499,6 +508,7 @@ class PPO:
         self.model.load_state_dict(data["model"], strict=True)
         if weights_only:
             return
+        self.ai_capital_walls = data.get("ai_capital_walls", False)
         self.gamma_mode = data.get("gamma_mode", "step")
         self.gamma = data.get("gamma")
         self.gae_lambda_mode = data.get("gae_lambda_mode", "step")
@@ -1056,6 +1066,7 @@ def _inspect_relay_pools(
     difficulty,
     *,
     include_countdowns=False,
+    ai_capital_walls=False,
     max_turns=None,
 ):
     """Extract pool metadata and seed overlap, then let training pools leave scope."""
@@ -1066,6 +1077,9 @@ def _inspect_relay_pools(
         if pool_paths
         else []
     )
+    # Check even unsampled starts before launching workers.
+    for pool in loaded_pools:
+        check_capital_walls(pool, ai_capital_walls)
     # Pre-war pools use siege_contact on disk. Validation enforces a single
     # kind per file, so the first record identifies the whole pool.
     pool_modes = [
@@ -1084,6 +1098,7 @@ def _inspect_relay_pools(
     hold = None
     if eval_relay_pool:
         hold = load_pool(eval_relay_pool, stage, difficulty, max_turns=max_turns)
+        check_capital_walls(hold, ai_capital_walls)
         training_seeds = {s["seed"] for pool in loaded_pools for s in pool}
         overlap = len(training_seeds & {s["seed"] for s in hold})
     result = pool_modes, pool_versions, overlap, hold
@@ -1238,12 +1253,14 @@ def train(
     eval_hash = pool_digest(eval_relay_pool)
     overlap = None
     validation_factory = factory
+    ai_capital_walls = (v06 or {}).get("ai_capital_walls", False)
     pool_modes, pool_versions, overlap, hold, countdowns = _inspect_relay_pools(
         pool_paths,
         eval_relay_pool,
         stage,
         difficulty,
         include_countdowns=True,
+        ai_capital_walls=ai_capital_walls,
         max_turns=max_turns,
     )
     if hold is not None:
@@ -1390,6 +1407,7 @@ def train(
         obs_units_columns=16 if init_weights and not arch else obs_units_columns,
         obs_cities_columns=16 if init_weights and not arch else obs_cities_columns,
     )
+    agent.ai_capital_walls = ai_capital_walls
     path = out / "archive.json"
     archive = Archive()
     best_tie = 0.0
@@ -1455,7 +1473,11 @@ def train(
         best_score = previous.get("best_ppo_fitness", -float("inf"))
         if best_score is None:
             best_score = -float("inf")
-        agent.restore(out / "latest.pt", requested_arch=arch or previous.get("arch"))
+        agent.restore(
+            out / "latest.pt",
+            requested_arch=arch or previous.get("arch"),
+            expected_capital_walls=ai_capital_walls,
+        )
         if agent.gamma_mode != gamma_mode or agent.gamma not in (None, gamma):
             raise ValueError(
                 "Resume requires matching gamma_mode and gamma in checkpoint"
@@ -1699,7 +1721,9 @@ def train(
                 rollback = not critic_warmup and drop_streak >= rollback_patience
                 if rollback:
                     iteration = agent.iteration
-                    agent.restore(out / "best_ppo.pt")
+                    agent.restore(
+                        out / "best_ppo.pt", expected_capital_walls=ai_capital_walls
+                    )
                     if agent.gamma_mode != gamma_mode or agent.gamma not in (
                         None,
                         gamma,

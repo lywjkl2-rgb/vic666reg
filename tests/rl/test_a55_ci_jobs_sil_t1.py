@@ -55,7 +55,7 @@ def test_preview_paths(monkeypatch, dry, path):
 @pytest.mark.parametrize("jobs", [0, 1, 2])
 @pytest.mark.parametrize("units", [16, 18])
 def test_saved_pool(monkeypatch, jobs, tmp_path, units):
-    snaps = [{"turns_before_capture": 36, "id": i} for i in (9, 5, 3, 7)]
+    snaps = [{"turns_before_capture": 36, "id": i, "config": {}} for i in (9, 5, 3, 7)]
     monkeypatch.setattr(
         tactical_eval, "load_pool", Mock(return_value=SimpleNamespace(snaps=snaps))
     )
