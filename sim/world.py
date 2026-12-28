@@ -141,6 +141,7 @@ class World:
         loyalty: bool = False,
         amenities: bool = False,
         war_weariness: bool = False,
+        ai_capital_walls: bool = False,
     ) -> None:
         self.r = rules
         # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
@@ -158,6 +159,8 @@ class World:
         self.amenities = bool(amenities)
         # ---- S51 (S45 §5.1 b5) opt-in rule, off by default as well; needs ``amenities`` ----
         self.war_weariness = bool(war_weariness)
+        # ---- S62 (CONTRACT v0.7 §6) opt-in rule, off by default as well; only sets ``_ai_cls_walls`` below ----
+        self.ai_capital_walls = bool(ai_capital_walls)
         self._loy_cache: tuple[Any, ...] | None = (
             None  # derived pressure table, see _loyalty_pressure
         )
@@ -320,7 +323,9 @@ class World:
         self.speed = rules.speed
         self.diff = rules.diff
         # S11 difficulty switches for the abstracted Deity-economy AI rules (all True on DEITY = pre-S11 behaviour)
-        self._ai_cls_walls = bool(self.diff.get("ai_classical_capital_walls", True))
+        self._ai_cls_walls = self.ai_capital_walls or bool(
+            self.diff.get("ai_classical_capital_walls", True)
+        )
         self._ai_med_walls = bool(self.diff.get("ai_medieval_capital_walls", True))
         self._ai_med_upgrades = bool(self.diff.get("ai_medieval_free_upgrades", True))
         ncw = c["ai_behaviour"].get(

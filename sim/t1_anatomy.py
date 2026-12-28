@@ -26,6 +26,12 @@ S60 ``summary.pre_war``: how often the policy could have started a war (action 9
 already stood at a known city of a major (``READY_UNITS`` within ``READY_RADIUS``), and what a checkpoint's
 probability of 93 was then. "Ready" is a yardstick for the report, nothing the policy sees or is rewarded for.
 
+S62 ``summary.siege``: military units produced / bought, the hits on walled capitals of majors by unit with the wall
+HP each hit took off, and the games in which the player's hits brought such a wall to 0. ``summary.war_start``: the
+player's combat units within ``FRONT_RADIUS`` of one city of the enemy at the moment a war was declared; a game counts
+once per side that declared, with its largest value. Both are measured in the calls that complete an item, damage a
+city and start a war (the same kind of read-only wrapper as the loyalty one).
+
 ``torch`` / ``rl`` are imported only for ``--policy checkpoint``.
 """
 
@@ -95,6 +101,15 @@ ABLATION_RULES = (
     "amenities",
     "war_weariness",
     "ai_noncapital_walls",
+    "ai_capital_walls",
+)
+SIEGE_UNITS = (  # S62: always listed, also with 0 units
+    "CATAPULT",
+    "BATTERING_RAM",
+    "TREBUCHET",
+    "SIEGE_TOWER",
+    "ARCHER",
+    "SLINGER",
 )
 STAGES = (  # S56 §3.1: where a game that ran out of time stopped (exclusive, in this order)
     "no_enemy_city",
@@ -157,6 +172,15 @@ class T1Collector:
         self.gold_scouts = 0
         self.pre_war: Counter[str] = Counter()
         self.war_prob: dict[str, list[float]] = {"legal": [], "ready": []}
+        self.produced: Counter[str] = Counter()
+        self.bought: Counter[str] = Counter()
+        self.hits: dict[str, Counter[str]] = {}  # unit -> hits on walled capitals
+        self.walls_broken = 0
+        self.war_start: dict[str, list[int]] = {"player": [], "ai": []}
+        self._target = -1  # the major an action 93 will hit
+        self._buying = False
+        self._attacker: str | None = None  # the unit whose action is being played
+        self._watch_siege()
         # a key exists while its rule is on, also in a game that never founds a city
         self.turns: Counter[str] = Counter(turns=0)
         if w.amenities:
@@ -199,6 +223,68 @@ class T1Collector:
             for kc in self.w.known_cities.values()
             if kc["owner"] < self.w.n_major and (kc["owner"] in self.at_war) == war
         ]
+
+    # --------------------------------------------------------------- siege
+    def _watch_siege(self) -> None:
+        """S62: look at the state right around three calls; arguments and results are passed on unchanged."""
+        w = self.w
+        complete, damage, start = w._complete_item, w._damage_city, w._start_war
+
+        def complete_item(city: dict[str, Any], slot: int) -> bool:
+            if city["owner"] != PLAYER:
+                return complete(city, slot)
+            item = w.slot_item(PLAYER, slot, city)
+            # a purchase is played before anything else of its step (the turn may end in the same step)
+            into, self._buying = self.bought if self._buying else self.produced, False
+            done = complete(city, slot)
+            if done and w.it_military[item]:
+                into[w.r.items[item]["key"]] += 1
+            return done
+
+        def damage_city(
+            city: dict[str, Any],
+            dmg: float,
+            attacker: int,
+            ranged: bool,
+            bombard: bool = False,
+        ) -> None:
+            wall = int(city.get("wall_hp", 0))
+            if not (
+                attacker == PLAYER
+                and self._attacker is not None
+                and 1 <= city["owner"] < w.n_major
+                and city["capital"]
+                and wall > 0
+            ):
+                damage(city, dmg, attacker, ranged, bombard)
+                return
+            supported = not ranged and w.siege_breach(PLAYER, city)
+            damage(city, dmg, attacker, ranged, bombard)
+            lost = wall - int(city["wall_hp"])
+            c = self.hits.setdefault(self._attacker, Counter())
+            c["attacks"] += 1
+            c["wall_damage"] += lost
+            c["supported_attacks"] += supported
+            c["supported_wall_damage"] += lost if supported else 0
+            self.walls_broken += lost == wall
+
+        def start_war(pid: int) -> None:
+            units = self._combat_units()
+            near = (
+                sum(
+                    dist(u["r"], u["c"], ct["r"], ct["c"]) <= FRONT_RADIUS
+                    for u in units
+                )
+                for ct in w.cities.values()
+                if ct["owner"] == pid
+            )
+            by = "player" if pid == self._target else "ai"
+            self.war_start[by].append(max(near, default=0))
+            start(pid)
+
+        w._complete_item = complete_item  # type: ignore[method-assign]
+        w._damage_city = damage_city  # type: ignore[method-assign]
+        w._start_war = start_war  # type: ignore[method-assign]
 
     # ------------------------------------------------------------- loyalty
     def _watch_loyalty_turn(self) -> None:
@@ -349,7 +435,7 @@ class T1Collector:
     # ----------------------------------------------------------- one step
     def before(self, action: int) -> None:
         env, w = self.env, self.w
-        self._target = -1  # the major an action 93 will hit
+        self._target, self._buying, self._attacker = -1, False, None
         own = w.owner_alive_cities(PLAYER)
         self._prod = {cid: w.cities[cid]["prod"] for cid in own}
         if env.phase == PH_CITY:
@@ -362,6 +448,7 @@ class T1Collector:
                 self._prod[ct["id"]] = action - A_PRODUCE
             elif A_BUY <= action < A_BUY + 5:
                 self.gold_scouts += env.rules.buy_units[action - A_BUY] == w.SCOUT
+                self._buying = True
         elif env.phase == PH_UNIT:
             self._unit_action(w.units[env.active_unit], action)
         # the item a slot stands for is resolved now, research may change it at the end of the turn
@@ -373,6 +460,7 @@ class T1Collector:
 
     def _unit_action(self, u: dict[str, Any], action: int) -> None:
         w = self.w
+        self._attacker = w.r.items[u["type"]]["key"]
         if A_MOVE <= action < A_MOVE + 6:
             dr, dc = DIRS[action - A_MOVE]
             r, c = u["r"] + dr, u["c"] + dc
@@ -511,6 +599,15 @@ class T1Collector:
                     for name, fn in (("sum", fsum), ("max", max))
                 },
             },
+            "siege": {
+                "produced": dict(sorted(self.produced.items())),
+                "bought": dict(sorted(self.bought.items())),
+                "walled_capital_hits": {
+                    k: dict(sorted(v.items())) for k, v in sorted(self.hits.items())
+                },
+                "walls_broken": self.walls_broken,
+            },
+            "war_start_units": {k: list(v) for k, v in self.war_start.items()},
             "turn_counts": {k: int(t[k]) for k in sorted(t)},
             # None: the rule is off
             "loyalty_cities_lost": int(w.p["loyalty_cities_lost"])
@@ -665,6 +762,65 @@ def _pre_war(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _siege(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S62: units made, hits on walled capitals and broken walls."""
+    n, rows = len(games), [g["siege"] for g in games]
+    made: dict[str, Counter[str]] = {"produced": Counter(), "bought": Counter()}
+    hits: dict[str, Counter[str]] = {}
+    for r in rows:
+        for k, v in made.items():
+            v.update(r[k])
+        for unit, c in r["walled_capital_hits"].items():
+            hits.setdefault(unit, Counter()).update(c)
+    broken = [g for g in games if g["siege"]["walls_broken"]]
+    total = sum((c for c in hits.values()), Counter())
+    return {
+        **{
+            f"{k}_per_game": {
+                u: _rate(v[u], n) for u in sorted({*v, *SIEGE_UNITS, "WARRIOR"})
+            }
+            for k, v in made.items()
+        },
+        "walled_capital_hits": {
+            unit: {
+                "attacks": c["attacks"],
+                "wall_damage_mean": _rate(c["wall_damage"], c["attacks"]),
+                # melee next to a ram / siege tower that works on the wall
+                "supported_attacks": c["supported_attacks"],
+                "supported_wall_damage_mean": _rate(
+                    c["supported_wall_damage"], c["supported_attacks"]
+                ),
+                "unsupported_wall_damage_mean": _rate(
+                    c["wall_damage"] - c["supported_wall_damage"],
+                    c["attacks"] - c["supported_attacks"],
+                ),
+            }
+            for unit, c in sorted(hits.items())
+        },
+        "wall_damage_mean": _rate(total["wall_damage"], total["attacks"]),
+        "walled_capital_games": sum(bool(r["walled_capital_hits"]) for r in rows),
+        "walls_broken_games": len(broken),
+        "walls_broken_wins": sum(g["outcome"] == "win" for g in broken),
+    }
+
+
+def _war_start(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S62: troops at the enemy city when a war began, one value per game and declaring side."""
+    out: dict[str, Any] = {"radius": FRONT_RADIUS}
+    for by in ("player", "ai"):
+        some = [
+            (g["outcome"] == "win", max(g["war_start_units"][by]))
+            for g in games
+            if g["war_start_units"][by]
+        ]
+        out[f"declared_by_{by}"] = {
+            "all": _dist([x for _, x in some]),
+            "win": _dist([x for won, x in some if won]),
+            "not_win": _dist([x for won, x in some if not won]),
+        }
+    return out
+
+
 def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     n = len(games)
     out = Counter(g["outcome"] for g in games)
@@ -752,6 +908,8 @@ def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "gold_scouts_per_game": _rate(sum(g["gold_scouts"] for g in games), n),
         },
         "pre_war": _pre_war(games),
+        "siege": _siege(games),
+        "war_start": _war_start(games),
         "friction": {
             "loyalty_cities_lost": total("loyalty_cities_lost"),
             **_loyalty_losses(games),
@@ -796,6 +954,8 @@ def paired(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any] |
         "peace_count",
         "peace_refusals",
         "pre_war",  # not in reports written before S60
+        "siege",  # these two: not before S62
+        "war_start_units",
     }
     same = sum(
         all(x[key] == y[key] for key in x if key not in only_rule)
@@ -985,6 +1145,47 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
         # reports written before S60 have no such section
         return lambda s: cell(s["pre_war"]) if "pre_war" in s else "—"
 
+    def siege(cell: Callable[[Mapping[str, Any]], str]) -> Callable[..., str]:
+        # reports written before S62 have neither this section nor the next one
+        return lambda s: cell(s["siege"]) if "siege" in s else "—"
+
+    def made(key: str) -> Callable[..., str]:
+        return siege(
+            lambda x: " / ".join(
+                num(round(x[f"{key}_per_game"][u], 2))
+                for u in ("WARRIOR", *SIEGE_UNITS)
+            )
+        )
+
+    def hits(x: Mapping[str, Any]) -> str:
+        by_unit = sorted(
+            x["walled_capital_hits"].items(), key=lambda kv: (-kv[1]["attacks"], kv[0])
+        )
+        return (
+            ", ".join(
+                f"{unit} {h['attacks']}회 {h['wall_damage_mean']:.1f}"
+                + (
+                    f" (지원 {h['supported_attacks']}회 {h['supported_wall_damage_mean']:.1f})"
+                    if h["supported_attacks"]
+                    else ""
+                )
+                for unit, h in by_unit
+            )
+            or "—"
+        )
+
+    def start(by: str) -> Callable[[Mapping[str, Any]], str]:
+        def cell(s: Mapping[str, Any]) -> str:
+            if "war_start" not in s:
+                return "—"
+            d = s["war_start"][f"declared_by_{by}"]
+            return " · ".join(
+                f"{num(d[k]['median'])} / {num(d[k]['mean'])} ({d[k]['n']}판)"
+                for k in ("win", "not_win")
+            )
+
+        return cell
+
     rows: list[tuple[str, Callable[[Mapping[str, Any]], str]]] = [
         (
             "승 / 시간 종료 / 패",
@@ -1040,6 +1241,13 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
                 ("loss", "패배"),
             )
         ),
+        *(
+            (
+                f"{name} 선포 순간 적 도시 {FRONT_RADIUS}칸 안 병력, 중앙값 / 평균: 승리 판 · 그 밖의 판",
+                start(by),
+            )
+            for by, name in (("player", "플레이어"), ("ai", "AI"))
+        ),
         ("전투 유닛 최대 수: 중앙값 / 평균", lambda s: mid(s["combat_units_max"])),
         *(
             (
@@ -1093,6 +1301,23 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
         ("주요 문명 도시 공격", fr("city_attacks")),
         ("— 성벽 있는 비수도", fr("walled_noncapital_attacks")),
         ("— 성벽 있는 수도", fr("walled_capital_attacks")),
+        ("— 유닛별 횟수와 1타 평균 성벽 피해 (망치·공성탑 지원)", siege(hits)),
+        (
+            "수도 성벽을 때린 판 / 0까지 허문 판 / 그중 승리",
+            siege(
+                lambda x: (
+                    f"{x['walled_capital_games']} / {x['walls_broken_games']} / "
+                    f"{x['walls_broken_wins']}"
+                )
+            ),
+        ),
+        *(
+            (
+                f"판당 {name}: 전사 / 투석기 / 망치 / 트레뷰셋 / 공성탑 / 궁수 / 투석병",
+                made(key),
+            )
+            for key, name in (("produced", "생산"), ("bought", "구매"))
+        ),
     ]
     first = reports[0]
     head = " | ".join(_label(r) for r in reports)
