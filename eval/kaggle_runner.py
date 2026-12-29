@@ -359,6 +359,54 @@ B17_WALLED_S2_FLAGS = (
     "--rollout-temperature 0.80 --rollout-temperature-end 0.60"
 )
 
+B18_REAR_PW0_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.40 --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.0012 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.25 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 2e-5 --lr-schedule adaptive "
+    "--lr-max 3e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 10 --updates 60 --seed 42 "
+    "--rollout-temperature 0.85 --rollout-temperature-end 0.65"
+)
+
+B18_RESCUE_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.40 --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.0015 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.25 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 2e-5 --lr-schedule adaptive "
+    "--lr-max 3e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 10 --updates 50 --seed 42 "
+    "--rollout-temperature 0.85 --rollout-temperature-end 0.65"
+)
+
+B18B_KING_REAR_PW0_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.40 --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.0012 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.25 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 2e-5 --lr-schedule adaptive "
+    "--lr-max 3e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 80 --seed 42 "
+    "--rollout-temperature 0.85 --rollout-temperature-end 0.65"
+)
+
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
     "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
@@ -757,6 +805,45 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
         ),
         tar_name="vic666_b17b_king_walled_k24k48_s42.tar.gz",
         tar_paths=("runs/kaggle_b17b_king_*_s42",),
+    ),
+    "b18": TrackSpec(
+        slug="vic666-b18-pwalls-rearmarch-pw0",
+        title="vic666 b18 pwalls rearmarch pw0",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b17 --aliases b17_s1 --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b15 --aliases b15b_k20 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 5700000 --turns-before-capture 24 --min-rear-unit-dist 9 --min-rear-unit-frac 0.5 --max-seeds 4096 --output-prefix runs/b18_pwalls_tr_rear",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 16 --seed-start 5720000 --turns-before-capture 24 --require-walled-target --min-rear-unit-dist 9 --min-rear-unit-frac 0.5 --max-seeds 6400 --output-prefix runs/b18_pwalls_tr_wrear",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 48 --seed-start 5400000 --turns-before-capture 16 --require-walled-target --max-seeds 2560 --output-prefix runs/b18_pwalls_tr_wcd",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 16 --seed-start 5450000 --turns-before-capture 16 --require-walled-target --max-seeds 1024 --output-prefix runs/b18_pwalls_va_wcd",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target pre_war_countdown --policies conquest --size 96 --seed-start 5750000 --turns-before-war 0 --max-seeds 2560 --output-prefix runs/b18_pwalls_tr_pw",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B18_REAR_PW0_FLAGS} --relay-pool runs/b18_pwalls_tr_pw_pw0.jsonl,runs/b18_pwalls_tr_rear_k24.jsonl,runs/b18_pwalls_tr_wrear_k24.jsonl,runs/b18_pwalls_tr_wcd_k16.jsonl --relay-pool-weights 0.30,0.25,0.20,0.25 --relay-ratio 0.65 --relay-ratio-end 0.25 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 116000000 --out runs/kaggle_b18_pwalls_from_b16b_s42",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B18_RESCUE_FLAGS} --relay-pool runs/b18_pwalls_tr_pw_pw0.jsonl,runs/b18_pwalls_tr_rear_k24.jsonl,runs/b18_pwalls_tr_wrear_k24.jsonl,runs/b18_pwalls_tr_wcd_k16.jsonl --relay-pool-weights 0.45,0.20,0.15,0.20 --relay-ratio 0.65 --relay-ratio-end 0.20 --relay-max-turns 120 --init-weights runs/synced_ckpts/b17_s1.pt --env-seed-start 117000000 --out runs/kaggle_b18_pwalls_rescue_b17s1_s42",
+            "python -m rl.tactical_eval --difficulty prince --ai-capital-walls --stage k16 --max-turns 120 --pool-file runs/b18_pwalls_va_wcd_k16.jsonl --checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b17_s1=runs/synced_ckpts/b17_s1.pt,b18_b16b_conq=runs/kaggle_b18_pwalls_from_b16b_s42/best_conquest.pt,b18_b17s1_conq=runs/kaggle_b18_pwalls_rescue_b17s1_s42/best_conquest.pt --jobs 4 --json /kaggle/working/b18_walled_tactical.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b18_b16b_best=runs/kaggle_b18_pwalls_from_b16b_s42/best_ppo.pt,b18_b16b_conq=runs/kaggle_b18_pwalls_from_b16b_s42/best_conquest.pt,b18_b17s1_best=runs/kaggle_b18_pwalls_rescue_b17s1_s42/best_ppo.pt,b18_b17s1_conq=runs/kaggle_b18_pwalls_rescue_b17s1_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b18_b16b_conq --strategy-card-out /kaggle/working/b18_pwalls_strategy_card.md --output /kaggle/working/b18_pwalls_eval64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b18_pwalls_from_b16b_s42/best_conquest.pt --label B18-from-b16b --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 200000 --episodes 64 --jobs 4 --json-out /kaggle/working/b18_b16b_anatomy64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b18_pwalls_rescue_b17s1_s42/best_conquest.pt --label B18-rescue-b17s1 --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 200000 --episodes 64 --jobs 4 --json-out /kaggle/working/b18_b17s1_anatomy64.json",
+            f"python -m rl.eval_compare {B13B_KING_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b15b_k20=runs/synced_ckpts/b15b_k20.pt,b18_b16b_xfer=runs/kaggle_b18_pwalls_from_b16b_s42/best_conquest.pt,b18_b17s1_xfer=runs/kaggle_b18_pwalls_rescue_b17s1_s42/best_conquest.pt --output /kaggle/working/b18_king_xfer64.json",
+        ),
+        tar_name="vic666_b18_pwalls_rearmarch_pw0_s42.tar.gz",
+        tar_paths=("runs/kaggle_b18_pwalls_*_s42",),
+    ),
+    "b18b": TrackSpec(
+        slug="vic666-b18b-king-rearmarch-pw0",
+        title="vic666 b18b king rearmarch pw0",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b15 --aliases b15b_k20 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B13B_KING_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 5800000 --turns-before-capture 24 --min-rear-unit-dist 9 --min-rear-unit-frac 0.5 --max-seeds 6400 --output-prefix runs/b18b_king_tr_rear",
+            f"python -m rl.relay {B13B_KING_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 5500000 --turns-before-capture 16,24 --require-walled-target --max-seeds 3840 --output-prefix runs/b18b_king_tr_wcd",
+            f"python -m rl.relay {B13B_KING_COMMON} --jobs 4 --target pre_war_countdown --policies conquest --size 96 --seed-start 5850000 --turns-before-war 0 --max-seeds 3000 --output-prefix runs/b18b_king_tr_pw",
+            f"python -m rl.relay {B13B_KING_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 48 --seed-start 5600000 --turns-before-capture 36 --max-seeds 2048 --output-prefix runs/b18b_king_tr_long",
+            f"python -m rl.ppo {B13B_KING_COMMON} {B18B_KING_REAR_PW0_FLAGS} --relay-pool runs/b18b_king_tr_pw_pw0.jsonl,runs/b18b_king_tr_rear_k24.jsonl,runs/b18b_king_tr_wcd_k16.jsonl,runs/b18b_king_tr_wcd_k24.jsonl,runs/b18b_king_tr_long_k36.jsonl --relay-pool-weights 0.35,0.25,0.15,0.15,0.10 --relay-ratio 0.65 --relay-ratio-end 0.25 --relay-max-turns 120 --init-weights runs/synced_ckpts/b15b_k20.pt --env-seed-start 118000000 --out runs/kaggle_b18b_king_rearpw0_s42",
+            f"python -m rl.eval_compare {B13B_KING_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b15b_k20=runs/synced_ckpts/b15b_k20.pt,b18b_best=runs/kaggle_b18b_king_rearpw0_s42/best_ppo.pt,b18b_conq=runs/kaggle_b18b_king_rearpw0_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b18b_conq --strategy-card-out /kaggle/working/b18b_king_strategy_card.md --output /kaggle/working/b18b_king_eval128.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b18b_king_rearpw0_s42/best_conquest.pt --label B18b-king-conq --v06-preset b1 --difficulty king --seed-start 200000 --episodes 64 --jobs 4 --json-out /kaggle/working/b18b_king_anatomy64.json",
+        ),
+        tar_name="vic666_b18b_king_rearmarch_pw0_s42.tar.gz",
+        tar_paths=("runs/kaggle_b18b_king_*_s42",),
     ),
     "b1-eval": TrackSpec(
         slug="vic666-b1-v06b5-eval",
