@@ -95,6 +95,7 @@ FAR, NEAR = 9, 3  # S56 §3.1: hexes to the nearest known city of a war enemy
 # S65, name -> smallest distance to the nearest remembered capital of a war enemy, farthest first
 WAIT_BANDS = (("16+", 16), ("9..15", 9), ("5..8", 5), ("3..4", 3))
 REACH_BANDS = (("9+", 9), ("5..8", 5), ("3..4", 3), ("0..2", 0))
+REACH_ORDER = (*(name for name, _ in reversed(REACH_BANDS)), "unknown")
 WAIT_UNITS = ("ALL", "WARRIOR", "CATAPULT", "TREBUCHET")  # ALL: every combat unit
 REACH_UNITS = ("WARRIOR", "CATAPULT", "TREBUCHET", "BATTERING_RAM", "SIEGE_TOWER")
 SIEGE_RANGED = "CATAPULT+TREBUCHET"  # the "catapults" of S64
@@ -939,10 +940,7 @@ def _march_summary(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         c = n["reach"].get(unit, none)
         reach[unit] = {
             "war_units": c["war_units"],
-            "min_distance": {
-                band: c[band]
-                for band in (*(b for b, _ in reversed(REACH_BANDS)), "unknown")
-            },
+            "min_distance": {band: c[band] for band in REACH_ORDER},
             "never_moved": c["never_moved"],
             "never_moved_rate": _rate(c["never_moved"], c["war_units"]),
         }
@@ -1340,8 +1338,8 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
             if bands is None:
                 return "—"
             return " / ".join(
-                f"{pct(b['wait_rate'])} ({b['can_approach_decisions']})"
-                for b in bands.values()
+                f"{pct(bands[b]['wait_rate'])} ({bands[b]['can_approach_decisions']})"
+                for b, _ in reversed(WAIT_BANDS)  # a saved report has sorted keys
             )
 
         return cell
@@ -1351,8 +1349,9 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
             x = s["march"].get("reach", {}).get(unit)
             if x is None or not x["war_units"]:
                 return "—"
+            near = (x["min_distance"][b] for b in REACH_ORDER)
             return (
-                f"{' / '.join(str(v) for v in x['min_distance'].values())} · "
+                f"{' / '.join(map(str, near))} · "
                 f"{pct(x['never_moved_rate'])} ({x['never_moved']}/{x['war_units']}기)"
             )
 

@@ -328,6 +328,18 @@ def test_summary_arithmetic(report: dict[str, Any]) -> None:
     assert m["reach"]["SIEGE_TOWER"]["never_moved_rate"] is None
 
 
+def test_a_saved_report_shows_the_same_table(report: dict[str, Any]) -> None:
+    """``--json-out`` sorts the keys, so "16+" comes before "3..4" in a saved report."""
+    saved = json.loads(json.dumps(report, sort_keys=True))
+    assert list(saved["summary"]["march"]["wait"]["ALL"]) != WAIT_NAMES
+    text = t1.render([report])
+    assert t1.render([saved]) == text
+    line = next(x for x in text.splitlines() if "전체 전투 유닛" in x)
+    bands = report["summary"]["march"]["wait"]["ALL"]
+    counts = [f"({bands[b]['can_approach_decisions']})" for b in WAIT_NAMES]
+    assert [x for x in line.split("|")[2].split() if x[0] == "("] == counts
+
+
 def test_reports_written_before_s65(
     report: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
