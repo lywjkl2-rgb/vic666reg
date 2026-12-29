@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from collections import Counter
 from contextlib import nullcontext
 from copy import deepcopy
 from functools import partial, wraps
@@ -877,6 +878,7 @@ class PPO:
         eval_jobs=1,
         pool=None,
         action_traces=None,
+        action_counts=None,
     ):
         """Batch only unfinished games, retaining seed order and terminal metrics."""
         import torch
@@ -918,6 +920,9 @@ class PPO:
                         draws = np.array([rngs[i].random() for i in active])
                         actions = (cdf <= (draws * cdf[:, -1])[:, None]).sum(axis=1)
                 items = list(zip(active, map(int, actions), strict=True))
+                if action_counts is not None:
+                    for i, action in items:
+                        action_counts[i][action] += 1
                 if action_traces is not None:
                     for i, action in items:
                         action_traces[i].append(action)
@@ -949,8 +954,12 @@ class PPO:
         if not 1 <= seeds <= 100000:
             raise ValueError("validation seeds must stay below the held-out range")
         infos = []
+        decisions = passes = fortifies = declarations = 0
+        if factory is not MockEnv:
+            from sim.env import A_DECLARE_WAR, A_FORTIFY, A_PASS
         for start in range(VALIDATION_START, VALIDATION_START + seeds, 128):
             block = range(start, min(start + 128, VALIDATION_START + seeds))
+            counts = [Counter() for _ in block] if factory is not MockEnv else None
             infos.extend(
                 self.episodes(
                     factory,
@@ -961,8 +970,14 @@ class PPO:
                     pool=pool,
                     greedy=greedy,
                     temperature=temperature,
+                    action_counts=counts,
                 )
             )
+            for actions in counts or ():
+                decisions += actions.total()
+                passes += actions[A_PASS]
+                fortifies += actions[A_FORTIFY]
+                declarations += int(actions[A_DECLARE_WAR] > 0)
         metrics = [episode_metrics(i) for i in infos]
         classical = config.get("stage") in ("classical", "medieval")
         self.eval_metrics = {
@@ -973,6 +988,12 @@ class PPO:
             if classical
             else 0.0,
         }
+        if decisions:
+            self.eval_metrics.update(
+                eval_pass_rate=passes / decisions,
+                eval_fortify_rate=fortifies / decisions,
+                eval_declare_war_rate=declarations / len(infos),
+            )
         # Simulator R_T includes yield_gap on timeout. Keep selection scores separate.
         if all("terminal_reward" in info for info in infos):
             self.eval_metrics["eval_reward"] = float(

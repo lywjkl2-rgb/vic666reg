@@ -259,7 +259,12 @@ def gate_t120(
     t1_relay_ratio=None,
     t1_relay_ratio_end=None,
     t1_pre_war_k=None,
+    t1_pw0_weight=None,
 ):
+    if t1_pw0_weight is not None:
+        if not 0 < t1_pw0_weight < 1 or t1_pre_war_k not in (None, 0):
+            raise ValueError("--t1-pw0-weight requires (0, 1) and pre-war k=0")
+        t1_pre_war_k = 0
     if include_t1 and not include_k48:
         raise ValueError("include_t1 requires include_k48")
     if t1_relay_ratio_end is not None and (
@@ -356,13 +361,20 @@ def gate_t120(
                     ),
                 ),
             )
-            override_option(args, "--out", f"runs/{name}_pw{t1_pre_war_k}")
+            output = f"runs/{name}_pw{t1_pre_war_k}"
+            capture = f"runs/{tag}_tr_cd_k36.jsonl"
+            weights = "0.60,0.40"
+            if t1_pw0_weight is not None:
+                capture = option(k48["args"], "--relay-pool").split(",")[0]
+                weights = f"{t1_pw0_weight},{1 - t1_pw0_weight}"
+                output += f"_k48_w{t1_pw0_weight}"
+            override_option(args, "--out", output)
             override_option(
                 args,
                 "--relay-pool",
-                f"runs/{prefix}_pw{t1_pre_war_k}.jsonl,runs/{tag}_tr_cd_k36.jsonl",
+                f"runs/{prefix}_pw{t1_pre_war_k}.jsonl,{capture}",
             )
-            override_option(args, "--relay-pool-weights", "0.60,0.40")
+            override_option(args, "--relay-pool-weights", weights)
         elif t1_relay_ratio == 0:
             for flag in ("--relay-pool", "--relay-pool-weights", "--relay-max-turns"):
                 pos = args.index(flag)
@@ -1162,6 +1174,11 @@ def main(argv=None):
         help="Training relay fraction for --include-t1 only (0 to 0.9, default 0.50)",
     )
     parser.add_argument(
+        "--t1-pw0-weight",
+        type=float,
+        help="Fraction of T1 relays from pw0, remainder from k48 (implies --t1-pre-war-k 0)",
+    )
+    parser.add_argument(
         "--t1-pre-war-k",
         type=int,
         help="For --include-t1, mix pre-war K and capture k36 training pools 60/40",
@@ -1322,6 +1339,17 @@ def main(argv=None):
         parser.error("--t1-relay-ratio-end requires --include-t1")
     if opts.include_t1 and (opts.preset != "gate_t120" or not opts.include_k48):
         parser.error("--include-t1 requires --preset gate_t120 --include-k48")
+    if opts.t1_pw0_weight is not None:
+        if (
+            not opts.include_t1
+            or opts.t1_pre_war_k not in (None, 0)
+            or opts.t1_relay_ratio == 0
+            or not 0 < opts.t1_pw0_weight < 1
+        ):
+            parser.error(
+                "--t1-pw0-weight requires --include-t1, positive relay ratio, pre-war k=0 and weight in (0, 1)"
+            )
+        opts.t1_pre_war_k = 0
     if opts.t1_pre_war_k is not None and not opts.include_t1:
         parser.error("--t1-pre-war-k requires --include-t1")
     if opts.preset == "gate_t120":
@@ -1403,6 +1431,7 @@ def main(argv=None):
                 t1_relay_ratio=opts.t1_relay_ratio,
                 t1_relay_ratio_end=opts.t1_relay_ratio_end,
                 t1_pre_war_k=opts.t1_pre_war_k,
+                t1_pw0_weight=opts.t1_pw0_weight,
             )
         steps = builder(train_size=opts.train_size, val_size=opts.val_size, **kwargs)
     else:
@@ -1442,7 +1471,9 @@ def main(argv=None):
                 # Fresh validation needs no saved games. Prepare only training inputs.
                 train = pools[0]["args"]
                 if opts.t1_pre_war_k is not None:
-                    train[train.index("--turns-before-capture") + 1] = "36"
+                    train[train.index("--turns-before-capture") + 1] = (
+                        "48" if opts.t1_pw0_weight is not None else "36"
+                    )
                     pools = [pools[0], pools[-1]]
                 else:
                     train[train.index("--turns-before-capture") + 1] = "36,48"

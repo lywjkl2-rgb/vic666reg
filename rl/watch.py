@@ -16,6 +16,15 @@ def progress_line(row, evaluated, total, best=None):
 
     iteration = row["iteration"]
     evaluation = evaluated or {}
+    diagnostics = [
+        label + "=" + field(evaluation[key], ".2f")
+        for label, key in (
+            ("pass", "eval_pass_rate"),
+            ("fort", "eval_fortify_rate"),
+            ("decl", "eval_declare_war_rate"),
+        )
+        if key in evaluation
+    ]
     return " | ".join(
         [
             f"iter {iteration}/{total} ({iteration / total:.1%})",
@@ -28,6 +37,7 @@ def progress_line(row, evaluated, total, best=None):
             "kl_stop=" + field(row.get("kl_stop_rate"), ".0%"),
             "RAM=" + field(row.get("rss_bytes"), ".2f", 1e9, "GB"),
             "VRAM=" + field(row.get("cuda_peak_reserved"), ".0f", 2**20, "MiB"),
+            *diagnostics,
         ]
     )
 
