@@ -55,6 +55,9 @@ def test_split_cli(tmp_path, monkeypatch, capsys):
     legacy.update(eval_policy="greedy", official=False)
     assert set(data["policies"]) == {"conquest", "v3", "v4"}
     for row in data["policies"].values():
+        assert row.pop("walled_starts") == 0
+        assert row.pop("walled_conquests") == 0
+        assert row.pop("walled_win_rate") is None
         groups = row.pop("subgroups")
         assert groups["pre_war"]["won"] + groups["at_war"]["won"] == row["won"]
         split = row.pop("split")

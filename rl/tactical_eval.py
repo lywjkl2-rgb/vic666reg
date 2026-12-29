@@ -17,7 +17,13 @@ from sim.replay_inspector import forbidden_keys_in
 from sim.snapshot_pool import play_to_capture_countdown, play_to_siege_contact
 
 from .obs_layout import OBS_CITIES_COLUMNS, OBS_UNITS_COLUMNS
-from .relay import DIFFICULTIES, check_capital_walls, env_config, load_pool
+from .relay import (
+    DIFFICULTIES,
+    check_capital_walls,
+    env_config,
+    load_pool,
+    walled_target,
+)
 from .run_gate import T120_STAGES
 
 T120 = {label: (limit, threshold) for label, limit, threshold in T120_STAGES}
@@ -227,9 +233,11 @@ def _tracked_rollout(rollout, env, snap, act, cid, limit):
         actions[action] += 1
         return action
 
+    walled = walled_target(snap, cid)
     row = rollout(env, snap, tracked, cid, limit)
     if row is None or groups is None:
         raise ValueError("Invalid Gate start")
+    row["walled"] = walled
     row["groups"] = groups
     row["activity"] = {
         "n": 1,
@@ -291,7 +299,7 @@ def greedy_shard(pipe, config, limit, contact=False):
                 if contact:
                     pipe.send((index, {**row, "start": index, "rep": 0}))
                 else:
-                    keys = ("won", "tactics", "split", "groups", "activity")
+                    keys = ("won", "tactics", "split", "groups", "activity", "walled")
                     pipe.send((index, {key: row[key] for key in keys}))
         except EOFError:
             return
@@ -365,10 +373,21 @@ def batched_tactics(agent, pairs, difficulty, limit, jobs):
     return _tactics_summary(rows)
 
 
+def _walled_summary(rows):
+    """Count episodes, including each stochastic repeat as in overall win_rate."""
+    wins = [int(r["won"]) for r in rows if r.get("walled")]
+    return {
+        "walled_starts": len(wins),
+        "walled_conquests": sum(wins),
+        "walled_win_rate": round(sum(wins) / len(wins), 4) if wins else None,
+    }
+
+
 def _tactics_summary(rows):
     won = sum(int(row["won"]) for row in rows)
     return {
         "runs": len(rows),
+        **_walled_summary(rows),
         "won": won,
         "win_rate": round(won / len(rows), 4) if rows else None,
         **siege.summarize_tactics([row["tactics"] for row in rows]),
@@ -612,6 +631,7 @@ def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device
         if len({r["start"] for r in records}) != len(starts):
             raise ValueError(f"Incomplete contact evaluation for {name}")
         summary = siege.summarize_contact(starts, records, theta)
+        summary.update(_walled_summary(records))
         summary["subgroups"] = summarize_subgroups(records)
         summary.update(metadata.get(name, {}))
         summary["front_peak"] = float(
@@ -679,6 +699,13 @@ def checkpoint_rows(
 
 def _subgroup_table(result, pct):
     lines = [
+        "| policy | walled_starts | walled_conquests | walled_win_rate |",
+        "|---|---:|---:|---:|",
+        *[
+            f"| {name} | {r['walled_starts']} | {r['walled_conquests']} | {pct(r['walled_win_rate'])} |"
+            for name, r in result["policies"].items()
+        ],
+        "",
         "### subgroups",
         "",
         "| policy | subgroup | n | won | win_rate | declare_war% | move% | fortify% | pass% |",
@@ -820,8 +847,8 @@ def main(argv=None):
         parser.error("--jobs > 1 supports greedy geometry only")
     diff, stage = args.difficulty, args.stage
     if args.max_turns or (stage in T120 and stage != "k8"):
-        if diff != "prince" or stage not in T120 or not args.pool_file:
-            parser.error("gate_t120 requires a prince countdown --pool-file")
+        if stage not in T120 or not args.pool_file:
+            parser.error("gate_t120 requires a countdown --pool-file")
         if args.assembly_failures:
             parser.error("Use --contact-anatomy for gate_t120 failure diagnostics")
     elif stage not in siege.gate_thresholds(_reference(diff)):

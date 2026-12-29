@@ -197,4 +197,7 @@ def test_batched_geometry_matches_serial(pool, checkpoints):
     assert actual.pop("split")["runs"] == len(pairs)
     groups = actual.pop("subgroups")
     assert groups["pre_contact"]["n"] + groups["post_contact"]["n"] == len(pairs)
+    assert actual.pop("walled_starts") == 0
+    assert actual.pop("walled_conquests") == 0
+    assert actual.pop("walled_win_rate") is None
     assert actual == expected["policies"]["v2"]

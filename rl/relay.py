@@ -454,6 +454,21 @@ def _sources():
     }
 
 
+def walled_target(snap, cid):
+    """Check only last-seen memory for the major capital selected by the caller."""
+    if cid is None:
+        return False
+    memory = snap.get("known_cities", {})
+    city = memory.get(str(cid), memory.get(cid, {}))
+    if not city.get("capital") or not city.get("owner"):
+        return False
+    if "wall_hp" in city:
+        return city["wall_hp"] > 0
+    # S63 memory has construction status and *combined* HP. A damaged
+    # garrison may hide remaining walls, so require positive public proof.
+    return bool(city.get("walls") and city.get("hp", 0) > 200)
+
+
 def _play(
     env,
     policy,
@@ -467,6 +482,7 @@ def _play(
     max_dist,
     min_known_hp,
     max_known_hp,
+    require_walled_target=False,
 ):
     from sim import snapshot_pool
 
@@ -476,21 +492,49 @@ def _play(
         return play_to_pre_war_countdown(env, policy, seed, keys)
     limit = env.max_turns - 1
     if target == "capture_countdown":
-        return snapshot_pool.play_to_capture_countdown(
-            env, policy, seed, turns_before_capture=list(keys), max_turn=limit
+        info = {}
+        hits = snapshot_pool.play_to_capture_countdown(
+            env,
+            policy,
+            seed,
+            turns_before_capture=list(keys),
+            max_turn=limit,
+            **({"info": info} if require_walled_target else {}),
         )
+        if require_walled_target:
+            return {
+                k: snap
+                for k, snap in hits.items()
+                if snap is not None and walled_target(snap, info.get("city_id"))
+            }
+        return hits
     kwargs = {"min_units": min_units, "max_dist": max_dist, "max_turn": limit}
     if ladder:
-        return snapshot_pool.play_to_siege_ladder(
+        hits = snapshot_pool.play_to_siege_ladder(
             env, policy, seed, thresholds=list(keys), **kwargs
         )
-    if min_known_hp is not None:
-        kwargs["min_known_hp"] = min_known_hp
-    return {
-        keys[0]: snapshot_pool.play_to_siege_contact(
-            env, policy, seed, max_known_hp=max_known_hp, **kwargs
-        )
-    }
+    else:
+        if min_known_hp is not None:
+            kwargs["min_known_hp"] = min_known_hp
+        hits = {
+            keys[0]: snapshot_pool.play_to_siege_contact(
+                env, policy, seed, max_known_hp=max_known_hp, **kwargs
+            )
+        }
+    if require_walled_target:
+        for key, snap in hits.items():
+            if snap is None:
+                continue
+            lo, hi = min_known_hp, max_known_hp
+            if ladder:
+                lo, hi = key if isinstance(key, tuple) else (None, key)
+            env.load_snapshot(snap)
+            contact = snapshot_pool.siege_contact(
+                env.world, min_units, max_dist, hi, lo
+            )
+            if not contact or not walled_target(snap, contact["city_id"]):
+                hits[key] = None
+    return hits
 
 
 def _worker(config, source, seed, keys, options):
@@ -525,6 +569,7 @@ def generate(
     jobs=1,
     obs_units_columns=16,
     turns_before_war=None,
+    require_walled_target=False,
 ):
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
@@ -536,6 +581,10 @@ def generate(
         raise ValueError("Choose --ladder-hp or --ladder-bands, not both")
     ladder = ladder_hp is not None or ladder_bands is not None
     target = target or ("siege_contact" if ladder else "era")
+    if require_walled_target and target not in ("capture_countdown", "siege_contact"):
+        raise ValueError(
+            "--require-walled-target requires capture_countdown or siege_contact"
+        )
     countdown = target in COUNTDOWNS
     if turns_before_war is not None and target != "pre_war_countdown":
         raise ValueError("--turns-before-war requires pre_war_countdown")
@@ -657,8 +706,8 @@ def generate(
         if type(max_seeds) is not int or max_seeds < size:
             raise ValueError("max_seeds must be an integer >= size")
         attempts = max_seeds
-    elif target == "pre_war_countdown":
-        # A known city several turns before a player-initiated win is rare.
+    elif target == "pre_war_countdown" or require_walled_target:
+        # Known pre-war targets and publicly confirmed walls are both rare.
         attempts = max(size * 100, 1000)
     elif countdown:
         attempts = max(size * 6, 200)
@@ -671,6 +720,7 @@ def generate(
     options = {
         "target": target,
         "target_era": target_era,
+        "require_walled_target": require_walled_target,
         "ladder": ladder,
         "min_units": min_units,
         "max_dist": max_dist,
@@ -764,6 +814,11 @@ def main(argv=None):
         "--min-known-hp",
         type=float,
         help="Exclusive public HP lower bound for siege_contact (S15)",
+    )
+    parser.add_argument(
+        "--require-walled-target",
+        action="store_true",
+        help="Keep capture_countdown or siege_contact starts with public evidence of remaining target walls",
     )
     parser.add_argument("--target", choices=("era", "siege_contact", *COUNTDOWNS))
     parser.add_argument(

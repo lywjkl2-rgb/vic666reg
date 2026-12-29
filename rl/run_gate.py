@@ -247,6 +247,7 @@ def gate_t120(
     *,
     difficulty="prince",
     ai_capital_walls=False,
+    require_walled_target=False,
     include_close_siege=False,
     include_k48=False,
     include_t1=False,
@@ -277,6 +278,8 @@ def gate_t120(
     base = "t120" if difficulty == "prince" else f"t120_{difficulty}"
     if ai_capital_walls:
         base += "_capital_walls"
+    if require_walled_target:
+        base += "_walled"
     if include_close_siege:
         # A completed single-pool k8 must not skip the new entry stage.
         base += "_siege"
@@ -290,6 +293,7 @@ def gate_t120(
         val_size,
         init_weights,
         close_siege=include_close_siege,
+        require_walled_target=require_walled_target,
     )
     if include_t1:
         # Only training uses relay pools. T1 evaluation stays fresh.
@@ -356,6 +360,7 @@ def countdown_gate(
     init_weights=None,
     *,
     close_siege=False,
+    require_walled_target=False,
 ):
     common = ["--stage", "medieval", "--difficulty", difficulty]
     tag = size_tag(base, train_size, val_size)
@@ -378,6 +383,8 @@ def countdown_gate(
             if difficulty != "prince":
                 # S60 §3.1 recommends at least 3200 attempts for 128 king starts.
                 cd_budget = max(3840, n * 30)
+            if require_walled_target:
+                cd_budget = max(cd_budget, n * 100)
             contact_budget = None
         elif emperor:
             cd_budget, contact_budget = max(n * 130, 4200), max(n * 30, 1000)
@@ -391,7 +398,10 @@ def countdown_gate(
         offsets = keys
         if split == "tr" and review:
             offsets = sorted([*keys, *review.values()], key=int)
-        pools = [(f"{tag}_{split}_cd", ["--turns-before-capture", ",".join(offsets)])]
+        cd_flags = ["--turns-before-capture", ",".join(offsets)]
+        if require_walled_target:
+            cd_flags.append("--require-walled-target")
+        pools = [(f"{tag}_{split}_cd", cd_flags)]
         if not countdown_only and (king or emperor):
             pools.append((f"{tag}_{split}_hp150", ["--max-known-hp", "150"]))
         if not countdown_only and (not emperor or split == "va"):
@@ -1249,7 +1259,14 @@ def main(argv=None):
     parser.add_argument(
         "--difficulty", choices=DIFFICULTIES, help="gate_t120 only (default prince)"
     )
+    parser.add_argument(
+        "--require-walled-target",
+        action="store_true",
+        help="Filter gate_t120 countdown pools by remaining public target walls",
+    )
     opts = parse_sim_args(parser, argv)
+    if opts.require_walled_target and opts.preset != "gate_t120":
+        parser.error("--require-walled-target requires --preset gate_t120")
     if opts.difficulty is not None and opts.preset != "gate_t120":
         parser.error("--difficulty requires --preset gate_t120")
     if opts.include_close_siege and opts.preset != "gate_t120":
@@ -1343,6 +1360,7 @@ def main(argv=None):
         if opts.preset == "gate_t120":
             kwargs.update(
                 ai_capital_walls=opts.v06.get("ai_capital_walls", False),
+                require_walled_target=opts.require_walled_target,
                 include_close_siege=opts.include_close_siege,
                 include_k48=opts.include_k48,
                 include_t1=opts.include_t1,
