@@ -72,3 +72,17 @@
   - **`True` (옵트인, `--ai-capital-walls`)**: `World._ai_cls_walls = True`로 강제 활성화하여 **`PRINCE` 난이도에서도 AI 주요 문명 수도가 `KING`과 동일한 고전 성벽 규칙(`ai_behaviour.classical`)을 적용**받게 합니다(산출·전투력·초기 유닛 보너스는 `PRINCE` 그대로 유지). `KING`/`EMPEROR`/`DEITY`에서는 이미 `True`이므로 추가 변경 없이 호환됩니다.
 - **상태·스냅샷 일관성**: `ai_capital_walls`는 규칙 옵션이므로 `_NOT_STATE_CONFIG`에 넣지 않습니다. 단, `False`(기본값)일 때는 기존 `v0.6` 기본 스냅샷·`state_hash()`와 바이트 동일성을 유지하고, `True`일 때만 규칙 상태에 반영합니다(`ai_noncapital_walls`와 동일 패턴).
 - **병렬 안전 적용 순서**: `S62`가 `sim/env.py`·`sim/world.py`·`sim/t1_anatomy.py`·`tests/sim/`에 먼저 구현해 병합한 뒤, 후속 `A63`이 `rl/` CLI 패스스루를 연결합니다.
+
+---
+
+## 7. [H74 추록 · 승인 완료] `siege_no_move_and_fire` 옵트인 규칙 규격 (`S64 §4` → `S66` 구현 · 후속 `A67` 연동)
+
+- **배경**: `S64` 감사 및 L3 실전 진입 준비 점검에서, 실제 문명 6(Gathering Storm)에서는 공성 원거리 병종(투석기 `CATAPULT` · 트레뷰셋 `TREBUCHET`)이 **이동한 턴에는 사격할 수 없으나**(이동력 전량 보유 시에만 사격 가능), 현재 시뮬레이터(`sim/world.py` `ranged_targets`)는 이동 후에도 남은 이동력이 1 이상이면 사격을 허용하고 있음이 확인되었습니다. 실제 게임(L3) 브리핑 전에 이 L2 규칙 차이를 정밀 검증·보정할 수 있도록 기본 꺼짐 옵트인 규칙 `siege_no_move_and_fire`를 승인합니다.
+- **설정 키 및 기본값**: `sim/env.py` `V06_DEFAULTS["siege_no_move_and_fire"] = False` (bool).
+  - **`False` (기본값)**: 기존 사격 규칙(`u["mp"] > 0`)을 **100% 그대로 유지**합니다. 기본값 실행 시 관측·행동 마스크·스냅샷·`state_hash()`·`deity 90/90` 지문·기존 `v0.6a~b5` 해시·7종 드라이런 SHA-256이 1바이트도 바뀌지 않습니다.
+  - **`True` (옵트인, `--siege-no-move-and-fire` / `sim/t1_anatomy.py --rules-on siege_no_move_and_fire`)**:
+    - 공성 원거리 병종(`self.it_bombard[ut] == True`, 즉 `CATAPULT`·`TREBUCHET`)은 해당 턴에 **한 번이라도 이동력(`mp`)을 소모했다면**(`u["mp"] < self.it_mp[ut]`, 또는 이동 추적 플래그가 설정된 경우) `ranged_targets(u)`가 빈 리스트 `[]`를 반환하여 `A_RANGED` 행동이 합법 마스크에서 차단됩니다.
+    - **공정성(플레이어·AI 공통 적용)**: `World.ranged_targets(u)` 단일 지점에서 판정하므로 플레이어와 AI 주요 문명·도시국가·야만인 공성 유닛 모두에 동일하게 적용됩니다.
+    - **예외·경계 규칙**: 궁수·투석병·석궁병 등 일반 원거리(`it_bombard == False`)는 영향받지 않으며, `CATAPULT`/`TREBUCHET`도 턴 시작 직후 아직 이동하지 않은 상태(`mp == it_mp[ut]`)에서는 정상 사격할 수 있습니다. (현재 시뮬레이터에는 공성 이동후 사격 진급·위대한 장군이 없으므로 기본 이동력 기준과 정확히 일치합니다.)
+- **상태·스냅샷 일관성**: 규칙 옵션이므로 `_NOT_STATE_CONFIG`에 넣지 않습니다. `False`(기본값)일 때는 기존 스냅샷·`state_hash()`와 바이트 동일성을 유지하고, `True`일 때만 규칙 상태에 반영합니다(`ai_capital_walls`와 동일 패턴).
+- **병렬 안전 적용 순서**: `S66`이 `sim/env.py`·`sim/world.py`·`sim/t1_anatomy.py`·`tests/sim/`에 먼저 구현해 병합한 뒤, 후속 `A67`이 `rl/` CLI 패스스루를 연결합니다.

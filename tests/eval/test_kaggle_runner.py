@@ -340,6 +340,33 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--turns-before-capture 36,48" in b17b_script
     assert "b17b_king_eval128.json" in b17b_script
 
+    rc_b18 = kaggle_runner.main(
+        ["push", "--track", "b18", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b18 == 0
+    b18_script = (jobs_dir / "vic666-b18-pwalls-rearmarch-pw0" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--min-rear-unit-dist 9 --min-rear-unit-frac 0.5" in b18_script
+    assert "--release-tag ckpt-b17 --aliases b17_s1" in b18_script
+    assert "--turns-before-war 0" in b18_script
+    assert "--strategy-card-policy b18_b16b_conq" in b18_script
+    assert "b18_b16b_anatomy64.json" in b18_script
+    assert "b18_b17s1_anatomy64.json" in b18_script
+
+    rc_b18b = kaggle_runner.main(
+        ["push", "--track", "b18b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b18b == 0
+    b18b_script = (jobs_dir / "vic666-b18b-king-rearmarch-pw0" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--min-rear-unit-dist 9 --min-rear-unit-frac 0.5" in b18b_script
+    assert "--require-walled-target" in b18b_script
+    assert "--turns-before-war 0" in b18b_script
+    assert "--strategy-card-policy b18b_conq" in b18b_script
+    assert "b18b_king_eval128.json" in b18b_script
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())
