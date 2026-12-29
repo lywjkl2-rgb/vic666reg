@@ -24,6 +24,7 @@ from .rewards import conquest_won, episode_metrics
 
 DIFFICULTIES = ("prince", "king", "emperor", "deity")
 TRAIN_SEED_MIN = 1_000_000
+REAR_SEEDS_PER_START = 400  # A65 saw just one joint hit per 256 seeds in several bands.
 HORIZONS = {"ancient": 30, "classical": 55, "medieval": 80}
 # Both countdowns use the simulator's existing siege_contact wire format.
 COUNTDOWNS = {
@@ -403,7 +404,55 @@ def countdown_paths(prefix, target, spec=None):
     return {k: Path(f"{prefix}_{suffix}{k}.jsonl") for k in keys}
 
 
-def play_to_pre_war_countdown(env, policy, seed, keys):
+def add_rear_args(parser):
+    parser.add_argument(
+        "--min-rear-unit-dist",
+        type=int,
+        help="Minimum hex distance from the remembered target capital",
+    )
+    parser.add_argument(
+        "--min-rear-unit-frac",
+        type=float,
+        help="Minimum fraction of own non-scout combat units at that distance or farther (default 0.5)",
+    )
+
+
+def rear_fraction(distance, fraction):
+    if distance is None:
+        if fraction is not None:
+            raise ValueError("--min-rear-unit-frac requires --min-rear-unit-dist")
+        return None
+    if type(distance) is not int or distance < 1:
+        raise ValueError("--min-rear-unit-dist must be a positive integer")
+    if fraction is None:
+        return 0.5
+    if type(fraction) not in (float, int) or not 0 < fraction <= 1:
+        raise ValueError("--min-rear-unit-frac must be in (0, 1]")
+    return float(fraction)
+
+
+def rear_start(snap, cid, world, distance, fraction):
+    """Use only start memory and own units. World supplies static unit rules."""
+    from sim.hexgrid import dist
+    from sim.rules import UNIT_CLASS_SCOUT
+    from sim.world import PLAYER
+
+    memory = snap.get("known_cities", {})
+    city = memory.get(str(cid), memory.get(cid, {}))
+    if not city.get("capital") or not 0 < city.get("owner", 0) < world.n_major:
+        return False
+    rear = total = 0
+    for unit in snap["units"]:
+        if unit["owner"] != PLAYER or unit["hp"] <= 0:
+            continue
+        kind = unit["type"]
+        if world.is_combat(kind) and world.it_class[kind] != UNIT_CLASS_SCOUT:
+            total += 1
+            rear += dist(unit["r"], unit["c"], city["r"], city["c"]) >= distance
+    return total > 0 and rear / total >= fraction
+
+
+def play_to_pre_war_countdown(env, policy, seed, keys, *, accept=None):
     """Keep peaceful turn starts up to and including the declaration turn (pw0)."""
     from sim.env import A_DECLARE_WAR
 
@@ -424,11 +473,28 @@ def play_to_pre_war_countdown(env, policy, seed, keys):
                 history.append((turn, env.export_snapshot()))
 
         action = int(policy(obs))
+        if accept and action == A_DECLARE_WAR:
+            # Public diplomatic change identifies the opponent, never its location.
+            majors = range(1, env.world.n_major)
+            peaceful = [i for i in majors if not env.world.players[i]["at_war"]]
         obs, _, term, trunc, info = env.step(action)
         now = obs["global"][24]
         if action == A_DECLARE_WAR:
             starts = dict(history)
             candidates = {k: starts[turn - k] for k in keys if turn - k in starts}
+            if accept:
+                opponents = [i for i in peaceful if env.world.players[i]["at_war"]]
+                opponent = opponents[0] if len(opponents) == 1 else None
+                candidates = {
+                    k: snap
+                    for k, snap in candidates.items()
+                    if any(
+                        city["capital"]
+                        and city["owner"] == opponent
+                        and accept(snap, cid)
+                        for cid, city in snap["known_cities"].items()
+                    )
+                }
         elif now > wars:
             candidates.clear()  # A later public AI declaration takes precedence.
         if term or trunc:
@@ -483,13 +549,25 @@ def _play(
     min_known_hp,
     max_known_hp,
     require_walled_target=False,
+    min_rear_unit_dist=None,
+    min_rear_unit_frac=None,
 ):
     from sim import snapshot_pool
+
+    filtered = require_walled_target or min_rear_unit_dist is not None
+
+    def accept(snap, cid):
+        return (not require_walled_target or walled_target(snap, cid)) and (
+            min_rear_unit_dist is None
+            or rear_start(snap, cid, env.world, min_rear_unit_dist, min_rear_unit_frac)
+        )
 
     if target == "era":
         return {None: play_to_era_relay(env, policy, seed, target_era=target_era)}
     if target == "pre_war_countdown":
-        return play_to_pre_war_countdown(env, policy, seed, keys)
+        return play_to_pre_war_countdown(
+            env, policy, seed, keys, accept=accept if filtered else None
+        )
     limit = env.max_turns - 1
     if target == "capture_countdown":
         info = {}
@@ -499,13 +577,13 @@ def _play(
             seed,
             turns_before_capture=list(keys),
             max_turn=limit,
-            **({"info": info} if require_walled_target else {}),
+            **({"info": info} if filtered else {}),
         )
-        if require_walled_target:
+        if filtered:
             return {
                 k: snap
                 for k, snap in hits.items()
-                if snap is not None and walled_target(snap, info.get("city_id"))
+                if snap is not None and accept(snap, info.get("city_id"))
             }
         return hits
     kwargs = {"min_units": min_units, "max_dist": max_dist, "max_turn": limit}
@@ -521,7 +599,7 @@ def _play(
                 env, policy, seed, max_known_hp=max_known_hp, **kwargs
             )
         }
-    if require_walled_target:
+    if filtered:
         for key, snap in hits.items():
             if snap is None:
                 continue
@@ -532,7 +610,7 @@ def _play(
             contact = snapshot_pool.siege_contact(
                 env.world, min_units, max_dist, hi, lo
             )
-            if not contact or not walled_target(snap, contact["city_id"]):
+            if not contact or not accept(snap, contact["city_id"]):
                 hits[key] = None
     return hits
 
@@ -570,6 +648,8 @@ def generate(
     obs_units_columns=16,
     turns_before_war=None,
     require_walled_target=False,
+    min_rear_unit_dist=None,
+    min_rear_unit_frac=None,
 ):
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
@@ -581,7 +661,14 @@ def generate(
         raise ValueError("Choose --ladder-hp or --ladder-bands, not both")
     ladder = ladder_hp is not None or ladder_bands is not None
     target = target or ("siege_contact" if ladder else "era")
-    if require_walled_target and target not in ("capture_countdown", "siege_contact"):
+    min_rear_unit_frac = rear_fraction(min_rear_unit_dist, min_rear_unit_frac)
+    if min_rear_unit_dist is not None and target not in (*COUNTDOWNS, "siege_contact"):
+        raise ValueError("--min-rear-unit-dist requires countdown or siege_contact")
+    if (
+        require_walled_target
+        and min_rear_unit_dist is None
+        and target not in ("capture_countdown", "siege_contact")
+    ):
         raise ValueError(
             "--require-walled-target requires capture_countdown or siege_contact"
         )
@@ -706,6 +793,8 @@ def generate(
         if type(max_seeds) is not int or max_seeds < size:
             raise ValueError("max_seeds must be an integer >= size")
         attempts = max_seeds
+    elif min_rear_unit_dist is not None:
+        attempts = max(size * REAR_SEEDS_PER_START, 1000)
     elif target == "pre_war_countdown" or require_walled_target:
         # Known pre-war targets and publicly confirmed walls are both rare.
         attempts = max(size * 100, 1000)
@@ -721,6 +810,8 @@ def generate(
         "target": target,
         "target_era": target_era,
         "require_walled_target": require_walled_target,
+        "min_rear_unit_dist": min_rear_unit_dist,
+        "min_rear_unit_frac": min_rear_unit_frac,
         "ladder": ladder,
         "min_units": min_units,
         "max_dist": max_dist,
@@ -868,6 +959,7 @@ def main(argv=None):
         help="Extend medieval to T120 (must match PPO)",
     )
     parser.add_argument("--target-era", choices=[1, 2], type=int, default=1)
+    add_rear_args(parser)
     args = parse_sim_args(parser, argv)
     if args.stage == "ancient":
         parser.error("relay requires classical or medieval")
