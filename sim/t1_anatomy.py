@@ -126,6 +126,7 @@ ABLATION_RULES = (
     "war_weariness",
     "ai_noncapital_walls",
     "ai_capital_walls",
+    "siege_no_move_and_fire",
 )
 SIEGE_UNITS = (  # S62: always listed, also with 0 units
     "CATAPULT",

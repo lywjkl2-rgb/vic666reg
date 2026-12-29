@@ -142,6 +142,7 @@ class World:
         amenities: bool = False,
         war_weariness: bool = False,
         ai_capital_walls: bool = False,
+        siege_no_move_and_fire: bool = False,
     ) -> None:
         self.r = rules
         # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
@@ -161,6 +162,8 @@ class World:
         self.war_weariness = bool(war_weariness)
         # ---- S62 (CONTRACT v0.7 §6) opt-in rule, off by default as well; only sets ``_ai_cls_walls`` below ----
         self.ai_capital_walls = bool(ai_capital_walls)
+        # ---- S66 (CONTRACT v0.7 §7) opt-in rule, off by default as well; only read by ``ranged_targets`` ----
+        self.siege_no_move_and_fire = bool(siege_no_move_and_fire)
         self._loy_cache: tuple[Any, ...] | None = (
             None  # derived pressure table, see _loyalty_pressure
         )
@@ -1310,6 +1313,14 @@ class World:
         ut = u["type"]
         rng_ = self.it_range[ut]
         if self.it_ranged[ut] <= 0 or rng_ <= 0 or u["attacked"] or u["mp"] <= 0:
+            return []
+        # S66: every step costs at least 1 mp and only the turn reset gives mp back, so "moved this turn" is the
+        # same as "below full movement" -- no extra unit key, and a snapshot keeps it
+        if (
+            self.siege_no_move_and_fire
+            and self.it_bombard[ut]
+            and u["mp"] < self.it_moves[ut]
+        ):
             return []
         out = []
         r, c = u["r"], u["c"]
