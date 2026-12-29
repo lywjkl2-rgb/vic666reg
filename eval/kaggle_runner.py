@@ -293,6 +293,40 @@ B15B_KING_SIEGE_FLAGS = (
     "--rollout-temperature 0.85 --rollout-temperature-end 0.65"
 )
 
+B16_KING_T1_PUSH_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.40 --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.001 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.25 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 1.5e-5 --lr-schedule adaptive "
+    "--lr-max 2.5e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 80 --seed 42 "
+    "--rollout-temperature 0.85 --rollout-temperature-end 0.65"
+)
+
+B16B_PRINCE_WALLS_COMMON = f"{B10_COMMON} --ai-capital-walls"
+
+B16B_PRINCE_WALLS_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.40 --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.0012 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.25 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 2e-5 --lr-schedule adaptive "
+    "--lr-max 3e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 80 --seed 42 "
+    "--rollout-temperature 0.85 --rollout-temperature-end 0.65"
+)
+
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
     "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
@@ -627,6 +661,36 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
             "runs/kaggle_b15b_king_*_s42",
             "runs/b15b_king_va_cd_*.jsonl",
         ),
+    ),
+    "b16": TrackSpec(
+        slug="vic666-b16-king-b1-k20-t1push",
+        title="vic666 b16 king b1 k20 t1push",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b15 --aliases b15b_k20 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B13B_KING_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 5100000 --turns-before-capture 20 --max-seeds 3840 --output-prefix runs/b16_king_tr_cd",
+            f"python -m rl.relay {B13B_KING_COMMON} --jobs 4 --target pre_war_countdown --policies conquest --size 128 --seed-start 5150000 --turns-before-war 0 --max-seeds 3000 --output-prefix runs/b16_king_tr_pw",
+            f"python -m rl.ppo {B13B_KING_COMMON} {B16_KING_T1_PUSH_FLAGS} --relay-pool runs/b16_king_tr_cd_k20.jsonl,runs/b16_king_tr_pw_pw0.jsonl --relay-pool-weights 0.60,0.40 --relay-ratio 0.40 --relay-ratio-end 0.05 --relay-max-turns 120 --init-weights runs/synced_ckpts/b15b_k20.pt --env-seed-start 110000000 --out runs/kaggle_b16_king_t1push_s42",
+            f"python -m rl.eval_compare {B13B_KING_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b15b_k20=runs/synced_ckpts/b15b_k20.pt,b16_best=runs/kaggle_b16_king_t1push_s42/best_ppo.pt,b16_conq=runs/kaggle_b16_king_t1push_s42/best_conquest.pt --card-seeds 32 --strategy-card-out /kaggle/working/b16_king_strategy_card.md --output /kaggle/working/b16_king_eval128.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b16_king_t1push_s42/best_conquest.pt --label B16-king-conq --v06-preset b1 --difficulty king --seed-start 200000 --episodes 64 --jobs 4 --json-out /kaggle/working/b16_king_anatomy64.json",
+        ),
+        tar_name="vic666_b16_king_b1_k20_t1push_s42.tar.gz",
+        tar_paths=("runs/kaggle_b16_king_*_s42",),
+    ),
+    "b16b": TrackSpec(
+        slug="vic666-b16b-prince-walls-t1mix",
+        title="vic666 b16b prince walls t1mix",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b14 --aliases b14_conq --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b15 --aliases b15b_k20 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 128 --seed-start 5300000 --turns-before-capture 16,24 --max-seeds 3840 --output-prefix runs/b16b_pwalls_tr_cd",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target pre_war_countdown --policies conquest --size 128 --seed-start 5350000 --turns-before-war 0 --max-seeds 2560 --output-prefix runs/b16b_pwalls_tr_pw",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B16B_PRINCE_WALLS_FLAGS} --relay-pool runs/b16b_pwalls_tr_cd_k16.jsonl,runs/b16b_pwalls_tr_cd_k24.jsonl,runs/b16b_pwalls_tr_pw_pw0.jsonl --relay-pool-weights 0.40,0.35,0.25 --relay-ratio 0.50 --relay-ratio-end 0.10 --relay-max-turns 120 --init-weights runs/synced_ckpts/b15b_k20.pt --env-seed-start 111000000 --out runs/kaggle_b16b_pwalls_t1mix_s42",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b14_walls0=runs/synced_ckpts/b14_conq.pt,b15b_k20_walls0=runs/synced_ckpts/b15b_k20.pt,b16b_best=runs/kaggle_b16b_pwalls_t1mix_s42/best_ppo.pt,b16b_conq=runs/kaggle_b16b_pwalls_t1mix_s42/best_conquest.pt --card-seeds 32 --strategy-card-out /kaggle/working/b16b_pwalls_strategy_card.md --output /kaggle/working/b16b_pwalls_eval64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b16b_pwalls_t1mix_s42/best_conquest.pt --label B16b-pwalls-conq --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 200000 --episodes 64 --jobs 4 --json-out /kaggle/working/b16b_pwalls_anatomy64.json",
+            f"python -m rl.eval_compare {B13B_KING_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b15b_k20=runs/synced_ckpts/b15b_k20.pt,b16b_king_xfer=runs/kaggle_b16b_pwalls_t1mix_s42/best_conquest.pt --output /kaggle/working/b16b_king_xfer64.json",
+        ),
+        tar_name="vic666_b16b_prince_walls_t1mix_s42.tar.gz",
+        tar_paths=("runs/kaggle_b16b_pwalls_*_s42",),
     ),
     "b1-eval": TrackSpec(
         slug="vic666-b1-v06b5-eval",
