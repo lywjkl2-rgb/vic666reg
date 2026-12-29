@@ -246,6 +246,7 @@ def gate_t120(
     val_size=16,
     *,
     difficulty="prince",
+    ai_capital_walls=False,
     include_close_siege=False,
     include_k48=False,
     include_t1=False,
@@ -274,6 +275,8 @@ def gate_t120(
         raise ValueError("Unknown difficulty")
     # Keep pools and checkpoints separate when switching difficulty.
     base = "t120" if difficulty == "prince" else f"t120_{difficulty}"
+    if ai_capital_walls:
+        base += "_capital_walls"
     if include_close_siege:
         # A completed single-pool k8 must not skip the new entry stage.
         base += "_siege"
@@ -1339,6 +1342,7 @@ def main(argv=None):
             kwargs["difficulty"] = opts.difficulty
         if opts.preset == "gate_t120":
             kwargs.update(
+                ai_capital_walls=opts.v06.get("ai_capital_walls", False),
                 include_close_siege=opts.include_close_siege,
                 include_k48=opts.include_k48,
                 include_t1=opts.include_t1,

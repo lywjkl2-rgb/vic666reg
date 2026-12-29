@@ -14,10 +14,10 @@ import numpy as np
 from sim import siege_anatomy as siege
 from sim.env import A_DECLARE_WAR, A_FORTIFY, A_MOVE, A_PASS, V06_DEFAULTS, Civ6EraEnv
 from sim.replay_inspector import forbidden_keys_in
-from sim.snapshot_pool import play_to_capture_countdown
+from sim.snapshot_pool import play_to_capture_countdown, play_to_siege_contact
 
 from .obs_layout import OBS_CITIES_COLUMNS, OBS_UNITS_COLUMNS
-from .relay import DIFFICULTIES, env_config, load_pool
+from .relay import DIFFICULTIES, check_capital_walls, env_config, load_pool
 from .run_gate import T120_STAGES
 
 T120 = {label: (limit, threshold) for label, limit, threshold in T120_STAGES}
@@ -84,9 +84,51 @@ def _deity_pool(stage, n):
     return _contact_pool(snaps[siege.cliff_label(point)], "deity", stage)
 
 
+def _capital_walls_pool(difficulty, stage, n):
+    """Use the Gate validation band with the opt-in simulator rule."""
+    ref = _reference(difficulty)
+    kind = "cd" if stage.startswith("k") else stage
+    start = siege.gate_pool_seed(ref, "va", kind, n)
+    budget = siege.gate_pool_budget(ref, "va", kind, n)
+    env = Civ6EraEnv(
+        env_config(Civ6EraEnv, "medieval", difficulty, v06={"ai_capital_walls": True})
+    )
+    snaps, cids = [], []
+    for seed in range(start, start + budget):
+        policy = siege.countdown_policy("conquest", env)
+        if kind == "cd":
+            k = int(stage[1:])
+            info = {}
+            snap = play_to_capture_countdown(
+                env, policy, seed, turns_before_capture=[k], max_turn=79, info=info
+            )[k]
+            if snap is not None:
+                cids.append(info["city_id"])
+        else:
+            units, dist, hp = siege.GATE_POOL_FLAGS[stage]
+            snap = play_to_siege_contact(
+                env,
+                policy,
+                seed,
+                min_units=units,
+                max_dist=dist,
+                max_known_hp=hp,
+                max_turn=79,
+            )
+        if snap is not None:
+            snaps.append(snap)
+            if len(snaps) == n:
+                break
+    if not snaps:
+        raise ValueError("No ai_capital_walls starts in Gate validation band")
+    if kind == "cd":
+        return {"snaps": snaps, "cids": cids}
+    return _contact_pool(snaps, difficulty, stage)
+
+
 def _contact_pool(snaps, difficulty, stage):
     cids = []
-    env = siege.relay_env(difficulty=difficulty)
+    env = Civ6EraEnv(_config(snaps[0], difficulty)) if snaps else None
     units, dist, hp = siege.GATE_POOL_FLAGS[stage]
     for snap in snaps:
         # Resolve the legacy S35 target in the simulator without playing a turn.
@@ -105,6 +147,7 @@ def saved_pool(
     stage,
     *,
     max_turns=None,
+    ai_capital_walls=False,
     obs_cities_columns=16,
     obs_units_columns=16,
     jobs: int = 1,
@@ -114,6 +157,7 @@ def saved_pool(
     snaps = load_pool(
         path, "medieval", difficulty, relay_mode="siege_contact", max_turns=max_turns
     ).snaps
+    check_capital_walls(snaps, ai_capital_walls)
     k = int(stage[1:]) if stage.startswith("k") else None
     if any(snap.get("turns_before_capture") != k for snap in snaps):
         raise ValueError(f"Pool does not match {stage}")
@@ -420,6 +464,37 @@ def serial_tactics(
     }
 
 
+def _assembly_failures(pool, stage, difficulty, baselines, limit):
+    # S35's built-in collector always constructs a default-rule environment.
+    if not pool["snaps"][0]["config"].get("ai_capital_walls"):
+        return siege.run_assembly_failures(
+            pool, stage, difficulty=difficulty, policies=baselines, limit=limit
+        )
+    env = _pool_env(pool, difficulty)
+    arms = {}
+    for name in baselines:
+        runs = [
+            siege.assembly_failure_rollout(
+                env,
+                snap,
+                siege.countdown_policy(name, env, rep),
+                cid,
+                limit,
+            )
+            for snap, cid in zip(pool["snaps"], pool["cids"], strict=True)
+            for rep in range(4 if name in siege.STOCHASTIC_POLICIES else 1)
+        ]
+        arms[f"{name}/none"] = siege.summarize_failures(runs)
+    return {
+        "schema": siege.ASSEMBLY_FAIL_SCHEMA,
+        "difficulty": difficulty,
+        "stage": stage,
+        "limit": limit,
+        "starts": len(pool["snaps"]),
+        "arms": arms,
+    }
+
+
 def evaluate(
     pool,
     difficulty,
@@ -459,7 +534,9 @@ def evaluate(
     else:
         result = serial_tactics(pool, stage, **args)
         if failures:
-            result["failures"] = siege.run_assembly_failures(pool, stage, **args)
+            result["failures"] = _assembly_failures(
+                pool, stage, difficulty, baselines, result["limit"]
+            )
         rows = checkpoint_rows(
             checkpoints,
             pool,
@@ -590,7 +667,7 @@ def checkpoint_rows(
         if failures:
             # run_assembly_failures accepts built-ins only. Use the same
             # ledger and reducer, restarting each stochastic action stream.
-            env = siege.relay_env(layout, difficulty=difficulty)
+            env = _pool_env(pool, difficulty, layout)
             factory = policy_factory(agent, mode, seeds)
             runs = [
                 siege.assembly_failure_rollout(env, snap, factory(env, 0), cid, limit)
@@ -697,6 +774,7 @@ def main(argv=None):
     parser.add_argument("--checkpoints", required=True)
     parser.add_argument("--baselines", default="conquest")
     parser.add_argument("--pool-file", type=Path)
+    parser.add_argument("--ai-capital-walls", action="store_true")
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="prince")
     parser.add_argument("--stage", default="k8")
     parser.add_argument(
@@ -774,10 +852,13 @@ def main(argv=None):
             diff,
             stage,
             max_turns=args.max_turns,
+            ai_capital_walls=args.ai_capital_walls,
             obs_cities_columns=args.obs_cities_columns,
             obs_units_columns=args.obs_units_columns,
             jobs=args.jobs,
         )
+    elif args.ai_capital_walls:
+        pool = _capital_walls_pool(diff, stage, args.n)
     elif diff == "deity":
         pool = _deity_pool(stage, args.n)
     else:
