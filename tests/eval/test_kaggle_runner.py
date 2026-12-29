@@ -317,6 +317,29 @@ def test_resolve_username_never_exposes_secret_key(
     assert "b16b_pwalls_eval64.json" in b16b_script
     assert "b16b_king_xfer64.json" in b16b_script
 
+    rc_b17 = kaggle_runner.main(
+        ["push", "--track", "b17", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b17 == 0
+    b17_script = (jobs_dir / "vic666-b17-pwalls-walled-k16k24" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--require-walled-target" in b17_script
+    assert "--release-tag ckpt-b16 --aliases b16b_conq" in b17_script
+    assert "b17_walled_tactical.json" in b17_script
+    assert "b17_pwalls_eval64.json" in b17_script
+
+    rc_b17b = kaggle_runner.main(
+        ["push", "--track", "b17b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b17b == 0
+    b17b_script = (jobs_dir / "vic666-b17b-king-walled-k24k48" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "--require-walled-target" in b17b_script
+    assert "--turns-before-capture 36,48" in b17b_script
+    assert "b17b_king_eval128.json" in b17b_script
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())
