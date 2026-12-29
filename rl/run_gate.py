@@ -19,8 +19,11 @@ from .relay import (
     COUNTDOWNS,
     DIFFICULTIES,
     HORIZONS,
+    REAR_SEEDS_PER_START,
+    add_rear_args,
     countdown_paths,
     parse_sim_args,
+    rear_fraction,
     v06_overrides,
 )
 from .rewards import (
@@ -248,6 +251,8 @@ def gate_t120(
     difficulty="prince",
     ai_capital_walls=False,
     require_walled_target=False,
+    min_rear_unit_dist=None,
+    min_rear_unit_frac=None,
     include_close_siege=False,
     include_k48=False,
     include_t1=False,
@@ -280,6 +285,16 @@ def gate_t120(
         base += "_capital_walls"
     if require_walled_target:
         base += "_walled"
+    fraction = rear_fraction(min_rear_unit_dist, min_rear_unit_frac)
+    rear_flags = []
+    if fraction is not None:
+        base += f"_rear{min_rear_unit_dist}_f{fraction}"
+        rear_flags = [
+            "--min-rear-unit-dist",
+            str(min_rear_unit_dist),
+            "--min-rear-unit-frac",
+            str(fraction),
+        ]
     if include_close_siege:
         # A completed single-pool k8 must not skip the new entry stage.
         base += "_siege"
@@ -294,6 +309,7 @@ def gate_t120(
         init_weights,
         close_siege=include_close_siege,
         require_walled_target=require_walled_target,
+        rear_flags=rear_flags,
     )
     if include_t1:
         # Only training uses relay pools. T1 evaluation stays fresh.
@@ -319,6 +335,9 @@ def gate_t120(
             # Reserve a separate training band below k36/k48 (4700000) and
             # validation (4800000). Keep the existing T1 checkpoint separate.
             prefix = f"{tag}_tr_war"
+            war_flags = ["--turns-before-war", str(t1_pre_war_k), *rear_flags]
+            if rear_flags and require_walled_target:
+                war_flags.append("--require-walled-target")
             # Defer this search until k48 has passed.
             steps.append(
                 pool_step(
@@ -326,9 +345,15 @@ def gate_t120(
                     prefix,
                     train_size,
                     4600000,
-                    ["--turns-before-war", str(t1_pre_war_k)],
+                    war_flags,
                     target="pre_war_countdown",
-                    budget=min(100000, max(1000, train_size * 100)),
+                    budget=min(
+                        100000,
+                        max(
+                            1000,
+                            train_size * (REAR_SEEDS_PER_START if rear_flags else 100),
+                        ),
+                    ),
                 ),
             )
             override_option(args, "--out", f"runs/{name}_pw{t1_pre_war_k}")
@@ -361,6 +386,7 @@ def countdown_gate(
     *,
     close_siege=False,
     require_walled_target=False,
+    rear_flags=(),
 ):
     common = ["--stage", "medieval", "--difficulty", difficulty]
     tag = size_tag(base, train_size, val_size)
@@ -383,7 +409,9 @@ def countdown_gate(
             if difficulty != "prince":
                 # S60 §3.1 recommends at least 3200 attempts for 128 king starts.
                 cd_budget = max(3840, n * 30)
-            if require_walled_target:
+            if rear_flags:
+                cd_budget = max(cd_budget, min(100000, n * REAR_SEEDS_PER_START))
+            elif require_walled_target:
                 cd_budget = max(cd_budget, n * 100)
             contact_budget = None
         elif emperor:
@@ -401,6 +429,7 @@ def countdown_gate(
         cd_flags = ["--turns-before-capture", ",".join(offsets)]
         if require_walled_target:
             cd_flags.append("--require-walled-target")
+        cd_flags.extend(rear_flags)
         pools = [(f"{tag}_{split}_cd", cd_flags)]
         if not countdown_only and (king or emperor):
             pools.append((f"{tag}_{split}_hp150", ["--max-known-hp", "150"]))
@@ -1264,7 +1293,12 @@ def main(argv=None):
         action="store_true",
         help="Filter gate_t120 countdown pools by remaining public target walls",
     )
+    add_rear_args(parser)
     opts = parse_sim_args(parser, argv)
+    if opts.preset != "gate_t120" and (
+        opts.min_rear_unit_dist is not None or opts.min_rear_unit_frac is not None
+    ):
+        parser.error("--min-rear-unit-dist requires --preset gate_t120")
     if opts.require_walled_target and opts.preset != "gate_t120":
         parser.error("--require-walled-target requires --preset gate_t120")
     if opts.difficulty is not None and opts.preset != "gate_t120":
@@ -1361,6 +1395,8 @@ def main(argv=None):
             kwargs.update(
                 ai_capital_walls=opts.v06.get("ai_capital_walls", False),
                 require_walled_target=opts.require_walled_target,
+                min_rear_unit_dist=opts.min_rear_unit_dist,
+                min_rear_unit_frac=opts.min_rear_unit_frac,
                 include_close_siege=opts.include_close_siege,
                 include_k48=opts.include_k48,
                 include_t1=opts.include_t1,
