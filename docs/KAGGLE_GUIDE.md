@@ -1,6 +1,6 @@
 # Kaggle 무료 클라우드 학습 · 대규모 검증 가이드 (docs/KAGGLE_GUIDE.md)
 
-> **최신화 기준**: `H72` (**사상 최초 `king T1` 5% 관문 돌파!! `B-15b` (`b15b_k20`) 제로샷 `king b1` `6/64 (9.4%, 생존 96.9%, 피트니스 +0.0625 > 교사 -0.0469)` + `B-15` 400시드 공식 검증(`b14_conq` `134/400, +0.240`) → `B-16` [`king T1` 128시드 정복 도전] ∥ `B-16b` [최초 `prince + --ai-capital-walls` 성벽 특훈 + `king` 교차 전이] 투입**) · `origin/main` · 2026-12-29  
+> **최신화 기준**: `H73` (**`prince+성벽` 신기록!! `B-16b` (`b16b_conq`) `7/64 (10.9%, 생존 96.9%, 피트니스 +0.0781 > 교사 +0.0469, 성벽 파괴 4승)` & `S64` "후방 9칸+ 정지 병목" 규명 → `B-17` [최초 `--require-walled-target` 순수 성벽 2단계] ∥ `B-17b` [`king` 순수 성벽 + 장거리 `k36/k48` 2단계] 투입**) · `origin/main` · 2026-12-29  
 > **목적**: CPU 병목(`VRAM 48~116 MiB`, `params 194k`)인 우리 프로젝트는 **`Gate-G` (`prince`) · `Gate-H` (`king`) · `Gate-I` (`emperor`)** 를 모두 Kaggle 무료 CPU-only(`4 vCPU`, `RAM ≤ 1.30 GB`)로 돌파했습니다. `A52`의 **`--jobs 4`** 병렬화로 풀 생성도 **~3배 단축**되었습니다.
 
 ## 0. 무브라우저 CLI 자동 실행 (`eval.kaggle_runner` · 무료, 부가 비용 0원)
@@ -17,13 +17,13 @@
      ```
 2. **자동 제출 / 상태 확인 / 자동 회수·정리 (Gemini가 `eval.gh_merge intake` / `ship --merge-pr`로 단계당 최대 2회 일괄 대행)**:
    ```powershell
-   # B-16 (b15b_k20 -> king b1 T1 + k20/pw0 80u + 128시드 king 공식 비교 + S62 64시드 성벽 해부)
-   # B-16b (b15b_k20 -> prince + --ai-capital-walls k16/k24/pw0 + T1 80u + 64시드 성벽 해부 + king 교차 전이)
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b16
-   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b16b
+   # B-17 (b16b_conq -> prince+성벽 최초 --require-walled-target 2단계 + tactical_eval + 64시드 해부 + king 전이)
+   # B-17b (b15b_k20 -> king --require-walled-target k16/k24 + 장거리 k36/k48 2단계 + 128시드 비교 + 64시드 해부)
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b17
+   .\.venv\Scripts\python.exe -m eval.kaggle_runner push --track b17b
 
    # 일괄 상태 확인·완료 시 자동 회수·PR 감사 (권한 창 최소화 1회 실행)
-   .\.venv\Scripts\python.exe -m eval.gh_merge intake --kaggle-track b16 --kaggle-track b16b --pull-complete --fetch
+   .\.venv\Scripts\python.exe -m eval.gh_merge intake --kaggle-track b17 --kaggle-track b17b --pull-complete --fetch
    ```
    > **안정성 보장 (`H65`)**: 생성되는 `script.py`는 `try ... finally: pack_outputs()`로 감싸져 있어, 후속 평가 명령에서 예기치 못한 오류가 나더라도 이미 학습된 `best_ppo.pt`와 `train.jsonl`은 항상 `.tar.gz`로 보존됩니다. `rl.eval_compare` 시드도 held-out 구간(`--seed-start 200000`)으로 고정되었습니다.
 
