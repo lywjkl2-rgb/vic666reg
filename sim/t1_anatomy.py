@@ -32,6 +32,13 @@ player's combat units within ``FRONT_RADIUS`` of one city of the enemy at the mo
 once per side that declared, with its largest value. Both are measured in the calls that complete an item, damage a
 city and start a war (the same kind of read-only wrapper as the loyalty one).
 
+S65 ``summary.march.wait`` / ``summary.march.reach`` (S64 §3.3 / §3.1 as a tool; the older keys of ``march`` are
+unchanged). ``wait``: decisions of combat units in a war while a capital of an enemy is remembered (``known_cities``)
+and one of the six move actions is legal and brings the unit closer to the nearest one; the share in which the policy
+fortified or passed, by distance. ``reach``: units that lived through a war by the smallest distance they had to such
+a capital (``unknown``: none was remembered at any time) and the share that never left the tile it appeared on. A
+unit counts as the type it appeared as.
+
 ``torch`` / ``rl`` are imported only for ``--policy checkpoint``.
 """
 
@@ -52,7 +59,9 @@ import numpy as np
 from sim.env import (
     A_BUY,
     A_DECLARE_WAR,
+    A_FORTIFY,
     A_MOVE,
+    A_PASS,
     A_PRODUCE,
     A_RANGED,
     DEFAULT_OBS_CITIES_COLUMNS,
@@ -68,13 +77,27 @@ from sim.hexgrid import DIRS, RANGED_OFFSETS, dist
 from sim.l2_runner import check_public
 from sim.replay_inspector import POLICIES, builtin_policy
 from sim.rules import DIFFICULTY_CHOICES, UNIT_CLASS_SCOUT
-from sim.world import MK_ATTACK_CITY, MK_CAPTURE_CITY, MK_MOVE, PLAYER, World
+from sim.world import (
+    MK_ATTACK_CITY,
+    MK_CAPTURE_CITY,
+    MK_CAPTURE_CIV,
+    MK_ILLEGAL,
+    MK_MOVE,
+    PLAYER,
+    World,
+)
 
 SCHEMA = "vic666reg.t1_anatomy/1"
 HORIZON = 120
 FRONT_RADIUS = 3  # S56 §2.1
 READY_UNITS, READY_RADIUS = 4, 5  # S60: combat units (no scouts) around one known city
 FAR, NEAR = 9, 3  # S56 §3.1: hexes to the nearest known city of a war enemy
+# S65, name -> smallest distance to the nearest remembered capital of a war enemy, farthest first
+WAIT_BANDS = (("16+", 16), ("9..15", 9), ("5..8", 5), ("3..4", 3))
+REACH_BANDS = (("9+", 9), ("5..8", 5), ("3..4", 3), ("0..2", 0))
+WAIT_UNITS = ("ALL", "WARRIOR", "CATAPULT", "TREBUCHET")  # ALL: every combat unit
+REACH_UNITS = ("WARRIOR", "CATAPULT", "TREBUCHET", "BATTERING_RAM", "SIEGE_TOWER")
+SIEGE_RANGED = "CATAPULT+TREBUCHET"  # the "catapults" of S64
 
 # the opt-in rules of the Kaggle tracks: B-5 .. B-9 (b1) and B-5b .. B-7b (b1 ~ b5)
 _B1: dict[str, Any] = {
@@ -129,6 +152,11 @@ LOSS_ORIGINS = (
 )
 GENERIC_NAMES = ("best_ppo", "best_conquest", "best", "latest", "last", "final")
 
+
+def _band(d: int, bands: Sequence[tuple[str, int]]) -> str | None:
+    return next((name for name, low in bands if d >= low), None)
+
+
 PolicyFn = Callable[[Mapping[str, np.ndarray]], int]
 
 
@@ -180,6 +208,9 @@ class T1Collector:
         self._target = -1  # the major an action 93 will hit
         self._buying = False
         self._attacker: str | None = None  # the unit whose action is being played
+        self.wait: dict[str, Counter[str]] = {u: Counter() for u in WAIT_UNITS}
+        self.troops: dict[int, dict[str, Any]] = {}  # unit -> what ``reach`` needs
+        self._capitals: list[tuple[int, int]] = []
         self._watch_siege()
         # a key exists while its rule is on, also in a game that never founds a city
         self.turns: Counter[str] = Counter(turns=0)
@@ -223,6 +254,71 @@ class T1Collector:
             for kc in self.w.known_cities.values()
             if kc["owner"] < self.w.n_major and (kc["owner"] in self.at_war) == war
         ]
+
+    # --------------------------------------------------------------- march
+    def _enemy_capitals(self) -> list[tuple[int, int]]:
+        """Remembered (public) capitals of the majors the player is at war with."""
+        return [
+            (kc["r"], kc["c"])
+            for kc in self.w.known_cities.values()
+            if kc["capital"] and kc["owner"] in self.at_war
+        ]
+
+    def _see_troop(self, u: dict[str, Any], r: int, c: int) -> None:
+        """S65: the unit stands (or is about to stand) on (r, c)."""
+        key = self.w.r.items[u["type"]]["key"]
+        t = self.troops.get(u["id"])
+        if t is None:
+            if key not in REACH_UNITS:
+                return
+            t = {"unit": key, "tile": (u["r"], u["c"]), "moved": False}
+            t.update(war=False, nearest=None)
+            self.troops[u["id"]] = t
+        t["moved"] |= (r, c) != t["tile"]
+        if self.at_war:
+            t["war"] = True
+            near = [dist(r, c, *p) for p in self._capitals]
+            if t["nearest"] is not None:
+                near.append(t["nearest"])
+            t["nearest"] = min(near, default=None)
+
+    def _wait(self, u: dict[str, Any], action: int) -> None:
+        """S65: could the unit have come closer to a known capital of an enemy, and did it stay instead?"""
+        w = self.w
+        capitals = self._enemy_capitals()
+        if (
+            not capitals
+            or not w.is_combat(u["type"])
+            or w.it_class[u["type"]] == UNIT_CLASS_SCOUT
+        ):
+            return
+        r, c = u["r"], u["c"]
+        d = min(dist(r, c, *p) for p in capitals)
+        band = _band(d, WAIT_BANDS)
+        if band is None or not any(
+            min(dist(r + dr, c + dc, *p) for p in capitals) < d
+            and w.move_kind(u, r + dr, c + dc) != MK_ILLEGAL
+            for dr, dc in DIRS
+        ):
+            return
+        for unit in ("ALL", w.r.items[u["type"]]["key"]):
+            if unit in self.wait:
+                self.wait[unit][f"{band}_can_approach"] += 1
+                self.wait[unit][f"{band}_waited"] += action in (A_FORTIFY, A_PASS)
+
+    def _march_result(self) -> dict[str, Any]:
+        reach: dict[str, Counter[str]] = {u: Counter() for u in REACH_UNITS}
+        for t in self.troops.values():
+            if t["war"]:
+                n = t["nearest"]
+                c = reach[t["unit"]]
+                c["war_units"] += 1
+                c["never_moved"] += not t["moved"]
+                c["unknown" if n is None else str(_band(n, REACH_BANDS))] += 1
+        return {
+            name: {u: dict(sorted(c.items())) for u, c in part.items() if c}
+            for name, part in (("wait", self.wait), ("reach", reach))
+        }
 
     # --------------------------------------------------------------- siege
     def _watch_siege(self) -> None:
@@ -350,6 +446,9 @@ class T1Collector:
             self._mark("enemy_city_sighted")
             if (rows[:, 3] >= 0.5).any():
                 self._mark("enemy_cap_sighted")
+        self._capitals = self._enemy_capitals()
+        for u in self.w.units_of(PLAYER).values():
+            self._see_troop(u, u["r"], u["c"])
         units = self._combat_units()
         self.combat_max = max(self.combat_max, len(units))
         if self.at_war:
@@ -461,10 +560,15 @@ class T1Collector:
     def _unit_action(self, u: dict[str, Any], action: int) -> None:
         w = self.w
         self._attacker = w.r.items[u["type"]]["key"]
+        self._wait(u, action)
         if A_MOVE <= action < A_MOVE + 6:
             dr, dc = DIRS[action - A_MOVE]
             r, c = u["r"] + dr, u["c"] + dc
             kind = w.move_kind(u, r, c)
+            if kind in (MK_MOVE, MK_CAPTURE_CIV, MK_CAPTURE_CITY):
+                # now: the unit may die in the same step, when the turn ends
+                self._capitals = self._enemy_capitals()
+                self._see_troop(u, r, c)
             if kind in (MK_ATTACK_CITY, MK_CAPTURE_CITY):
                 self._city_attack(w.cities[int(w.city_at[r, c])])
             elif (
@@ -607,6 +711,7 @@ class T1Collector:
                 },
                 "walls_broken": self.walls_broken,
             },
+            "march": self._march_result(),
             "war_start_units": {k: list(v) for k, v in self.war_start.items()},
             "turn_counts": {k: int(t[k]) for k in sorted(t)},
             # None: the rule is off
@@ -804,6 +909,46 @@ def _siege(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _march_summary(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S65: waiting by distance and the smallest distance reached; ``None`` rates without a decision / unit."""
+    n: dict[str, dict[str, Counter[str]]] = {"wait": {}, "reach": {}}
+    for g in games:
+        for part, by_unit in n.items():
+            for unit, c in g["march"][part].items():
+                names = (
+                    (unit, SIEGE_RANGED)
+                    if unit in ("CATAPULT", "TREBUCHET")
+                    else (unit,)
+                )
+                for name in names:
+                    by_unit.setdefault(name, Counter()).update(c)
+    none: Counter[str] = Counter()
+    wait: dict[str, Any] = {}
+    for unit in (*WAIT_UNITS, SIEGE_RANGED):
+        c = n["wait"].get(unit, none)
+        wait[unit] = {
+            band: {
+                "can_approach_decisions": c[f"{band}_can_approach"],
+                "waited": c[f"{band}_waited"],
+                "wait_rate": _rate(c[f"{band}_waited"], c[f"{band}_can_approach"]),
+            }
+            for band, _ in reversed(WAIT_BANDS)
+        }
+    reach: dict[str, Any] = {}
+    for unit in (*REACH_UNITS, SIEGE_RANGED):
+        c = n["reach"].get(unit, none)
+        reach[unit] = {
+            "war_units": c["war_units"],
+            "min_distance": {
+                band: c[band]
+                for band in (*(b for b, _ in reversed(REACH_BANDS)), "unknown")
+            },
+            "never_moved": c["never_moved"],
+            "never_moved_rate": _rate(c["never_moved"], c["war_units"]),
+        }
+    return {"wait": wait, "reach": reach}
+
+
 def _war_start(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """S62: troops at the enemy city when a war began, one value per game and declaring side."""
     out: dict[str, Any] = {"radius": FRONT_RADIUS}
@@ -879,7 +1024,8 @@ def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             f"{band}_{way}": _rate(c[f"{band}_{way}"], c[f"{band}_moves"])
             for band in ("far", "near")
             for way in ("toward", "away")
-        },
+        }
+        | _march_summary(games),
         "friend_or_foe": {
             "city_state_share_of_foreign_rows": _rate(
                 c["city_state_rows"], c["foreign_rows"]
@@ -954,6 +1100,7 @@ def paired(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any] |
         "peace_count",
         "peace_refusals",
         "pre_war",  # not in reports written before S60
+        "march",  # not before S65
         "siege",  # these two: not before S62
         "war_start_units",
     }
@@ -1186,6 +1333,31 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
 
         return cell
 
+    def wait(unit: str) -> Callable[[Mapping[str, Any]], str]:
+        def cell(s: Mapping[str, Any]) -> str:
+            # reports written before S65 have neither this section nor the next one
+            bands = s["march"].get("wait", {}).get(unit)
+            if bands is None:
+                return "—"
+            return " / ".join(
+                f"{pct(b['wait_rate'])} ({b['can_approach_decisions']})"
+                for b in bands.values()
+            )
+
+        return cell
+
+    def reach(unit: str) -> Callable[[Mapping[str, Any]], str]:
+        def cell(s: Mapping[str, Any]) -> str:
+            x = s["march"].get("reach", {}).get(unit)
+            if x is None or not x["war_units"]:
+                return "—"
+            return (
+                f"{' / '.join(str(v) for v in x['min_distance'].values())} · "
+                f"{pct(x['never_moved_rate'])} ({x['never_moved']}/{x['war_units']}기)"
+            )
+
+        return cell
+
     rows: list[tuple[str, Callable[[Mapping[str, Any]], str]]] = [
         (
             "승 / 시간 종료 / 패",
@@ -1257,6 +1429,29 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
                 ),
             )
             for band, name in (("far", f"{FAR}칸 이상"), ("near", f"{NEAR}칸 이내"))
+        ),
+        *(
+            (
+                f"접근 가능한데 대기 (결정 수), 적 수도까지 3~4 / 5~8 / 9~15 / 16칸 이상: {name}",
+                wait(unit),
+            )
+            for unit, name in (
+                ("ALL", "전체 전투 유닛"),
+                ("WARRIOR", "전사"),
+                (SIEGE_RANGED, "투석기·트레뷰셋"),
+            )
+        ),
+        *(
+            (
+                f"적 수도까지 최소 거리 2칸 이하 / 3~4 / 5~8 / 9칸 이상 / 수도 모름 · 미이동: {name}",
+                reach(unit),
+            )
+            for unit, name in (
+                ("WARRIOR", "전사"),
+                (SIEGE_RANGED, "투석기·트레뷰셋"),
+                ("BATTERING_RAM", "망치"),
+                ("SIEGE_TOWER", "공성탑"),
+            )
         ),
         ("외국 유닛 중 도시국가", ff("city_state_share_of_foreign_rows")),
         ("전쟁 중 비전쟁 유닛만 보임", ff("war_only_neutral_units")),
