@@ -28,16 +28,7 @@ from tests.sim.test_s52_weariness_cap_and_countdown import LOYAL, _conquer
 PRE_S53 = "a01fd9e7b260ba9c53fb5149"
 DEFAULT_ARGV = ["--stage", "medieval", "--difficulty", "prince", "--policy", "conquest"]
 DEFAULT_ARGV += ["--seed", "0", "--max-turns", "30"]
-RULES = [
-    "--ai-noncapital-walls",
-    "--continue-after-capital",
-    "--conquest-edge-fixes",
-    "--rome-capture-effects",
-    "--peace-treaty",
-    "--loyalty",
-    "--amenities",
-    "--war-weariness",
-]
+RULES = [f"--{k.replace('_', '-')}" for k, v in V06_DEFAULTS.items() if v is False]
 ALL_ARGV = ["--stage", "medieval", "--difficulty", "prince", "--policy", "conquest"]
 ALL_ARGV += ["--seed", "3", *RULES, "--victory-capitals", "2"]
 ALL_ARGV += ["--timeout-reward-mode", "yield_gap", "--obs-cities-columns", "20"]

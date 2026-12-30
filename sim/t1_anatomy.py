@@ -161,6 +161,7 @@ ABLATION_RULES = (
     "ai_noncapital_walls",
     "ai_capital_walls",
     "siege_no_move_and_fire",
+    "ai_capital_wall_overflow_cap",
 )
 SIEGE_UNITS = (  # S62: always listed, also with 0 units
     "CATAPULT",
