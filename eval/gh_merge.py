@@ -330,8 +330,11 @@ def wait_for_pr_ci(
     poll_seconds: int = 15,
     timeout_seconds: int = 1800,
     require_ci: bool = True,
+    no_ci_timeout_seconds: int = 180,
 ) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout_seconds
+    start = time.monotonic()
+    deadline = start + timeout_seconds
+    no_ci_deadline = start + min(timeout_seconds, no_ci_timeout_seconds)
     while True:
         pr = fetch_pr_details(repo, [number])[0]
         ci_state, _ = summarize_ci_checks(pr.get("statusCheckRollup"))
@@ -339,7 +342,10 @@ def wait_for_pr_ci(
         waiting_ci = ci_state == "pending" or (require_ci and ci_state == "none")
         if not waiting_ci and mergeable != "UNKNOWN":
             return pr
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if require_ci and ci_state == "none" and now >= no_ci_deadline:
+            return pr
+        if now >= deadline:
             return pr
         time.sleep(max(1, poll_seconds))
 
@@ -602,39 +608,64 @@ def cmd_ship(args: argparse.Namespace) -> int:
             return res.returncode or 1
         print(f"[OK] {step_name}", flush=True)
 
-    pr_res = _run_cmd(
+    existing_pr = _run_cmd(
         [
             "gh",
             "pr",
-            "create",
+            "list",
             "--repo",
             args.repo,
-            "--base",
-            "main",
+            "--state",
+            "open",
             "--head",
             args.branch,
-            "--title",
-            args.title,
-            "--body-file",
-            str(body_file),
+            "--json",
+            "number,url",
         ],
         check=False,
     )
-    if pr_res.returncode != 0:
-        print(
-            f"[SHIP FAILED] gh pr create: {(pr_res.stderr or pr_res.stdout).strip()}",
-            file=sys.stderr,
+    existing_rows = (
+        json.loads(existing_pr.stdout or "[]") if existing_pr.returncode == 0 else []
+    )
+    if existing_rows:
+        pr_num = int(existing_rows[0]["number"])
+        pr_url = str(existing_rows[0].get("url", ""))
+        print(f"[PR REUSED] #{pr_num}: {pr_url}", flush=True)
+    else:
+        pr_res = _run_cmd(
+            [
+                "gh",
+                "pr",
+                "create",
+                "--repo",
+                args.repo,
+                "--base",
+                "main",
+                "--head",
+                args.branch,
+                "--title",
+                args.title,
+                "--body-file",
+                str(body_file),
+            ],
+            check=False,
         )
-        return pr_res.returncode or 1
-    pr_url = pr_res.stdout.strip()
-    m = re.search(r"/pull/(\d+)", pr_url)
-    if not m:
-        print(
-            f"[SHIP FAILED] could not parse PR number from: {pr_url!r}", file=sys.stderr
-        )
-        return 1
-    pr_num = int(m.group(1))
-    print(f"[PR CREATED] #{pr_num}: {pr_url}", flush=True)
+        if pr_res.returncode != 0:
+            print(
+                f"[SHIP FAILED] gh pr create: {(pr_res.stderr or pr_res.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return pr_res.returncode or 1
+        pr_url = pr_res.stdout.strip()
+        m = re.search(r"/pull/(\d+)", pr_url)
+        if not m:
+            print(
+                f"[SHIP FAILED] could not parse PR number from: {pr_url!r}",
+                file=sys.stderr,
+            )
+            return 1
+        pr_num = int(m.group(1))
+        print(f"[PR CREATED] #{pr_num}: {pr_url}", flush=True)
 
     # P0-3 (H75): Wait for and verify CI on the H* PR itself before merging or launching Kaggle.
     if not getattr(args, "no_wait_self_ci", False):

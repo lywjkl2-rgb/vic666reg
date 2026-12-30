@@ -281,3 +281,16 @@ def test_p03_require_ci_blocks_missing_checks_and_waits_until_registered() -> No
         )
     ok_fin, verdict_fin, _ = gh_merge.evaluate_pr_readiness(final_pr, require_ci=True)
     assert ok_fin and verdict_fin == "✅ 통과"
+
+
+def test_ci_workflow_yaml_parses_cleanly() -> None:
+    """Prevent invalid GitHub Actions YAML from silently yielding 0 CI checks."""
+    from pathlib import Path
+
+    yaml = pytest.importorskip("yaml")
+    wf_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+    parsed = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    assert isinstance(parsed, dict)
+    assert {"detect-changes", "lint-and-eval", "sim-l1", "rl-l1"} <= set(
+        parsed.get("jobs", {})
+    )

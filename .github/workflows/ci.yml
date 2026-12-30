@@ -121,7 +121,8 @@ jobs:
 
       - name: Docs-only fast pass notice
         if: needs.detect-changes.outputs.docs_only == 'true'
-        run: echo "Docs-only PR (non-CONTRACT): ownership and forbidden-file checks passed."
+        run: |
+          echo "Docs-only PR (non-CONTRACT): ownership and forbidden-file checks passed."
 
   sim-l1:
     name: Simulator L1 (fast)
