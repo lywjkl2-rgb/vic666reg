@@ -43,6 +43,15 @@ fortified or passed, by distance. ``reach``: units that lived through a war by t
 a capital (``unknown``: none was remembered at any time) and the share that never left the tile it appeared on. A
 unit counts as the type it appeared as.
 
+S68 ``summary.march.siege_diag``: why do CATAPULT / TREBUCHET / BATTERING_RAM / SIEGE_TOWER not arrive? Every decision
+of such a unit in a war is counted by its distance to the nearest remembered capital of an enemy, by the way there and
+by the action. The way (``DIAG_WAYS``): ``open`` = a move that brings the unit closer is legal; ``own_blocked`` = none
+is, and at least one closer tile would be legal without the player's own unit on it; ``low_mp`` = none is, a closer
+tile costs more than the movement left; ``closed`` = terrain, borders, foreign units or cities. Rates over the
+approach use the decisions at 3 hexes or more. ``summary.ai_capital_walls``: the turns in which the original capitals
+of the major AIs start and finish Ancient Walls. That is hidden from the player; it only describes the rule and is
+never part of ``obs``.
+
 ``torch`` / ``rl`` are imported only for ``--policy checkpoint``.
 """
 
@@ -87,6 +96,7 @@ from sim.replay_inspector import POLICIES, builtin_policy
 from sim.rules import DIFFICULTY_CHOICES, UNIT_CLASS_SCOUT
 from sim.world import (
     MK_ATTACK_CITY,
+    MK_ATTACK_UNIT,
     MK_CAPTURE_CITY,
     MK_CAPTURE_CIV,
     MK_ILLEGAL,
@@ -107,6 +117,22 @@ REACH_ORDER = (*(name for name, _ in reversed(REACH_BANDS)), "unknown")
 WAIT_UNITS = ("ALL", "WARRIOR", "CATAPULT", "TREBUCHET")  # ALL: every combat unit
 REACH_UNITS = ("WARRIOR", "CATAPULT", "TREBUCHET", "BATTERING_RAM", "SIEGE_TOWER")
 SIEGE_RANGED = "CATAPULT+TREBUCHET"  # the "catapults" of S64
+# S68
+DIAG_UNITS = ("CATAPULT", "TREBUCHET", "BATTERING_RAM", "SIEGE_TOWER")
+DIAG_BANDS = (*WAIT_BANDS, ("0..2", 0))
+DIAG_WAYS = ("open", "own_blocked", "low_mp", "closed")
+DIAG_ACTIONS = (
+    "MOVE_TOWARD",
+    "MOVE_SAME",
+    "MOVE_AWAY",
+    "ATTACK",
+    "FORTIFY",
+    "PASS",
+    "OTHER",
+)
+NO_TARGET = "no_target"  # no capital of an enemy is remembered: a move has no direction
+NEVER_MOVED = ("could_approach", "own_blocked", NO_TARGET, "no_decision", "other")
+FRONT_BAND = 4  # hexes to the capital: the unit had arrived at the front
 
 # the opt-in rules of the Kaggle tracks: B-5 .. B-9 (b1) and B-5b .. B-7b (b1 ~ b5)
 _B1: dict[str, Any] = {
@@ -221,7 +247,10 @@ class T1Collector:
         self.wait: dict[str, Counter[str]] = {u: Counter() for u in WAIT_UNITS}
         self.troops: dict[int, dict[str, Any]] = {}  # unit -> what ``reach`` needs
         self._capitals: list[tuple[int, int]] = []
+        self.diag: dict[str, dict[str, Counter[str]]] = {}
+        self.ai_walls: dict[int, dict[str, float]] = {}  # AI capital -> turns
         self._watch_siege()
+        self._watch_ai_walls()
         # a key exists while its rule is on, also in a game that never founds a city
         self.turns: Counter[str] = Counter(turns=0)
         if w.amenities:
@@ -282,12 +311,13 @@ class T1Collector:
             if key not in REACH_UNITS:
                 return
             t = {"unit": key, "tile": (u["r"], u["c"]), "moved": False}
-            t.update(war=False, nearest=None)
+            t.update(war=False, nearest=None, last=None, ways=set())
             self.troops[u["id"]] = t
         t["moved"] |= (r, c) != t["tile"]
         if self.at_war:
             t["war"] = True
             near = [dist(r, c, *p) for p in self._capitals]
+            t["last"] = min(near, default=None)
             if t["nearest"] is not None:
                 near.append(t["nearest"])
             t["nearest"] = min(near, default=None)
@@ -328,6 +358,184 @@ class T1Collector:
         return {
             name: {u: dict(sorted(c.items())) for u, c in part.items() if c}
             for name, part in (("wait", self.wait), ("reach", reach))
+        }
+
+    # ------------------------------------------------- S68: siege units on the march
+    def _diag(self, unit: str, part: str) -> Counter[str]:
+        return self.diag.setdefault(unit, {}).setdefault(part, Counter())
+
+    def _way(self, u: dict[str, Any], r: int, c: int) -> str:
+        """Why can (or can't) ``u`` step on the neighbouring tile (r, c)? One of ``DIAG_WAYS``."""
+        w = self.w
+        if w.move_kind(u, r, c) != MK_ILLEGAL:
+            return "open"
+        if not w.grid.onmap[r, c] or not w.passable[w.terrain[r, c]]:
+            return "closed"
+        mid, city, to = int(w.mil[r, c]), int(w.city_at[r, c]), int(w.tile_owner[r, c])
+        if (
+            (mid >= 0 and w.units[mid]["owner"] != PLAYER)
+            or (city >= 0 and w.cities[city]["owner"] != PLAYER)
+            or (int(w.civ[r, c]) >= 0 and w.units[int(w.civ[r, c])]["owner"] != PLAYER)
+            or (1 <= to < w.n_major and not w.hostile(PLAYER, to))
+        ):
+            return "closed"
+        if u["mp"] < w.it_moves[u["type"]] and u["mp"] < w.move_cost(r, c):
+            return "low_mp"
+        return "own_blocked" if mid >= 0 else "closed"
+
+    def _siege_seen(self, obs: Mapping[str, np.ndarray]) -> None:
+        """What the observation shows in the decision of a siege unit in a war."""
+        w, u = self.w, self.w.units[self.env.active_unit]
+        key = w.r.items[u["type"]]["key"]
+        if key not in DIAG_UNITS or not self.at_war:
+            return
+        row = obs["units"][0]
+        hot = np.zeros(7)
+        hot[w.it_class[u["type"]]] = 1.0
+        cities = obs["cities"][obs["cities_mask"]]
+        shown = {
+            (u["r"] + dr, u["c"] + dc)
+            for dr, dc in np.rint(cities[:, 4:6] * 16.0).astype(int).tolist()
+        }
+        near = min(
+            self._capitals, key=lambda p: (dist(u["r"], u["c"], *p), p), default=None
+        )
+        c = self._diag(key, "obs")
+        c["decisions"] += 1
+        c["active_row"] += bool(
+            obs["units_mask"][0]
+            and row[0] == 1.0
+            and row[1] == 1.0
+            and not row[9:11].any()
+            and (row[2:9] == hot).all()
+        )
+        c["capital_known"] += near is not None
+        c["capital_shown"] += near in shown
+        c["city_shown"] += any(p in shown for p in self._known(True))
+
+    def _siege_decision(self, u: dict[str, Any], action: int) -> None:
+        w, key = self.w, self.w.r.items[u["type"]]["key"]
+        if key not in DIAG_UNITS or not self.at_war:
+            return
+        r, c = u["r"], u["c"]
+        capitals = self._enemy_capitals()
+
+        def far(r: int, c: int) -> int:
+            return min(dist(r, c, *p) for p in capitals)
+
+        name = {A_FORTIFY: "FORTIFY", A_PASS: "PASS"}.get(action, "OTHER")
+        if A_RANGED <= action < A_RANGED + 18:
+            name = "ATTACK"
+        elif A_MOVE <= action < A_MOVE + 6:
+            dr, dc = DIRS[action - A_MOVE]
+            if w.move_kind(u, r + dr, c + dc) in (MK_ATTACK_CITY, MK_ATTACK_UNIT):
+                name = "ATTACK"
+            elif capitals:
+                x = far(r + dr, c + dc) - far(r, c)
+                name = f"MOVE_{'TOWARD' if x < 0 else 'AWAY' if x > 0 else 'SAME'}"
+            else:
+                name = "MOVE"
+        if not capitals:
+            band = way = NO_TARGET
+        else:
+            d = far(r, c)
+            band = str(_band(d, DIAG_BANDS))
+            tiles = [(r + dr, c + dc) for dr, dc in DIRS]
+            ways = {t: self._way(u, *t) for t in tiles if far(*t) < d}
+            way = next((x for x in DIAG_WAYS if x in ways.values()), "closed")
+            if way == "own_blocked" and band != "0..2":
+                for (tr, tc), x in ways.items():
+                    if x == way:
+                        other = w.units[int(w.mil[tr, tc])]["type"]
+                        self._diag(key, "blockers")[w.r.items[other]["key"]] += 1
+        self._diag(key, "decisions")[f"{band}|{way}|{name}"] += 1
+        if u["id"] in self.troops:
+            self.troops[u["id"]]["ways"].add("near" if band == "0..2" else way)
+
+    def _siege_units(self) -> None:
+        """The units of ``reach``: lost where, and why some of them never left their first tile."""
+        for uid, t in self.troops.items():
+            if not t["war"] or t["unit"] not in DIAG_UNITS:
+                continue
+            c, n = self._diag(t["unit"], "fate"), t["nearest"]
+            front = "after" if n is not None and n <= FRONT_BAND else "before"
+            c["war_units"] += 1
+            c["reached_front"] += front == "after"
+            if uid not in self.w.units:
+                last = t["last"]
+                c[f"lost_{front}_front"] += 1
+                c[
+                    f"lost_at_{'unknown' if last is None else _band(last, REACH_BANDS)}"
+                ] += 1
+            if not t["moved"]:
+                ways = t["ways"]
+                why = (
+                    "could_approach"
+                    if "open" in ways
+                    else "own_blocked"
+                    if "own_blocked" in ways
+                    else "no_decision"
+                    if not ways
+                    else NO_TARGET
+                    if ways == {NO_TARGET}
+                    else "other"
+                )
+                c[f"never_moved_{why}"] += 1
+
+    # ------------------------------------------------------- S68: walls of the AI capitals
+    def _watch_ai_walls(self) -> None:
+        """The turns in which an AI's original capital works on Ancient Walls; the call is passed on unchanged."""
+        w = self.w
+        turn = w._city_turn
+
+        def city_turn(city: dict[str, Any], y: dict[str, float]) -> None:
+            if (
+                not 1 <= city["owner"] < w.n_major
+                or not city["capital"]
+                or not city["orig_capital"]
+                or city["walls"]
+            ):
+                turn(city, y)
+                return
+            if city["prod"] == w.WALLS:
+                rec = self.ai_walls.setdefault(city["id"], {"start": int(w.turn)})
+                rec.setdefault("production", round(float(y["prod"]), 2))
+            turn(city, y)
+            if city["walls"]:
+                rec = self.ai_walls[city["id"]]
+                rec["done"] = int(w.turn)
+                rec["strength"] = float(w.city_strength(city))
+
+        w._city_turn = city_turn  # type: ignore[method-assign]
+
+    def _ai_walls_result(self) -> dict[str, Any]:
+        w = self.w
+        recs = list(self.ai_walls.values())
+        done = [x for x in recs if "done" in x]
+        held = {
+            ct["orig_owner"]
+            for ct in w.cities.values()
+            if ct["orig_capital"] and ct["owner"] == ct["orig_owner"]
+        }
+        walled = {
+            w.cities[cid]["orig_owner"]
+            for cid, x in self.ai_walls.items()
+            if "done" in x and cid in w.cities
+        }
+        gone = sum(
+            "done" in x and cid not in w.cities for cid, x in self.ai_walls.items()
+        )
+        majors = set(range(1, w.n_major))
+        return {
+            "capitals": len(majors),
+            "start_turns": sorted(int(x["start"]) for x in recs),
+            "done_turns": sorted(int(x["done"]) for x in done),
+            "build_turns": sorted(int(x["done"] - x["start"]) + 1 for x in done),
+            "production_at_start": sorted(x["production"] for x in recs),
+            "city_strength": sorted(x["strength"] for x in done),
+            # no walls until the end: the capital still stood / had fallen
+            "unwalled_standing": len((majors & held) - walled),
+            "unwalled_lost": len(majors - held - walled) - gone,
         }
 
     # --------------------------------------------------------------- siege
@@ -471,6 +679,7 @@ class T1Collector:
                     self.front = max(self.front, n)
         if self.env.phase == PH_UNIT:
             self._friend_or_foe(obs, rows)
+            self._siege_seen(obs)
 
     def _friend_or_foe(self, obs: Mapping[str, np.ndarray], majors: np.ndarray) -> None:
         """S56 §4.1. The situation is the same for 16 and 18 / 20 columns; ``*_unresolved`` counts the decisions in
@@ -571,6 +780,7 @@ class T1Collector:
         w = self.w
         self._attacker = w.r.items[u["type"]]["key"]
         self._wait(u, action)
+        self._siege_decision(u, action)
         if A_MOVE <= action < A_MOVE + 6:
             dr, dc = DIRS[action - A_MOVE]
             r, c = u["r"] + dr, u["c"] + dc
@@ -672,6 +882,7 @@ class T1Collector:
     def result(self, seed: int, info: Mapping[str, Any]) -> dict[str, Any]:
         w, c, t = self.w, self.c, self.turns
         m = info["episode_metrics"]
+        self._siege_units()
         won = bool(m["won"])
         outcome = "win" if won else "loss" if self.env.terminated else "timeout"
         captured = int(m["captured_enemy_cities"])
@@ -722,6 +933,11 @@ class T1Collector:
                 "walls_broken": self.walls_broken,
             },
             "march": self._march_result(),
+            "siege_diag": {
+                unit: {part: dict(sorted(n.items())) for part, n in sorted(x.items())}
+                for unit, x in sorted(self.diag.items())
+            },
+            "ai_walls": self._ai_walls_result(),
             "war_start_units": {k: list(v) for k, v in self.war_start.items()},
             "turn_counts": {k: int(t[k]) for k in sorted(t)},
             # None: the rule is off
@@ -956,6 +1172,114 @@ def _march_summary(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"wait": wait, "reach": reach}
 
 
+def _siege_diag(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S68: what siege units did on the way to the capital, what the observation showed, where they were lost."""
+    total: dict[str, dict[str, Counter[str]]] = {}
+    for g in games:
+        for unit, parts in g.get("siege_diag", {}).items():
+            names = [unit, "ALL"]
+            names += [SIEGE_RANGED] if unit in ("CATAPULT", "TREBUCHET") else []
+            for name in names:
+                for part, n in parts.items():
+                    total.setdefault(name, {}).setdefault(part, Counter()).update(n)
+    out: dict[str, Any] = {}
+    for unit in ("ALL", *DIAG_UNITS, SIEGE_RANGED):
+        x = total.get(unit, {})
+        none: Counter[str] = Counter()
+        seen, units, blockers = (x.get(k, none) for k in ("obs", "fate", "blockers"))
+        # band -> way -> action
+        n: dict[str, dict[str, Counter[str]]] = {
+            band: {way: Counter() for way in DIAG_WAYS} for band, _ in DIAG_BANDS
+        }
+        blind: Counter[str] = Counter()
+        for key, k in x.get("decisions", none).items():
+            band, way, action = key.split("|")
+            (blind if band == NO_TARGET else n[band][way])[action] += k
+
+        def part(bands: Sequence[str], n: Any = n) -> dict[str, Any]:
+            ways = {w: sum((n[b][w] for b in bands), Counter[str]()) for w in DIAG_WAYS}
+            actions = sum(ways.values(), Counter[str]())
+            all_, open_ = actions.total(), ways["open"]
+            return {
+                "decisions": all_,
+                "actions": {a: _rate(actions[a], all_) for a in DIAG_ACTIONS},
+                "way": {w: _rate(c.total(), all_) for w, c in ways.items()},
+                "toward_blocked_rate": _rate(ways["own_blocked"].total(), all_),
+                "open_decisions": open_.total(),
+                "open_actions": {
+                    a: _rate(open_[a], open_.total()) for a in DIAG_ACTIONS
+                },
+                "own_blocked_actions": {
+                    a: _rate(ways["own_blocked"][a], ways["own_blocked"].total())
+                    for a in DIAG_ACTIONS
+                },
+            }
+
+        near_first = [band for band, _ in reversed(DIAG_BANDS)]
+        lost = units["lost_before_front"] + units["lost_after_front"]
+        out[unit] = {
+            "war_decisions": seen["decisions"],
+            "march": part([b for b in near_first if b != "0..2"]),
+            "bands": {b: part([b]) for b in near_first},
+            NO_TARGET: {
+                "decisions": blind.total(),
+                "actions": dict(sorted(blind.items())),
+            },
+            "blockers": dict(sorted(blockers.items())),
+            "obs": {
+                "active_row_rate": _rate(seen["active_row"], seen["decisions"]),
+                "capital_known_rate": _rate(seen["capital_known"], seen["decisions"]),
+                "target_city_in_obs_rate": _rate(seen["city_shown"], seen["decisions"]),
+                "target_capital_in_obs_rate": _rate(
+                    seen["capital_shown"], seen["decisions"]
+                ),
+                "known_capital_in_obs_rate": _rate(
+                    seen["capital_shown"], seen["capital_known"]
+                ),
+            },
+            "fate": {
+                "war_units": units["war_units"],
+                "reached_front": units["reached_front"],
+                "lost": lost,
+                "lost_before_front": units["lost_before_front"],
+                "lost_after_front": units["lost_after_front"],
+                "lost_at": {b: units[f"lost_at_{b}"] for b in REACH_ORDER},
+                "never_moved": {k: units[f"never_moved_{k}"] for k in NEVER_MOVED},
+            },
+        }
+    return out
+
+
+def _ai_walls(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S68: Ancient Walls of the original capitals of the major AIs."""
+    rows = [g["ai_walls"] for g in games]
+
+    def turns(key: str) -> dict[str, Any]:
+        v = [x for r in rows for x in r[key]]
+        p90 = round(float(np.percentile(v, 90)), 2) if v else None
+        return {**_dist(v), "p90": p90}
+
+    n, done = sum(r["capitals"] for r in rows), turns("done_turns")
+    standing = sum(r["unwalled_standing"] for r in rows)
+    return {
+        "capitals": n,
+        "completed": done["n"],
+        "completion_rate": _rate(done["n"], n),
+        "unwalled_standing": standing,
+        "unwalled_lost": sum(r["unwalled_lost"] for r in rows),
+        **{
+            k: turns(k)
+            for k in (
+                "start_turns",
+                "done_turns",
+                "build_turns",
+                "production_at_start",
+                "city_strength",
+            )
+        },
+    }
+
+
 def _war_start(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """S62: troops at the enemy city when a war began, one value per game and declaring side."""
     out: dict[str, Any] = {"radius": FRONT_RADIUS}
@@ -1032,7 +1356,8 @@ def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             for band in ("far", "near")
             for way in ("toward", "away")
         }
-        | _march_summary(games),
+        | _march_summary(games)
+        | {"siege_diag": _siege_diag(games)},
         "friend_or_foe": {
             "city_state_share_of_foreign_rows": _rate(
                 c["city_state_rows"], c["foreign_rows"]
@@ -1063,6 +1388,7 @@ def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "pre_war": _pre_war(games),
         "siege": _siege(games),
         "war_start": _war_start(games),
+        "ai_capital_walls": _ai_walls(games),
         "friction": {
             "loyalty_cities_lost": total("loyalty_cities_lost"),
             **_loyalty_losses(games),
@@ -1110,6 +1436,8 @@ def paired(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any] |
         "march",  # not before S65
         "siege",  # these two: not before S62
         "war_start_units",
+        "siege_diag",  # these two: not before S68
+        "ai_walls",
     }
     same = sum(
         all(x[key] == y[key] for key in x if key not in only_rule)
@@ -1388,6 +1716,48 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
 
         return cell
 
+    def diag(
+        unit: str, cell: Callable[[Mapping[str, Any]], str]
+    ) -> Callable[[Mapping[str, Any]], str]:
+        def text(s: Mapping[str, Any]) -> str:
+            # reports written before S68 have neither this section nor the walls of the AI
+            x = s["march"].get("siege_diag", {}).get(unit)
+            return "—" if x is None or not x["fate"]["war_units"] else cell(x)
+
+        return text
+
+    def way(x: Mapping[str, Any]) -> str:
+        m = x["march"]
+        return (
+            " / ".join(pct(m["way"][k]) for k in DIAG_WAYS) + f" ({m['decisions']}회)"
+        )
+
+    def choice(x: Mapping[str, Any]) -> str:
+        m = x["march"]
+        a = " / ".join(pct(m["open_actions"][k]) for k in DIAG_ACTIONS)
+        return f"{a} ({m['open_decisions']}회)"
+
+    def shown(x: Mapping[str, Any]) -> str:
+        keys = ("active_row", "target_city_in_obs", "target_capital_in_obs")
+        return " / ".join(pct(x["obs"][f"{k}_rate"]) for k in keys)
+
+    def fate(x: Mapping[str, Any]) -> str:
+        u = x["fate"]
+        return (
+            f"{u['reached_front']} / {u['lost_before_front']} / {u['lost_after_front']} / "
+            f"{u['lost_at']['9+']} ({u['war_units']}기)"
+        )
+
+    def ai_walls(s: Mapping[str, Any]) -> str:
+        x = s.get("ai_capital_walls")
+        if x is None or not x["completed"]:
+            return "—"
+        t = x["done_turns"]
+        return (
+            f"{x['completed']}/{x['capitals']} ({pct(x['completion_rate'])}), "
+            f"T{t['min']} / T{num(t['median'])} / T{num(t['p90'])}"
+        )
+
     rows: list[tuple[str, Callable[[Mapping[str, Any]], str]]] = [
         (
             "승 / 시간 종료 / 패",
@@ -1483,6 +1853,29 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
                 ("SIEGE_TOWER", "공성탑"),
             )
         ),
+        *(
+            (f"{name}, {what}", diag(unit, cell))
+            for unit, name in (
+                (SIEGE_RANGED, "투석기·트레뷰셋"),
+                ("BATTERING_RAM", "망치"),
+            )
+            for what, cell in (
+                (
+                    "수도 3칸 이상에서 접근로: 열림 / 아군 길막 / 이동력 부족 / 지형 등",
+                    way,
+                ),
+                (
+                    "접근로가 열렸을 때: 접근 / 옆걸음 / 후퇴 / 공격 / 요새화 / 패스 / 기타",
+                    choice,
+                ),
+                ("관측에 보임: 활성 유닛 행 / 적 도시 / 적 수도", shown),
+                (
+                    "전방(4칸 이내) 도달 / 도달 전 손실 / 도달 후 손실 / 9칸 이상에서 손실",
+                    fate,
+                ),
+            )
+        ),
+        ("AI 원래 수도 고대 성벽 완성: 비율, 최소 / 중앙 / p90", ai_walls),
         ("외국 유닛 중 도시국가", ff("city_state_share_of_foreign_rows")),
         ("전쟁 중 비전쟁 유닛만 보임", ff("war_only_neutral_units")),
         ("전쟁 중 아는 도시가 모두 비상대", ff("war_only_neutral_cities")),

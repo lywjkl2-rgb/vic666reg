@@ -344,7 +344,11 @@ def test_reports_written_before_s65(
     report: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     old = copy.deepcopy(report)
-    assert set(old["summary"]["march"]) == OLD_KEYS | {"wait", "reach"}
+    assert set(old["summary"]["march"]) == OLD_KEYS | {
+        "wait",
+        "reach",
+        "siege_diag",  # S68
+    }
     del old["summary"]["march"]["wait"], old["summary"]["march"]["reach"]
     for g in old["games"]:
         del g["march"]
