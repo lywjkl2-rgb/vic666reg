@@ -52,6 +52,7 @@ def parse_sim_args(parser, argv=None):
     group.add_argument("--rome-capture-effects", action="store_true")
     group.add_argument("--ai-noncapital-walls", action="store_true")
     group.add_argument("--ai-capital-walls", action="store_true")
+    group.add_argument("--siege-no-move-and-fire", action="store_true")
     group.add_argument("--continue-after-capital", action="store_true")
     group.add_argument("--victory-capitals", choices=("all", *map(str, range(1, 8))))
     group.add_argument("--timeout-reward-mode", choices=TIMEOUT_REWARD_MODES)
@@ -125,9 +126,18 @@ def v06_overrides(options):
 
 
 def check_capital_walls(pool, expected):
+    """Keep the A63 walls-only check for callers without a siege setting."""
+    check_pool_rules(pool, expected, None)
+
+
+def check_pool_rules(pool, ai_capital_walls, siege_no_move_and_fire):
     for snap in pool:
-        if snap["config"].get("ai_capital_walls", False) != expected:
-            raise ValueError("Relay pool ai_capital_walls does not match CLI")
+        for key, expected in (
+            ("ai_capital_walls", ai_capital_walls),
+            ("siege_no_move_and_fire", siege_no_move_and_fire),
+        ):
+            if expected is not None and snap["config"].get(key, False) != expected:
+                raise ValueError(f"Relay pool {key} does not match CLI")
 
 
 def parse_relay_pools(relay_pool):
