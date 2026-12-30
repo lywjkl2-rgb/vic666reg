@@ -16,6 +16,10 @@ S59: a column is headed by ``--label``, else by the checkpoint name, with its fo
 ``ai_noncapital_walls`` belongs to ``b5``. ``--rules-on`` / ``--rules-off`` switch single rules on top of the preset
 (factor ablation).
 
+S67: ``--obs-units-layout`` / ``--obs-cities-layout`` choose the row layouts a built-in policy sees. The scripted
+policies read those rows, so the layout changes their games: compare with ``rl.eval_compare`` (its baselines see
+``legacy``) only with the same layouts. A checkpoint always plays with its own; another one is refused.
+
 Public information: the policy receives ``obs`` and nothing else. The simulator state is read only to score the game
 after the fact; it is never written, no random number is drawn (``state_hash()`` with and without the collector is the
 same, see tests/sim/test_s58_t1_anatomy.py). The JSON holds counts, turns and rates, no positions and no ids of civs.
@@ -65,9 +69,13 @@ from sim.env import (
     A_PRODUCE,
     A_RANGED,
     DEFAULT_OBS_CITIES_COLUMNS,
+    DEFAULT_OBS_CITIES_LAYOUT,
     DEFAULT_OBS_UNITS_COLUMNS,
+    DEFAULT_OBS_UNITS_LAYOUT,
     OBS_CITIES_COLUMNS,
+    OBS_CITIES_LAYOUTS,
     OBS_UNITS_COLUMNS,
+    OBS_UNITS_LAYOUTS,
     PH_CITY,
     PH_UNIT,
     V06_DEFAULTS,
@@ -1124,11 +1132,13 @@ def run_anatomy(
     rules_on: Sequence[str] = (),
     rules_off: Sequence[str] = (),
     label: str | None = None,
+    units_layout: str | None = None,
+    cities_layout: str | None = None,
 ) -> dict[str, Any]:
     """Play the games and return the public report. The result does not depend on ``jobs``.
 
-    ``None`` columns: the checkpoint's widths, 16 for a built-in policy. Built-in policies play with the CONTRACT v0.4
-    row layouts (the env default), checkpoints with their own.
+    ``None`` columns / layouts: those of the checkpoint; for a built-in policy 16 columns and the CONTRACT v0.4 row
+    layouts (the env default). ``rl.eval_compare`` plays its baselines with ``"legacy"`` for both layouts (S67).
     """
     if (policy == "checkpoint") != (checkpoint is not None):
         raise ValueError("--checkpoint goes with --policy checkpoint (and only there)")
@@ -1156,21 +1166,27 @@ def run_anatomy(
             raise ValueError(f"checkpoint not found: {checkpoint}")
         agent = _checkpoint_agent(checkpoint)
         for name, want, have in (
-            ("units", units_columns, agent.obs_units_columns),
-            ("cities", cities_columns, agent.obs_cities_columns),
+            ("units-columns", units_columns, agent.obs_units_columns),
+            ("cities-columns", cities_columns, agent.obs_cities_columns),
+            ("units-layout", units_layout, agent.obs_units_layout),
+            ("cities-layout", cities_layout, agent.obs_cities_layout),
         ):
             if want not in (None, have):
-                raise ValueError(
-                    f"--obs-{name}-columns {want}: the checkpoint has {have}"
-                )
+                raise ValueError(f"--obs-{name} {want}: the checkpoint has {have}")
         units_columns, cities_columns = (
             agent.obs_units_columns,
             agent.obs_cities_columns,
         )
-        config["obs_units_layout"] = agent.obs_units_layout
-        config["obs_cities_layout"] = agent.obs_cities_layout
+        units_layout, cities_layout = agent.obs_units_layout, agent.obs_cities_layout
     config["obs_units_columns"] = units_columns or DEFAULT_OBS_UNITS_COLUMNS
     config["obs_cities_columns"] = cities_columns or DEFAULT_OBS_CITIES_COLUMNS
+    # ``is None``: any other wrong value, "" included, is refused by the env
+    config["obs_units_layout"] = (
+        DEFAULT_OBS_UNITS_LAYOUT if units_layout is None else units_layout
+    )
+    config["obs_cities_layout"] = (
+        DEFAULT_OBS_CITIES_LAYOUT if cities_layout is None else cities_layout
+    )
     env = Civ6EraEnv(config)  # refuses an illegal combination before any worker starts
     seeds = list(range(seed_start, seed_start + episodes))
     jobs = min(jobs, episodes)
@@ -1245,10 +1261,24 @@ def _label(rep: Mapping[str, Any]) -> str:
     name = _name(rep)
     rules = "".join(f" +{r}" for r in rep["rules_on"])
     rules += "".join(f" -{r}" for r in rep["rules_off"])
+    layouts = (rep["obs_units_layout"], rep["obs_cities_layout"])
+    default = (DEFAULT_OBS_UNITS_LAYOUT, DEFAULT_OBS_CITIES_LAYOUT)
     return (
         f"{name} · {rep['preset']}{rules} · "
         f"{rep['obs_units_columns']}u+{rep['obs_cities_columns']}c"
+        # S67: only where it was a choice; the list above the table names the layouts of every report
+        + (
+            ""
+            if rep["checkpoint"] or layouts == default
+            else f" · {' + '.join(layouts)}"
+        )
     )
+
+
+def _rules(rep: Mapping[str, Any]) -> str:
+    """Every CONTRACT v0.6 / v0.7 option that is switched on; a value is shown unless it is ``True``."""
+    on = sorted(rep["v06_options"].items())
+    return ", ".join(k if v is True else f"{k}={v}" for k, v in on) or "—"
 
 
 def render(reports: Sequence[Mapping[str, Any]]) -> str:
@@ -1519,7 +1549,8 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
     lines = [
         *(
             f"- `{_label(r)}`: {r['difficulty']} T{r['horizon']}, 시드 {r['seed_start']}.."
-            f"{r['seed_start'] + r['episodes'] - 1}, {r['obs_units_layout']} + {r['obs_cities_layout']}"
+            f"{r['seed_start'] + r['episodes'] - 1}, {r['obs_units_layout']} + {r['obs_cities_layout']}, "
+            f"규칙: {_rules(r)}"
             for r in reports
         ),
         "",
@@ -1594,6 +1625,17 @@ def main(argv: list[str] | None = None) -> int:
         choices=OBS_CITIES_COLUMNS,
         help="default: 16, or the width of the checkpoint",
     )
+    for name, choices, default in (
+        ("units", OBS_UNITS_LAYOUTS, DEFAULT_OBS_UNITS_LAYOUT),
+        ("cities", OBS_CITIES_LAYOUTS, DEFAULT_OBS_CITIES_LAYOUT),
+    ):
+        ap.add_argument(
+            f"--obs-{name}-layout",
+            type=str.lower,
+            choices=choices,
+            help=f"default: {default}, or the layout of the checkpoint; "
+            "legacy for the baselines of rl.eval_compare",
+        )
     ap.add_argument("--seed-start", type=int, default=200000)
     ap.add_argument("--episodes", type=int, default=32)
     ap.add_argument(
@@ -1633,6 +1675,8 @@ def main(argv: list[str] | None = None) -> int:
                     rules_on=args.rules_on,
                     rules_off=args.rules_off,
                     label=labels[0] if labels else None,
+                    units_layout=args.obs_units_layout,
+                    cities_layout=args.obs_cities_layout,
                 )
             ]
         if args.json_out and not args.render_from:
