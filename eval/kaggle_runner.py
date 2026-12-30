@@ -475,6 +475,8 @@ B20_LOWRELAY_BASE_FLAGS = (
     "--rollout-temperature 0.80 --rollout-temperature-end 0.60"
 )
 
+B21_BASE_FLAGS = f"{B20_LOWRELAY_BASE_FLAGS} --draw-penalty -0.40 --archive-axes 0,3 --archive-bins 8"
+
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
     "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
@@ -1022,6 +1024,63 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
             fixed_conditions="init=b16b_conq, 40u, lr=1.5e-5, seed=42, env_seed=123000000, relay 0.15->0.00 pure pw0(96)",
             primary_metric="king dev(210000..210127) & reg(200000..200127) 128ep conquest rate & fitness",
             eval_seed_zone="dev(210000..210127) + reg(200000..200127)",
+        ),
+    ),
+    "b21": TrackSpec(
+        slug="vic666-b21-pwalls-selfrelay-ab",
+        title="vic666 b21 pwalls selfrelay ab",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 6100000 --turns-before-capture 16,24 --max-seeds 1536 --output-prefix runs/b21_pwalls_teacher_cd",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --target capture_countdown --checkpoint runs/synced_ckpts/b16b_conq.pt --checkpoint-eval-policy greedy --size 32 --seed-start 6100000 --turns-before-capture 16,24 --max-seeds 1536 --output-prefix runs/b21_pwalls_self_cd",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B21_BASE_FLAGS} --relay-pool runs/b21_pwalls_teacher_cd_k16.jsonl,runs/b21_pwalls_teacher_cd_k24.jsonl --relay-pool-weights 0.50,0.50 --relay-ratio 0.25 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 124000000 --out runs/kaggle_b21_pwalls_teacher_s42",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B21_BASE_FLAGS} --relay-pool runs/b21_pwalls_self_cd_k16.jsonl,runs/b21_pwalls_self_cd_k24.jsonl --relay-pool-weights 0.50,0.50 --relay-ratio 0.25 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 124000000 --out runs/kaggle_b21_pwalls_self_s42",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 128 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b21_teacher_best=runs/kaggle_b21_pwalls_teacher_s42/best_ppo.pt,b21_teacher_conq=runs/kaggle_b21_pwalls_teacher_s42/best_conquest.pt,b21_self_best=runs/kaggle_b21_pwalls_self_s42/best_ppo.pt,b21_self_conq=runs/kaggle_b21_pwalls_self_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b21_self_conq --strategy-card-out /kaggle/working/b21_self_dev_strategy_card.md --output /kaggle/working/b21_pwalls_dev128.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b21_teacher_conq=runs/kaggle_b21_pwalls_teacher_s42/best_conquest.pt,b21_self_best=runs/kaggle_b21_pwalls_self_s42/best_ppo.pt,b21_self_conq=runs/kaggle_b21_pwalls_self_s42/best_conquest.pt --output /kaggle/working/b21_pwalls_reg64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b21_pwalls_teacher_s42/best_conquest.pt --label B21-teacher-conq --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b21_teacher_anatomy64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b21_pwalls_self_s42/best_conquest.pt --label B21-self-conq --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b21_self_anatomy64.json",
+        ),
+        tar_name="vic666_b21_pwalls_selfrelay_ab_s42.tar.gz",
+        tar_paths=("runs/kaggle_b21_pwalls_*_s42",),
+        experiment=ExperimentSpec(
+            experiment_id="B21",
+            parent_checkpoint="b16b_conq (ckpt-b16)",
+            difficulty="prince + ai_capital_walls",
+            hypothesis="Replacing teacher k16/k24 snapshots with b16b_conq self-generated k16/k24 snapshots (A68) removes distribution shift, preserves catapults & decl, lifts dev128 T1 conquest, and activates multi-cell MAP-Elites (axes 0,3)",
+            changed_variable="Relay source: teacher conquest k16/k24 (Arm A) vs self b16b_conq greedy k16/k24 (Arm B)",
+            fixed_conditions="init=b16b_conq, 40u, lr=1.5e-5, dp=-0.40, relay 0.25->0.00 (k16:k24=1:1), seed=42, env_seed=124000000, archive-axes=0,3 bins=8",
+            primary_metric="dev(210000..210127) 128ep T1 conquest & fitness, S68 siege_diag FORTIFY, MAP-Elites best_diverse.pt",
+            eval_seed_zone="dev(210000..210127) + reg(200000..200063) + anatomy64(210000)",
+        ),
+    ),
+    "b21b": TrackSpec(
+        slug="vic666-b21b-pwalls-lowrelay-wrear",
+        title="vic666 b21b pwalls lowrelay wrear",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b17 --aliases b17_s1 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 16 --seed-start 6120000 --turns-before-capture 16 --require-walled-target --max-seeds 2560 --output-prefix runs/b21b_pwalls_tr_wcd",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 16 --seed-start 6120000 --turns-before-capture 24 --require-walled-target --min-rear-unit-dist 9 --min-rear-unit-frac 0.5 --max-seeds 6400 --output-prefix runs/b21b_pwalls_tr_wrear",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 5950000 --turns-before-capture 16 --require-walled-target --max-seeds 2560 --output-prefix runs/b21b_pwalls_test_wcd",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B21_BASE_FLAGS} --relay-pool runs/b21b_pwalls_tr_wcd_k16.jsonl --relay-ratio 0.20 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 125000000 --out runs/kaggle_b21b_pwalls_wcd16_s42",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B21_BASE_FLAGS} --relay-pool runs/b21b_pwalls_tr_wrear_k24.jsonl --relay-ratio 0.20 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 125000000 --out runs/kaggle_b21b_pwalls_wrear24_s42",
+            "python -m rl.tactical_eval --difficulty prince --ai-capital-walls --stage k16 --max-turns 120 --min-rear-unit-dist 9 --min-rear-unit-frac 0.5 --pool-file runs/b21b_pwalls_test_wcd_k16.jsonl --checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b17_s1=runs/synced_ckpts/b17_s1.pt,b21b_wcd16=runs/kaggle_b21b_pwalls_wcd16_s42/best_conquest.pt,b21b_wrear24=runs/kaggle_b21b_pwalls_wrear24_s42/best_conquest.pt --jobs 4 --json /kaggle/working/b21b_indep_tactical32.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 128 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b21b_wcd16_best=runs/kaggle_b21b_pwalls_wcd16_s42/best_ppo.pt,b21b_wcd16_conq=runs/kaggle_b21b_pwalls_wcd16_s42/best_conquest.pt,b21b_wrear24_best=runs/kaggle_b21b_pwalls_wrear24_s42/best_ppo.pt,b21b_wrear24_conq=runs/kaggle_b21b_pwalls_wrear24_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b21b_wrear24_conq --strategy-card-out /kaggle/working/b21b_wrear24_dev_strategy_card.md --output /kaggle/working/b21b_pwalls_dev128.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b21b_wcd16_conq=runs/kaggle_b21b_pwalls_wcd16_s42/best_conquest.pt,b21b_wrear24_conq=runs/kaggle_b21b_pwalls_wrear24_s42/best_conquest.pt --output /kaggle/working/b21b_pwalls_reg64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b21b_pwalls_wcd16_s42/best_conquest.pt --label B21b-wcd16-conq --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b21b_wcd16_anatomy64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b21b_pwalls_wrear24_s42/best_conquest.pt --label B21b-wrear24-conq --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b21b_wrear24_anatomy64.json",
+        ),
+        tar_name="vic666_b21b_pwalls_lowrelay_wrear_s42.tar.gz",
+        tar_paths=("runs/kaggle_b21b_pwalls_*_s42",),
+        experiment=ExperimentSpec(
+            experiment_id="B21b",
+            parent_checkpoint="b16b_conq (ckpt-b16)",
+            difficulty="prince + ai_capital_walls",
+            hypothesis="Under safe low-relay (0.20->0.00), walled rear-march k24 starts reduce S68 catapult open_actions.FORTIFY (82.7%) and lift front reach & T1 conquest better than close-range walled k16 without PASS inflation",
+            changed_variable="Walled relay start distance: close k16 (Arm A) vs rear-march k24 dist>=9 frac>=0.5 (Arm B)",
+            fixed_conditions="init=b16b_conq, 40u, lr=1.5e-5, dp=-0.40, relay 0.20->0.00, size=16, seed=42, env_seed=125000000, archive-axes=0,3 bins=8",
+            primary_metric="S68 siege_diag open_actions.FORTIFY & fate.reached_front, dev(210000) 128ep T1 conquest, indep k16 tactical(5950000)",
+            eval_seed_zone="indep_k16(5950000) + dev(210000..210127) + reg(200000..200063)",
         ),
     ),
     "b1-eval": TrackSpec(
