@@ -569,3 +569,35 @@ def test_p14_process_outputs_extracts_single_non_duplicate_diverse_elite_and_run
     md = kaggle_runner.format_summary_markdown("u/vic666-b19", summary)
     assert "abc123456789" in md
     assert "다양성 엘리트" in md
+
+
+def test_b20_and_b20b_single_variable_draw_penalty_ablations_and_seed_hygiene() -> None:
+    """P1-2, P1-3, P2-1 (H76): Verify B-20/B-20b single-variable symmetry, A67 flags, and sealed-seed isolation."""
+    for name in ("b20", "b20b"):
+        spec = kaggle_runner.BUILTIN_TRACKS[name]
+        assert kaggle_runner.SLUG_RE.match(spec.slug)
+        assert spec.experiment is not None
+        ppo_cmds = [c for c in spec.commands if " -m rl.ppo " in c]
+        assert len(ppo_cmds) == 2
+        arm_a, arm_b = ppo_cmds
+        assert "--draw-penalty -0.40" in arm_a
+        assert "--draw-penalty -0.75" in arm_b
+        # Strip only the single varied flag and output directory; everything else must be identical.
+        norm_a = arm_a.replace("--draw-penalty -0.40", "--draw-penalty X").split(
+            "--out "
+        )[0]
+        norm_b = arm_b.replace("--draw-penalty -0.75", "--draw-penalty X").split(
+            "--out "
+        )[0]
+        assert norm_a == norm_b
+        for cmd in spec.commands:
+            assert "250000" not in cmd, "Never peek at sealed final_test seeds"
+
+    b20_cmds = "\n".join(kaggle_runner.BUILTIN_TRACKS["b20"].commands)
+    assert "--siege-no-move-and-fire" in b20_cmds
+    assert "--baseline-units-layout nearest_14_10" in b20_cmds
+    assert "--baseline-cities-layout cap_reserve_1" in b20_cmds
+
+    table = kaggle_runner.format_experiment_table(["b20", "b20b"])
+    assert "| `B20` (`b20`) |" in table
+    assert "| `B20b` (`b20b`) |" in table

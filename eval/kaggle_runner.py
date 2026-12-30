@@ -459,6 +459,22 @@ B19B_LOWRELAY_PW0_FLAGS = (
     "--rollout-temperature 0.80 --rollout-temperature-end 0.60"
 )
 
+B20_LOWRELAY_BASE_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.0008 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.20 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 1.5e-5 --lr-schedule adaptive "
+    "--lr-max 2.5e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 10 --updates 40 --seed 42 "
+    "--rollout-temperature 0.80 --rollout-temperature-end 0.60"
+)
+
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
     "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
@@ -954,6 +970,58 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
             fixed_conditions="init=b16b_conq, updates=40, lr=1.5e-5, seed=42, draw_penalty=-0.40",
             primary_metric="T1 conquest rate, eval_pass_rate, eval_declare_war_rate on unseen dev(210000)",
             eval_seed_zone="dev(210000..210127) + reg(200000..200063)",
+        ),
+    ),
+    "b20": TrackSpec(
+        slug="vic666-b20-pwalls-dp-ablation",
+        title="vic666 b20 pwalls dp ablation",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target pre_war_countdown --policies conquest --size 96 --seed-start 6000000 --turns-before-war 0 --max-seeds 2560 --output-prefix runs/b20_pwalls_tr_pw",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B20_LOWRELAY_BASE_FLAGS} --draw-penalty -0.40 --relay-pool runs/b20_pwalls_tr_pw_pw0.jsonl --relay-ratio 0.15 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 122000000 --out runs/kaggle_b20_pwalls_dp40_s42",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B20_LOWRELAY_BASE_FLAGS} --draw-penalty -0.75 --relay-pool runs/b20_pwalls_tr_pw_pw0.jsonl --relay-ratio 0.15 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 122000000 --out runs/kaggle_b20_pwalls_dp75_s42",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 128 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b20_dp40_best=runs/kaggle_b20_pwalls_dp40_s42/best_ppo.pt,b20_dp40_conq=runs/kaggle_b20_pwalls_dp40_s42/best_conquest.pt,b20_dp75_best=runs/kaggle_b20_pwalls_dp75_s42/best_ppo.pt,b20_dp75_conq=runs/kaggle_b20_pwalls_dp75_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b20_dp75_conq --strategy-card-out /kaggle/working/b20_dp75_dev_strategy_card.md --output /kaggle/working/b20_pwalls_dev128.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b20_dp40_conq=runs/kaggle_b20_pwalls_dp40_s42/best_conquest.pt,b20_dp75_best=runs/kaggle_b20_pwalls_dp75_s42/best_ppo.pt,b20_dp75_conq=runs/kaggle_b20_pwalls_dp75_s42/best_conquest.pt --output /kaggle/working/b20_pwalls_reg64.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --siege-no-move-and-fire --baseline-units-layout nearest_14_10 --baseline-cities-layout cap_reserve_1 --env sim --episodes 64 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b20_dp40_conq=runs/kaggle_b20_pwalls_dp40_s42/best_conquest.pt,b20_dp75_conq=runs/kaggle_b20_pwalls_dp75_s42/best_conquest.pt --output /kaggle/working/b20_pwalls_siege_nmf_dev64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b20_pwalls_dp75_s42/best_conquest.pt --label B20-dp75-conq --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b20_dp75_anatomy64.json",
+        ),
+        tar_name="vic666_b20_pwalls_dp_ablation_s42.tar.gz",
+        tar_paths=("runs/kaggle_b20_pwalls_*_s42",),
+        experiment=ExperimentSpec(
+            experiment_id="B20",
+            parent_checkpoint="b16b_conq (ckpt-b16)",
+            difficulty="prince + ai_capital_walls",
+            hypothesis="Strengthening draw_penalty (-0.40 -> -0.75) prevents eval_declare_war_rate decay under low-relay pure pw0, lifting pWarW and T1 conquest without PASS inflation or siege forgetting",
+            changed_variable="draw_penalty: -0.40 (Arm A) vs -0.75 (Arm B)",
+            fixed_conditions="init=b16b_conq, 40u, lr=1.5e-5, seed=42, env_seed=122000000, relay 0.15->0.00 pure pw0(96)",
+            primary_metric="dev(210000..210127) 128ep T1 conquest rate, pWarW, eval_declare_war_rate, fitness",
+            eval_seed_zone="dev(210000..210127) + reg(200000..200063) + siege_nmf_dev64(210000)",
+        ),
+    ),
+    "b20b": TrackSpec(
+        slug="vic666-b20b-king-b16b-dp-ablation",
+        title="vic666 b20b king b16b dp ablation",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b15 --aliases b15b_k20 --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            f"python -m rl.relay {B13B_KING_COMMON} --jobs 4 --target pre_war_countdown --policies conquest --size 96 --seed-start 6010000 --turns-before-war 0 --max-seeds 3000 --output-prefix runs/b20b_king_tr_pw",
+            f"python -m rl.ppo {B13B_KING_COMMON} {B20_LOWRELAY_BASE_FLAGS} --draw-penalty -0.40 --relay-pool runs/b20b_king_tr_pw_pw0.jsonl --relay-ratio 0.15 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 123000000 --out runs/kaggle_b20b_king_dp40_s42",
+            f"python -m rl.ppo {B13B_KING_COMMON} {B20_LOWRELAY_BASE_FLAGS} --draw-penalty -0.75 --relay-pool runs/b20b_king_tr_pw_pw0.jsonl --relay-ratio 0.15 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 123000000 --out runs/kaggle_b20b_king_dp75_s42",
+            f"python -m rl.eval_compare {B13B_KING_COMMON} --env sim --episodes 128 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b15b_k20=runs/synced_ckpts/b15b_k20.pt,b16b_conq=runs/synced_ckpts/b16b_conq.pt,b20b_dp40_best=runs/kaggle_b20b_king_dp40_s42/best_ppo.pt,b20b_dp40_conq=runs/kaggle_b20b_king_dp40_s42/best_conquest.pt,b20b_dp75_best=runs/kaggle_b20b_king_dp75_s42/best_ppo.pt,b20b_dp75_conq=runs/kaggle_b20b_king_dp75_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b20b_dp75_conq --strategy-card-out /kaggle/working/b20b_dp75_king_strategy_card.md --output /kaggle/working/b20b_king_dev128.json",
+            f"python -m rl.eval_compare {B13B_KING_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b15b_k20=runs/synced_ckpts/b15b_k20.pt,b16b_conq=runs/synced_ckpts/b16b_conq.pt,b20b_dp40_conq=runs/kaggle_b20b_king_dp40_s42/best_conquest.pt,b20b_dp75_best=runs/kaggle_b20b_king_dp75_s42/best_ppo.pt,b20b_dp75_conq=runs/kaggle_b20b_king_dp75_s42/best_conquest.pt --output /kaggle/working/b20b_king_reg128.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b20b_king_dp75_s42/best_conquest.pt --label B20b-king-dp75 --v06-preset b1 --difficulty king --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b20b_dp75_king_anatomy64.json",
+        ),
+        tar_name="vic666_b20b_king_b16b_dp_ablation_s42.tar.gz",
+        tar_paths=("runs/kaggle_b20b_king_*_s42",),
+        experiment=ExperimentSpec(
+            experiment_id="B20b",
+            parent_checkpoint="b16b_conq (ckpt-b16, dev128 8/128 on king)",
+            difficulty="king b1",
+            hypothesis="Transferring b16b_conq (2x b15b_k20 wins on king dev128) with low-relay pw0 + draw_penalty=-0.75 lifts king T1 conquest above both b15b_k20 and conquest teacher",
+            changed_variable="draw_penalty: -0.40 (Arm A) vs -0.75 (Arm B) on king b1",
+            fixed_conditions="init=b16b_conq, 40u, lr=1.5e-5, seed=42, env_seed=123000000, relay 0.15->0.00 pure pw0(96)",
+            primary_metric="king dev(210000..210127) & reg(200000..200127) 128ep conquest rate & fitness",
+            eval_seed_zone="dev(210000..210127) + reg(200000..200127)",
         ),
     ),
     "b1-eval": TrackSpec(
