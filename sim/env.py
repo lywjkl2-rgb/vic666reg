@@ -108,6 +108,7 @@ V06_DEFAULTS: dict[str, Any] = {
     "amenities": False,  # S50: happiness of the player's cities, yields and growth (S45 §1.2)
     "war_weariness": False,  # S51: combat with majors costs amenities (S45 §1.3), needs amenities
     "ai_capital_walls": False,  # S62: AI capitals get the classical wall rule on every difficulty (CONTRACT v0.7 §6)
+    "siege_no_move_and_fire": False,  # S66: CATAPULT / TREBUCHET cannot shoot in a turn they moved (CONTRACT v0.7 §7)
 }
 # in ``env.v06`` only when switched on
 _V06B_KEYS = (
@@ -118,6 +119,7 @@ _V06B_KEYS = (
     "amenities",
     "war_weariness",
     "ai_capital_walls",
+    "siege_no_move_and_fire",
 )
 TIMEOUT_REWARD_MODES = ("sparse", "yield_gap")
 YIELD_GAP_BETA = 0.5  # |R_T| <= 0.5: loss (-1) < time-out < victory (+1)
@@ -260,7 +262,7 @@ def _dec(d: dict[str, Any]) -> np.ndarray:
 def _v06_options(cfg: dict[str, Any], n_major: int) -> dict[str, Any]:
     """Pop the S44 opt-in rule keys from ``cfg``, validate them and return the normalised values.
 
-    The four v0.6a keys are always returned, the later ones (S47 ~ S51, S62) only when switched on.
+    The four v0.6a keys are always returned, the later ones (S47 ~ S51, S62, S66) only when switched on.
     """
     opt = {k: cfg.pop(k, v) for k, v in V06_DEFAULTS.items()}
     for k in ("ai_noncapital_walls", "continue_after_capital", *_V06B_KEYS):
