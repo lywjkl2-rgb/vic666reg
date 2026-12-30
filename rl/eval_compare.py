@@ -22,7 +22,7 @@ from sim.random_agent import VICRandomPolicy
 from .cli import positive_int
 from .map_elites import Archive
 from .mock_env import MockEnv
-from .obs_layout import with_layouts
+from .obs_layout import OBS_CITIES_LAYOUTS, OBS_UNITS_LAYOUTS, with_layouts
 from .ppo import PPO
 from .relay import DIFFICULTIES, HORIZONS, env_config, parse_sim_args, v06_overrides
 from .rewards import conquest_won, episode_metrics, terminal
@@ -359,6 +359,8 @@ def compare(
     max_turns=None,
     obs_units_columns=16,
     strategy_card_policy=None,
+    baseline_units_layout=None,
+    baseline_cities_layout=None,
 ):
     if ppo_checkpoint not in PPO_CHECKPOINTS:
         raise ValueError("Invalid PPO checkpoint")
@@ -387,9 +389,20 @@ def compare(
         obs_units_columns=obs_units_columns,
         max_turns=max_turns,
     )
+    # evaluate_group replaces both layouts for learned policies, including
+    # legacy checkpoints. Only baselines retain this projection.
+    if baseline_units_layout is not None or baseline_cities_layout is not None:
+        config = with_layouts(
+            config,
+            "legacy" if baseline_units_layout is None else baseline_units_layout,
+            "legacy" if baseline_cities_layout is None else baseline_cities_layout,
+        )
+    # Preserve the CLI overrides in v06 and also report the simulator's
+    # normalized rule values (e.g. integer victory_capitals) as in t1_anatomy.
+    v06_options = {}
     if v06:
-        # Validate before reading archives or spawning jobs.
-        factory(config)
+        validated = factory(config).config
+        v06_options = {k: validated[k] for k in v06 if k in validated}
 
     groups = {}
     summaries = {}
@@ -476,7 +489,10 @@ def compare(
             if classical:
                 summaries[name]["t1_diagnostics"] = t1_summary(details[name])
 
-            if name not in baselines:
+            if name in baselines:
+                for key in ("obs_units_layout", "obs_cities_layout"):
+                    summaries[name][key] = config.get(key, "legacy")
+            else:
                 summaries[name]["arch"] = infos[0]["arch"]
                 summaries[name]["obs_units_layout"] = infos[0]["obs_units_layout"]
                 summaries[name]["obs_cities_layout"] = infos[0]["obs_cities_layout"]
@@ -505,6 +521,11 @@ def compare(
     for name, rows in groups.items():
         summaries[name].update(behavior_summary(rows, groups["VIC-Classic"]))
         print(name, summaries[name], flush=True)
+    print("Policy", "obs_units_layout", "obs_cities_layout", sep=" | ")
+    for name, summary in summaries.items():
+        print(
+            name, summary["obs_units_layout"], summary["obs_cities_layout"], sep=" | "
+        )
     if classical:
         print("T1 policy", *summaries["VIC-Classic"]["t1_diagnostics"], sep=" | ")
         for name, summary in summaries.items():
@@ -546,6 +567,7 @@ def compare(
         )
     return {
         **extra,
+        "v06_options": v06_options,
         "metrics": details,
         "ppo_checkpoint": ppo_checkpoint,
         "stage": stage,
@@ -569,6 +591,16 @@ def main(argv=None):
         help="VIC-Zero weights selected before held-out evaluation",
     )
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="deity")
+    parser.add_argument(
+        "--baseline-units-layout",
+        choices=OBS_UNITS_LAYOUTS,
+        help="Unit rows for random and classic baselines only (default legacy)",
+    )
+    parser.add_argument(
+        "--baseline-cities-layout",
+        choices=OBS_CITIES_LAYOUTS,
+        help="City rows for random and classic baselines only (default legacy)",
+    )
     parser.add_argument("runs", nargs="*", type=Path)
     parser.add_argument(
         "--extra-checkpoints",
@@ -623,6 +655,8 @@ def main(argv=None):
                 max_turns=args.max_turns,
                 obs_cities_columns=args.obs_cities_columns,
                 obs_units_columns=args.obs_units_columns,
+                baseline_units_layout=args.baseline_units_layout,
+                baseline_cities_layout=args.baseline_cities_layout,
                 ppo_checkpoint=args.ppo_checkpoint,
                 extra_checkpoints=args.extra_checkpoints,
             ),

@@ -250,6 +250,7 @@ def gate_t120(
     *,
     difficulty="prince",
     ai_capital_walls=False,
+    siege_no_move_and_fire=False,
     require_walled_target=False,
     min_rear_unit_dist=None,
     min_rear_unit_frac=None,
@@ -288,6 +289,8 @@ def gate_t120(
     base = "t120" if difficulty == "prince" else f"t120_{difficulty}"
     if ai_capital_walls:
         base += "_capital_walls"
+    if siege_no_move_and_fire:
+        base += "_siege_nmf"
     if require_walled_target:
         base += "_walled"
     fraction = rear_fraction(min_rear_unit_dist, min_rear_unit_frac)
@@ -1422,6 +1425,7 @@ def main(argv=None):
         if opts.preset == "gate_t120":
             kwargs.update(
                 ai_capital_walls=opts.v06.get("ai_capital_walls", False),
+                siege_no_move_and_fire=opts.v06.get("siege_no_move_and_fire", False),
                 require_walled_target=opts.require_walled_target,
                 min_rear_unit_dist=opts.min_rear_unit_dist,
                 min_rear_unit_frac=opts.min_rear_unit_frac,

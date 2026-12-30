@@ -20,7 +20,7 @@ from .obs_layout import OBS_CITIES_COLUMNS, OBS_UNITS_COLUMNS
 from .relay import (
     DIFFICULTIES,
     add_rear_args,
-    check_capital_walls,
+    check_pool_rules,
     env_config,
     load_pool,
     rear_fraction,
@@ -93,15 +93,19 @@ def _deity_pool(stage, n):
     return _contact_pool(snaps[siege.cliff_label(point)], "deity", stage)
 
 
-def _capital_walls_pool(difficulty, stage, n):
-    """Use the Gate validation band with the opt-in simulator rule."""
+def _capital_walls_pool(
+    difficulty, stage, n, *, ai_capital_walls=True, siege_no_move_and_fire=False
+):
+    """Use the Gate validation band with the requested siege rules."""
     ref = _reference(difficulty)
     kind = "cd" if stage.startswith("k") else stage
     start = siege.gate_pool_seed(ref, "va", kind, n)
     budget = siege.gate_pool_budget(ref, "va", kind, n)
-    env = Civ6EraEnv(
-        env_config(Civ6EraEnv, "medieval", difficulty, v06={"ai_capital_walls": True})
-    )
+    rules = {
+        "ai_capital_walls": ai_capital_walls,
+        "siege_no_move_and_fire": siege_no_move_and_fire,
+    }
+    env = Civ6EraEnv(env_config(Civ6EraEnv, "medieval", difficulty, v06=rules))
     snaps, cids = [], []
     for seed in range(start, start + budget):
         policy = siege.countdown_policy("conquest", env)
@@ -129,7 +133,7 @@ def _capital_walls_pool(difficulty, stage, n):
             if len(snaps) == n:
                 break
     if not snaps:
-        raise ValueError("No ai_capital_walls starts in Gate validation band")
+        raise ValueError("No matching starts in Gate validation band")
     if kind == "cd":
         return {"snaps": snaps, "cids": cids}
     return _contact_pool(snaps, difficulty, stage)
@@ -157,6 +161,7 @@ def saved_pool(
     *,
     max_turns=None,
     ai_capital_walls=False,
+    siege_no_move_and_fire=False,
     obs_cities_columns=16,
     obs_units_columns=16,
     jobs: int = 1,
@@ -166,7 +171,7 @@ def saved_pool(
     snaps = load_pool(
         path, "medieval", difficulty, relay_mode="siege_contact", max_turns=max_turns
     ).snaps
-    check_capital_walls(snaps, ai_capital_walls)
+    check_pool_rules(snaps, ai_capital_walls, siege_no_move_and_fire)
     k = int(stage[1:]) if stage.startswith("k") else None
     if any(snap.get("turns_before_capture") != k for snap in snaps):
         raise ValueError(f"Pool does not match {stage}")
@@ -497,7 +502,8 @@ def serial_tactics(
 
 def _assembly_failures(pool, stage, difficulty, baselines, limit):
     # S35's built-in collector always constructs a default-rule environment.
-    if not pool["snaps"][0]["config"].get("ai_capital_walls"):
+    config = pool["snaps"][0]["config"]
+    if not (config.get("ai_capital_walls") or config.get("siege_no_move_and_fire")):
         return siege.run_assembly_failures(
             pool, stage, difficulty=difficulty, policies=baselines, limit=limit
         )
@@ -597,6 +603,8 @@ def evaluate(
     result["baseline_layout"] = result.pop("layout")
     result["eval_policy"] = mode
     result["official"] = False
+    if pool["snaps"][0].get("config", {}).get("siege_no_move_and_fire"):
+        result["siege_no_move_and_fire"] = True
     if difficulty == "deity":
         result["gate_reference"] = "emperor"
     if forbidden_keys_in(result):
@@ -845,6 +853,7 @@ def main(argv=None):
     parser.add_argument("--baselines", default="conquest")
     parser.add_argument("--pool-file", type=Path)
     parser.add_argument("--ai-capital-walls", action="store_true")
+    parser.add_argument("--siege-no-move-and-fire", action="store_true")
     add_rear_args(parser)
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="prince")
     parser.add_argument("--stage", default="k8")
@@ -928,12 +937,19 @@ def main(argv=None):
             stage,
             max_turns=args.max_turns,
             ai_capital_walls=args.ai_capital_walls,
+            siege_no_move_and_fire=args.siege_no_move_and_fire,
             obs_cities_columns=args.obs_cities_columns,
             obs_units_columns=args.obs_units_columns,
             jobs=args.jobs,
         )
-    elif args.ai_capital_walls:
-        pool = _capital_walls_pool(diff, stage, args.n)
+    elif args.ai_capital_walls or args.siege_no_move_and_fire:
+        pool = _capital_walls_pool(
+            diff,
+            stage,
+            args.n,
+            ai_capital_walls=args.ai_capital_walls,
+            siege_no_move_and_fire=args.siege_no_move_and_fire,
+        )
     elif diff == "deity":
         pool = _deity_pool(stage, args.n)
     else:
