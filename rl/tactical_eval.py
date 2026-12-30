@@ -14,15 +14,21 @@ import numpy as np
 from sim import siege_anatomy as siege
 from sim.env import A_DECLARE_WAR, A_FORTIFY, A_MOVE, A_PASS, V06_DEFAULTS, Civ6EraEnv
 from sim.replay_inspector import forbidden_keys_in
-from sim.snapshot_pool import play_to_capture_countdown, play_to_siege_contact
+from sim.snapshot_pool import (
+    _player_ai_capitals,
+    play_to_capture_countdown,
+    play_to_siege_contact,
+)
 
-from .obs_layout import OBS_CITIES_COLUMNS, OBS_UNITS_COLUMNS
+from .obs_layout import OBS_CITIES_COLUMNS, OBS_UNITS_COLUMNS, with_layouts
 from .relay import (
     DIFFICULTIES,
     add_rear_args,
     check_pool_rules,
+    checkpoint_policy,
     env_config,
     load_pool,
+    play_to_pre_war_countdown,
     rear_fraction,
     rear_start,
     walled_target,
@@ -34,6 +40,8 @@ T120 = {label: (limit, threshold) for label, limit, threshold in T120_STAGES}
 
 def _stage_spec(pool, difficulty, stage):
     if pool["snaps"][0]["config"]["max_turns"] == 120:
+        if stage == "pw0":
+            return T120["k16"][0], None  # Paired diagnostic only, no Gate threshold.
         return T120[stage]
     ref = _reference(difficulty)
     return siege.gate_stage_limit(ref, stage), siege.gate_thresholds(ref)[stage]
@@ -165,8 +173,9 @@ def saved_pool(
     obs_cities_columns=16,
     obs_units_columns=16,
     jobs: int = 1,
+    pool_greedy_checkpoint=None,
 ):
-    if stage in T120 and stage != "k8":
+    if stage == "pw0" or (stage in T120 and stage != "k8"):
         max_turns = 120
     snaps = load_pool(
         path, "medieval", difficulty, relay_mode="siege_contact", max_turns=max_turns
@@ -175,7 +184,11 @@ def saved_pool(
     k = int(stage[1:]) if stage.startswith("k") else None
     if any(snap.get("turns_before_capture") != k for snap in snaps):
         raise ValueError(f"Pool does not match {stage}")
-    if k is None:
+    if stage == "pw0" and any(s.get("turns_before_war") != 0 for s in snaps):
+        raise ValueError("Pool does not match pw0")
+    if k is None and stage != "pw0":
+        if pool_greedy_checkpoint:
+            raise ValueError("Checkpoint replay requires a countdown pool")
         pool = _contact_pool(snaps, difficulty, stage)
     else:
         target = partial(
@@ -183,7 +196,16 @@ def saved_pool(
             columns=obs_cities_columns,
             units_columns=obs_units_columns,
         )
-        if jobs > 1 and len(snaps) > 3:
+        if pool_greedy_checkpoint:
+            # Restore once. Keep torch and the policy in the parent.
+            source = checkpoint_policy(
+                pool_greedy_checkpoint,
+                obs_cities_columns,
+                obs_units_columns,
+                eval_policy="greedy",
+            )
+            cids = [target(s, source=source) for s in snaps]
+        elif jobs > 1 and len(snaps) > 3:
             with ProcessPoolExecutor(
                 min(jobs, len(snaps)), mp_context=mp.get_context("spawn")
             ) as workers:
@@ -198,30 +220,39 @@ def saved_pool(
     return pool
 
 
-def countdown_target(snap, *, columns=16, units_columns=16):
-    env = Civ6EraEnv(
-        _config(snap, snap["config"]["difficulty"].lower(), columns, units_columns)
-    )
+def countdown_target(snap, *, columns=16, units_columns=16, source=None):
+    # The JSONL omits the captured city. Replay the generator from T1,
+    # keeping the target strictly in diagnostics, outside policy inputs.
+    seed = snap["seed"]
+    config = _config(snap, snap["config"]["difficulty"].lower(), columns, units_columns)
+    if source:
+        config = with_layouts(config, *source.layouts)
+    env = Civ6EraEnv(config)
     env.load_snapshot(snap)
-    k = snap["turns_before_capture"]
-    # Countdown JSONL omits the captured city. Reproduce only accepted
-    # seeds from T1 because conquest carries production history.
     expected = env.state_hash()
-    info = {}
-    start = play_to_capture_countdown(
-        env,
-        siege.countdown_policy("conquest", env),
-        snap["seed"],
-        turns_before_capture=[k],
-        max_turn=snap["turn"] + k,
-        info=info,
-    )[k]
-    if start is None or info.get("city_id") is None:
+    act = source(seed) if source else siege.countdown_policy("conquest", env)
+    if snap.get("turns_before_war") == 0:
+        start = play_to_pre_war_countdown(env, act, seed, [0]).get(0)
+        captured = _player_ai_capitals(env.world)
+        cid = next(iter(captured)) if len(captured) == 1 else None
+    else:
+        k = snap["turns_before_capture"]
+        info = {}
+        start = play_to_capture_countdown(
+            env,
+            act,
+            seed,
+            turns_before_capture=[k],
+            max_turn=snap["turn"] + k,
+            info=info,
+        )[k]
+        cid = info.get("city_id")
+    if start is None or cid is None:
         raise ValueError("Cannot reproduce countdown capture")
     env.load_snapshot(start)
     if env.state_hash() != expected:
-        raise ValueError("Countdown start differs from conquest replay")
-    return info["city_id"]
+        raise ValueError("Countdown start differs from generator replay")
+    return cid
 
 
 def _tracked_rollout(rollout, env, snap, act, cid, limit):
@@ -852,6 +883,11 @@ def main(argv=None):
     parser.add_argument("--checkpoints", required=True)
     parser.add_argument("--baselines", default="conquest")
     parser.add_argument("--pool-file", type=Path)
+    parser.add_argument(
+        "--pool-greedy-checkpoint",
+        type=Path,
+        help="Replay a greedy checkpoint countdown pool instead of conquest",
+    )
     parser.add_argument("--ai-capital-walls", action="store_true")
     parser.add_argument("--siege-no-move-and-fire", action="store_true")
     add_rear_args(parser)
@@ -903,7 +939,19 @@ def main(argv=None):
     if args.jobs > 1 and (args.eval_policy != "greedy" or args.assembly_failures):
         parser.error("--jobs > 1 supports greedy geometry only")
     diff, stage = args.difficulty, args.stage
-    if args.max_turns or (stage in T120 and stage != "k8"):
+    if args.pool_greedy_checkpoint and not args.pool_file:
+        parser.error("--pool-greedy-checkpoint requires --pool-file")
+    if stage == "pw0":
+        if (
+            not args.pool_file
+            or args.assembly_failures
+            or args.contact_anatomy
+            or diff == "deity"
+        ):
+            parser.error(
+                "pw0 requires a saved non-deity T120 pool and standard diagnostics"
+            )
+    elif args.max_turns or (stage in T120 and stage != "k8"):
         if stage not in T120 or not args.pool_file:
             parser.error("gate_t120 requires a countdown --pool-file")
         if args.assembly_failures:
@@ -923,7 +971,9 @@ def main(argv=None):
     ):
         parser.error("Unknown baseline or conflicting checkpoint name")
     if args.json and args.json.resolve() in {
-        p.resolve() for p in [args.pool_file, *checkpoints.values()] if p
+        p.resolve()
+        for p in [args.pool_file, args.pool_greedy_checkpoint, *checkpoints.values()]
+        if p
     }:
         parser.error("Output would overwrite an input")
     torch.set_num_threads(1)
@@ -941,6 +991,7 @@ def main(argv=None):
             obs_cities_columns=args.obs_cities_columns,
             obs_units_columns=args.obs_units_columns,
             jobs=args.jobs,
+            pool_greedy_checkpoint=args.pool_greedy_checkpoint,
         )
     elif args.ai_capital_walls or args.siege_no_move_and_fire:
         pool = _capital_walls_pool(
