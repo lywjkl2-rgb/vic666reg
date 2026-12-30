@@ -19,6 +19,7 @@ from .obs_layout import (
     OBS_UNITS_COLUMNS,
     validate_cities_columns,
     validate_units_columns,
+    with_layouts,
 )
 from .rewards import conquest_won, episode_metrics
 
@@ -308,13 +309,24 @@ def load_pools(
     ]
 
 
-def checkpoint_policy(path, obs_cities_columns=16, obs_units_columns=16):
+def checkpoint_policy(
+    path,
+    obs_cities_columns=16,
+    obs_units_columns=16,
+    *,
+    eval_policy="stochastic",
+    temperature=1.0,
+):
     """Load once, then give each game its own sampling stream."""
     import torch
 
     from .ppo import PPO, tensors
     from .vec_env import stack
 
+    if eval_policy not in ("stochastic", "greedy"):
+        raise ValueError("Invalid checkpoint evaluation policy")
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("checkpoint temperature must be finite and positive")
     torch.set_num_threads(1)
     agent = PPO()
     agent.restore(
@@ -332,10 +344,16 @@ def checkpoint_policy(path, obs_cities_columns=16, obs_units_columns=16):
         @torch.inference_mode()
         def select(obs):
             logits, _ = agent.forward(tensors(stack([obs]), agent.device))
+            if eval_policy == "greedy":
+                return logits.argmax(-1).item()
+            if temperature != 1.0:
+                logits = (logits - logits.amax(-1, keepdim=True)) / temperature
+                logits.masked_fill_(~torch.as_tensor(obs["action_mask"]), -torch.inf)
             return torch.multinomial(logits.softmax(-1), 1, generator=rng).item()
 
         return select
 
+    for_seed.layouts = (agent.obs_units_layout, agent.obs_cities_layout)
     return for_seed
 
 
@@ -660,6 +678,8 @@ def generate(
     require_walled_target=False,
     min_rear_unit_dist=None,
     min_rear_unit_frac=None,
+    checkpoint_eval_policy="stochastic",
+    checkpoint_temperature=1.0,
 ):
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
@@ -783,7 +803,11 @@ def generate(
     if checkpoint:
         names.append("checkpoint")
         sources["checkpoint"] = checkpoint_policy(
-            checkpoint, obs_cities_columns, obs_units_columns
+            checkpoint,
+            obs_cities_columns,
+            obs_units_columns,
+            eval_policy=checkpoint_eval_policy,
+            temperature=checkpoint_temperature,
         )
     if len(names) > size and (policies is not None or checkpoint):
         raise ValueError("Pool too small to include every requested policy")
@@ -797,6 +821,12 @@ def generate(
         obs_units_columns=obs_units_columns,
     )
     env = Civ6EraEnv(config)
+    # The simulator omits projections from snapshots. Keep the original
+    # legacy config for all teacher episodes, including spawned workers.
+    if checkpoint:
+        checkpoint_env = Civ6EraEnv(
+            with_layouts(config, *sources["checkpoint"].layouts)
+        )
     pools = {hp: SnapshotPool() for hp in paths}
     last_seed = {}
     if max_seeds is not None:
@@ -840,7 +870,8 @@ def generate(
             source = names[index % len(names)]
             keys = tuple(k for k in paths if k not in last_seed)
             if pool is None:
-                hits = _play(env, sources[source](seed), seed, keys, **options)
+                game = checkpoint_env if source == "checkpoint" else env
+                hits = _play(game, sources[source](seed), seed, keys, **options)
             else:
                 # Predict successful era starts. A miss changes the next policy,
                 # so replay any stale prediction before accepting its result.
@@ -861,7 +892,9 @@ def generate(
                         _worker, (config, source, seed, keys, options)
                     )
                 if source == "checkpoint":
-                    hits = _play(env, sources[source](seed), seed, keys, **options)
+                    hits = _play(
+                        checkpoint_env, sources[source](seed), seed, keys, **options
+                    )
                 else:
                     pid, imported, hits = result.get()
                     worker_torch[pid] = imported
@@ -942,6 +975,12 @@ def main(argv=None):
         type=Path,
         help="Use VIC-Zero alone or append it to explicit --policies",
     )
+    parser.add_argument(
+        "--checkpoint-eval-policy",
+        choices=("stochastic", "greedy"),
+        default="stochastic",
+    )
+    parser.add_argument("--checkpoint-temperature", type=float, default=1.0)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--ladder-hp", help="Comma-separated public HP thresholds, e.g. 25,50,100,none"

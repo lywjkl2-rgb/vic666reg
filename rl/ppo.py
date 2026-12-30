@@ -1229,9 +1229,20 @@ def train(
     relay_ratio_end=None,
     eval_score_mode="sparse",
     save_best_conquest=False,
+    archive_axes="0,1",
+    archive_bins=8,
 ):
     import torch
 
+    if type(archive_bins) is not int or archive_bins < 1:
+        raise ValueError("archive_bins must be a positive integer")
+    try:
+        axes = tuple(int(axis) for axis in archive_axes.split(","))
+        archive = Archive(axes=axes, bins=archive_bins)
+    except ValueError as exc:
+        raise ValueError(
+            "archive_axes requires 2 or 3 distinct indices in 0..3"
+        ) from exc
     if not np.isfinite(logit_l2_coef) or logit_l2_coef < 0:
         raise ValueError("logit_l2_coef must be finite and nonnegative")
     if not np.isfinite(logit_mean_l2_coef) or logit_mean_l2_coef < 0:
@@ -1375,6 +1386,13 @@ def train(
                 if previous.get("evaluated", True):
                     last_evaluation = previous
                 kl_stops += int(previous.get("kl_stopped", False))
+        if (
+            tuple(previous.get("archive_axes", (0, 1))),
+            previous.get("archive_bins", 8),
+        ) != (axes, archive_bins):
+            raise ValueError(
+                "Resume requires matching archive_axes and archive_bins in log"
+            )
         if previous.get("eval_score_mode", "sparse") != eval_score_mode:
             raise ValueError("Resume requires matching eval_score_mode")
         if previous.get("obs_units_columns", 16) != obs_units_columns:
@@ -1443,7 +1461,6 @@ def train(
     agent.ai_capital_walls = ai_capital_walls
     agent.siege_no_move_and_fire = siege_no_move_and_fire
     path = out / "archive.json"
-    archive = Archive()
     best_tie = 0.0
     best_score = -float("inf")
     if resume:
@@ -1539,6 +1556,10 @@ def train(
             )
         if np.isfinite(best_score):
             archive = Archive.load(path)
+            if (archive.axes, archive.bins) != (axes, archive_bins):
+                raise ValueError(
+                    "Resume requires matching archive_axes and archive_bins in archive.json"
+                )
     elif path.exists() or (out / "train.jsonl").exists():
         raise FileExistsError("Use --resume or another --out")
     agent.sil_eviction = sil_eviction
@@ -1937,6 +1958,8 @@ def train(
                 **archive.stats(),
                 **agent.profile(batch, targets),
             )
+            if (axes, archive_bins) != ((0, 1), 8):
+                row.update(archive_axes=axes, archive_bins=archive_bins)
             if eval_score_mode == "draw_penalty":
                 row["eval_score_mode"] = eval_score_mode
                 row.setdefault("eval_sparse_fitness", None)
@@ -2161,6 +2184,14 @@ def main(argv=None):
     parser.add_argument("--out", default="runs/a03")
     parser.add_argument(
         "--amp", action="store_true", help="CUDA BF16 or scaled FP16 autocast"
+    )
+    parser.add_argument(
+        "--archive-axes",
+        default="0,1",
+        help="Two or three comma-separated MAP-Elites axes (0 expansion, 1 military, 2 chopping, 3 exploration)",
+    )
+    parser.add_argument(
+        "--archive-bins", type=int, default=8, help="Bins per MAP-Elites axis"
     )
     parser.add_argument("--resume", action="store_true")
     options = vars(parse_sim_args(parser, argv))
