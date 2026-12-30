@@ -143,6 +143,7 @@ class World:
         war_weariness: bool = False,
         ai_capital_walls: bool = False,
         siege_no_move_and_fire: bool = False,
+        ai_capital_wall_overflow_cap: bool = False,
     ) -> None:
         self.r = rules
         # ---- S44 (S43 v0.6a) opt-in rules: everything below is off by default (bit-identical pre-S44 game) ----
@@ -164,6 +165,8 @@ class World:
         self.ai_capital_walls = bool(ai_capital_walls)
         # ---- S66 (CONTRACT v0.7 §7) opt-in rule, off by default as well; only read by ``ranged_targets`` ----
         self.siege_no_move_and_fire = bool(siege_no_move_and_fire)
+        # ---- S69 (CONTRACT v0.7 §9) opt-in rule, off by default as well; only read by ``_ai_turn`` ----
+        self.ai_capital_wall_overflow_cap = bool(ai_capital_wall_overflow_cap)
         self._loy_cache: tuple[Any, ...] | None = (
             None  # derived pressure table, see _loyalty_pressure
         )
@@ -4028,6 +4031,8 @@ class World:
                     and self.turn >= int(ac["capital_walls_turn"])
                 ):
                     city["prod"] = self.WALLS
+                    if self.ai_capital_wall_overflow_cap:  # S69: as S43 §1.2 above
+                        city["overflow"] = min(city["overflow"], y["prod"])
                 if (
                     not self.ai_noncapital_walls
                     and city["prod"] < 0
@@ -4041,6 +4046,8 @@ class World:
                     city["prod"] = (
                         self.WALLS
                     )  # resolves to MEDIEVAL_WALLS (city has ANCIENT_WALLS)
+                    if self.ai_capital_wall_overflow_cap:
+                        city["overflow"] = min(city["overflow"], y["prod"])
                 if city["prod"] < 0:
                     if is_cs:
                         if n_mil < int(ab["city_state_max_warriors"]):
