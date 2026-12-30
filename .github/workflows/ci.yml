@@ -11,8 +11,67 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  detect-changes:
+    name: Detect Changed Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_eval: ${{ steps.scope.outputs.run_eval }}
+      run_sim: ${{ steps.scope.outputs.run_sim }}
+      run_rl: ${{ steps.scope.outputs.run_rl }}
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: scope
+        name: Classify changed paths (P2-3)
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            FILES=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          else
+            if git rev-parse HEAD~1 >/dev/null 2>&1; then
+              FILES=$(git diff --name-only HEAD~1 HEAD)
+            else
+              FILES="sim/env.py"
+            fi
+          fi
+          echo "Changed files:"
+          echo "$FILES"
+
+          RUN_EVAL=false
+          RUN_SIM=false
+          RUN_RL=false
+          DOCS_ONLY=true
+
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              docs/CONTRACT_*.md|.github/*|pyproject.toml|requirements*.txt)
+                RUN_EVAL=true; RUN_SIM=true; RUN_RL=true; DOCS_ONLY=false ;;
+              sim/*|data/*|tests/sim/*)
+                RUN_EVAL=true; RUN_SIM=true; RUN_RL=true; DOCS_ONLY=false ;;
+              rl/*|tests/rl/*)
+                RUN_EVAL=true; RUN_RL=true; DOCS_ONLY=false ;;
+              eval/*|bridge/*|tests/eval/*)
+                RUN_EVAL=true; DOCS_ONLY=false ;;
+              docs/*|README.md|AGENTS.md|.gitignore)
+                ;;
+              *)
+                RUN_EVAL=true; RUN_SIM=true; RUN_RL=true; DOCS_ONLY=false ;;
+            esac
+          done <<< "$FILES"
+
+          echo "run_eval=$RUN_EVAL" >> "$GITHUB_OUTPUT"
+          echo "run_sim=$RUN_SIM" >> "$GITHUB_OUTPUT"
+          echo "run_rl=$RUN_RL" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
+
   lint-and-eval:
     name: Ruff & Eval L1
+    needs: detect-changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -25,16 +84,28 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
+      - name: PR ownership & forbidden-file check (always runs)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          python -m eval.gh_merge check-files --title "$PR_TITLE" $CHANGED
+
       - name: Install dependencies (CPU PyTorch)
+        if: needs.detect-changes.outputs.run_eval == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install gymnasium numpy psutil networkx cloudpickle pytest pytest-xdist ruff
 
       - name: Ruff lint check
+        if: needs.detect-changes.outputs.run_eval == 'true'
         run: ruff check sim rl eval bridge tests
 
       - name: Ruff format check (rl + touched Python files)
+        if: needs.detect-changes.outputs.run_eval == 'true'
         run: |
           ruff format --check rl tests/rl
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -44,55 +115,70 @@ jobs:
             fi
           fi
 
-      - name: PR ownership & forbidden-file check
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD")
-          python -m eval.gh_merge check-files --title "$PR_TITLE" $CHANGED
-
       - name: Run tests/eval L1
+        if: needs.detect-changes.outputs.run_eval == 'true'
         run: python -m pytest -q -n 2 -m "not slow" tests/eval
+
+      - name: Docs-only fast pass notice
+        if: needs.detect-changes.outputs.docs_only == 'true'
+        run: |
+          echo "Docs-only PR (non-CONTRACT): ownership and forbidden-file checks passed."
 
   sim-l1:
     name: Simulator L1 (fast)
+    needs: detect-changes
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Skip Simulator L1 when sim/data/CONTRACT/CI unchanged
+        if: needs.detect-changes.outputs.run_sim != 'true'
+        run: echo "Skipped Simulator L1 (no sim/data/CONTRACT/CI changes)."
+
       - uses: actions/checkout@v4
+        if: needs.detect-changes.outputs.run_sim == 'true'
 
       - uses: actions/setup-python@v5
+        if: needs.detect-changes.outputs.run_sim == 'true'
         with:
           python-version: "3.12"
           cache: "pip"
 
       - name: Install dependencies
+        if: needs.detect-changes.outputs.run_sim == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install gymnasium numpy psutil networkx pytest pytest-xdist
 
       - name: Run tests/sim L1 (-n 4, not slow)
+        if: needs.detect-changes.outputs.run_sim == 'true'
         run: python -m pytest -q -n 4 -m "not slow" tests/sim
 
   rl-l1:
     name: RL L1 (serial fast)
+    needs: detect-changes
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Skip RL L1 when rl/sim/CONTRACT/CI unchanged
+        if: needs.detect-changes.outputs.run_rl != 'true'
+        run: echo "Skipped RL L1 (no rl/sim/CONTRACT/CI changes)."
+
       - uses: actions/checkout@v4
+        if: needs.detect-changes.outputs.run_rl == 'true'
 
       - uses: actions/setup-python@v5
+        if: needs.detect-changes.outputs.run_rl == 'true'
         with:
           python-version: "3.12"
           cache: "pip"
 
       - name: Install dependencies (CPU PyTorch)
+        if: needs.detect-changes.outputs.run_rl == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install gymnasium numpy psutil networkx cloudpickle pytest
 
       - name: Run tests/rl L1 (serial, not slow)
+        if: needs.detect-changes.outputs.run_rl == 'true'
         run: python -m pytest -q -m "not slow" tests/rl

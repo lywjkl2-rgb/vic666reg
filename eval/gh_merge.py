@@ -329,20 +329,28 @@ def wait_for_pr_ci(
     *,
     poll_seconds: int = 15,
     timeout_seconds: int = 1800,
+    require_ci: bool = True,
+    no_ci_timeout_seconds: int = 180,
 ) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout_seconds
+    start = time.monotonic()
+    deadline = start + timeout_seconds
+    no_ci_deadline = start + min(timeout_seconds, no_ci_timeout_seconds)
     while True:
         pr = fetch_pr_details(repo, [number])[0]
         ci_state, _ = summarize_ci_checks(pr.get("statusCheckRollup"))
         mergeable = str(pr.get("mergeable", "")).upper()
-        if ci_state != "pending" and mergeable != "UNKNOWN":
+        waiting_ci = ci_state == "pending" or (require_ci and ci_state == "none")
+        if not waiting_ci and mergeable != "UNKNOWN":
             return pr
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if require_ci and ci_state == "none" and now >= no_ci_deadline:
+            return pr
+        if now >= deadline:
             return pr
         time.sleep(max(1, poll_seconds))
 
 
-def sync_local_main() -> None:
+def sync_local_main() -> str:
     status = _run_cmd(["git", "status", "--porcelain"], check=False)
     if status.returncode != 0:
         raise RuntimeError(f"git status failed: {status.stderr.strip()}")
@@ -351,7 +359,7 @@ def sync_local_main() -> None:
             "[SYNC SKIPPED] Local working tree has uncommitted changes; skipped git checkout main.",
             flush=True,
         )
-        return
+        return ""
     co = _run_cmd(["git", "checkout", "main"], check=False)
     if co.returncode != 0:
         raise RuntimeError(f"git checkout main failed: {co.stderr.strip()}")
@@ -360,8 +368,10 @@ def sync_local_main() -> None:
         raise RuntimeError(
             f"git pull --ff-only origin main failed: {pull.stderr.strip()}"
         )
-    head = _run_cmd(["git", "rev-parse", "--short", "HEAD"], check=False)
-    print(f"[LOCAL SYNCED] main @ {head.stdout.strip()}", flush=True)
+    full_sha = _run_cmd(["git", "rev-parse", "HEAD"], check=False).stdout.strip()
+    short_sha = full_sha[:7]
+    print(f"[LOCAL SYNCED] main @ {short_sha}", flush=True)
+    return full_sha
 
 
 def cmd_check_files(args: argparse.Namespace) -> int:
@@ -428,6 +438,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
                 num,
                 poll_seconds=args.poll_seconds,
                 timeout_seconds=args.timeout_seconds,
+                require_ci=args.require_ci,
             )
             if (args.wait_ci and not args.dry_run)
             else fetch_pr_details(args.repo, [num])[0]
@@ -525,9 +536,9 @@ def cmd_ship(args: argparse.Namespace) -> int:
                     repo=args.repo,
                     numbers=merge_prs,
                     no_strict_ownership=args.no_strict_ownership,
-                    require_ci=False,
+                    require_ci=True,
                     allow_pending_ci=False,
-                    wait_ci=False,
+                    wait_ci=True,
                     poll_seconds=15,
                     timeout_seconds=1800,
                     keep_branch=False,
@@ -597,39 +608,86 @@ def cmd_ship(args: argparse.Namespace) -> int:
             return res.returncode or 1
         print(f"[OK] {step_name}", flush=True)
 
-    pr_res = _run_cmd(
+    existing_pr = _run_cmd(
         [
             "gh",
             "pr",
-            "create",
+            "list",
             "--repo",
             args.repo,
-            "--base",
-            "main",
+            "--state",
+            "open",
             "--head",
             args.branch,
-            "--title",
-            args.title,
-            "--body-file",
-            str(body_file),
+            "--json",
+            "number,url",
         ],
         check=False,
     )
-    if pr_res.returncode != 0:
-        print(
-            f"[SHIP FAILED] gh pr create: {(pr_res.stderr or pr_res.stdout).strip()}",
-            file=sys.stderr,
+    existing_rows = (
+        json.loads(existing_pr.stdout or "[]") if existing_pr.returncode == 0 else []
+    )
+    if existing_rows:
+        pr_num = int(existing_rows[0]["number"])
+        pr_url = str(existing_rows[0].get("url", ""))
+        print(f"[PR REUSED] #{pr_num}: {pr_url}", flush=True)
+    else:
+        pr_res = _run_cmd(
+            [
+                "gh",
+                "pr",
+                "create",
+                "--repo",
+                args.repo,
+                "--base",
+                "main",
+                "--head",
+                args.branch,
+                "--title",
+                args.title,
+                "--body-file",
+                str(body_file),
+            ],
+            check=False,
         )
-        return pr_res.returncode or 1
-    pr_url = pr_res.stdout.strip()
-    m = re.search(r"/pull/(\d+)", pr_url)
-    if not m:
-        print(
-            f"[SHIP FAILED] could not parse PR number from: {pr_url!r}", file=sys.stderr
+        if pr_res.returncode != 0:
+            print(
+                f"[SHIP FAILED] gh pr create: {(pr_res.stderr or pr_res.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return pr_res.returncode or 1
+        pr_url = pr_res.stdout.strip()
+        m = re.search(r"/pull/(\d+)", pr_url)
+        if not m:
+            print(
+                f"[SHIP FAILED] could not parse PR number from: {pr_url!r}",
+                file=sys.stderr,
+            )
+            return 1
+        pr_num = int(m.group(1))
+        print(f"[PR CREATED] #{pr_num}: {pr_url}", flush=True)
+
+    # P0-3 (H75): Wait for and verify CI on the H* PR itself before merging or launching Kaggle.
+    if not getattr(args, "no_wait_self_ci", False):
+        pr_info = wait_for_pr_ci(
+            args.repo,
+            pr_num,
+            poll_seconds=getattr(args, "poll_seconds", 15),
+            timeout_seconds=getattr(args, "timeout_seconds", 1800),
+            require_ci=True,
         )
-        return 1
-    pr_num = int(m.group(1))
-    print(f"[PR CREATED] #{pr_num}: {pr_url}", flush=True)
+        ready, verdict, notes = evaluate_pr_readiness(
+            pr_info,
+            strict_ownership=not args.no_strict_ownership,
+            require_ci=True,
+            allow_pending_ci=False,
+        )
+        if not ready:
+            print(
+                f"[SHIP BLOCKED] PR #{pr_num} ({verdict}): {'; '.join(notes)} — Kaggle launch held",
+                file=sys.stderr,
+            )
+            return 1
 
     merge_cmd = [
         "gh",
@@ -649,13 +707,16 @@ def cmd_ship(args: argparse.Namespace) -> int:
         )
         return m_res.returncode or 1
     print(f"[MERGED] PR #{pr_num}: {args.title}", flush=True)
-    sync_local_main()
+    merged_sha = sync_local_main()
 
     if tracks:
         from eval import kaggle_runner
 
+        git_ref = merged_sha or "main"
         for track in tracks:
-            rc_push = kaggle_runner.main(["push", "--track", track])
+            rc_push = kaggle_runner.main(
+                ["push", "--track", track, "--git-ref", git_ref]
+            )
             if rc_push != 0:
                 return rc_push
             rc_stat = kaggle_runner.main(["status", "--track", track])
@@ -707,7 +768,7 @@ def cmd_intake(args: argparse.Namespace) -> int:
         repo=args.repo,
         numbers=[],
         no_strict_ownership=args.no_strict_ownership,
-        require_ci=False,
+        require_ci=True,
         allow_pending_ci=False,
     )
     cmd_audit(audit_args)
@@ -795,6 +856,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="Built-in Kaggle track to push & check after merging (repeatable)",
     )
+    p_ship.add_argument(
+        "--no-wait-self-ci",
+        action="store_true",
+        help="Skip waiting for CI on the newly created H* PR (emergency override only)",
+    )
+    p_ship.add_argument("--poll-seconds", type=int, default=15)
+    p_ship.add_argument("--timeout-seconds", type=int, default=1800)
     p_ship.add_argument("--dry-run", action="store_true")
     p_ship.add_argument("files", nargs="+")
     p_ship.set_defaults(func=cmd_ship)

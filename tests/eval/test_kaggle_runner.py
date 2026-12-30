@@ -367,6 +367,44 @@ def test_resolve_username_never_exposes_secret_key(
     assert "--strategy-card-policy b18b_conq" in b18b_script
     assert "b18b_king_eval128.json" in b18b_script
 
+    rc_b19 = kaggle_runner.main(
+        [
+            "push",
+            "--track",
+            "b19",
+            "--git-ref",
+            "7d93b3e1234567890abcdef",
+            "--jobs-dir",
+            str(jobs_dir),
+            "--dry-run",
+        ]
+    )
+    assert rc_b19 == 0
+    b19_script = (jobs_dir / "vic666-b19-pw0-ablation-b17s1" / "script.py").read_text(
+        encoding="utf-8"
+    )
+    assert "7d93b3e1234567890abcdef" in b19_script
+    assert "run_meta.json" in b19_script
+    assert "--seed-start 5950000" in b19_script
+    assert "--seed-start 210000" in b19_script
+    assert "--min-rear-unit-dist 9" in b19_script
+    assert "b19_indep_tactical32.json" in b19_script
+
+    rc_b19b = kaggle_runner.main(
+        ["push", "--track", "b19b", "--jobs-dir", str(jobs_dir), "--dry-run"]
+    )
+    assert rc_b19b == 0
+    b19b_script = (
+        jobs_dir / "vic666-b19b-indep-dev128-and-lowrelay" / "script.py"
+    ).read_text(encoding="utf-8")
+    assert "--episodes 128 --seed-start 210000" in b19b_script
+    assert "--relay-ratio 0.15 --relay-ratio-end 0.00" in b19b_script
+    assert "b19b_pwalls_dev128.json" in b19b_script
+    assert "b19b_king_dev128.json" in b19b_script
+
+    exp_md = kaggle_runner.format_experiment_table(["b19", "b19b"])
+    assert "`B19`" in exp_md and "`B19b`" in exp_md
+
     # All built-in track titles must slugify cleanly to their exact slug (prevent Kaggle slug mismatch)
     for name, spec in kaggle_runner.BUILTIN_TRACKS.items():
         slugified_title = "-".join(spec.title.lower().split())
@@ -468,3 +506,66 @@ def test_pull_waits_and_collects_via_mocked_kaggle_cli(tmp_path: Path) -> None:
     assert len(calls) == 3
     assert (ckpt_root / slug / "kaggle_b5_k16_v06ab1_k1_s42" / "best_ppo.pt").is_file()
     assert not (out_root / slug / "vic666_b5_v06ab1_k1_seq_s42.tar.gz").exists()
+
+
+def test_p14_process_outputs_extracts_single_non_duplicate_diverse_elite_and_run_meta(
+    tmp_path: Path,
+) -> None:
+    """P1-4 & P0-3 (H75): Extract max-BD-distance archive elite without duplicating best_ppo, and record git SHA."""
+    out_dir = tmp_path / "outputs" / "vic666-b19-pw0-ablation-b17s1"
+    out_dir.mkdir(parents=True)
+    (out_dir / "run_meta.json").write_text(
+        json.dumps(
+            {
+                "requested_git_ref": "abc1234567890",
+                "resolved_git_sha": "abc1234567890abcdef",
+            }
+        ),
+        encoding="utf-8",
+    )
+    run_dir = "kaggle_b19_pw0_30pct_s42"
+    best_bytes = b"best-ppo-weights"
+    div_bytes = b"diverse-elite-weights"
+    low_bytes = b"low-fitness-elite"
+    archive = {
+        "axes": [0, 1],
+        "bins": 8,
+        "elites": [
+            {
+                "descriptor": [0.1, 0.9, 0.0, 0.5],
+                "fitness": 0.40,
+                "checkpoint": f"runs/{run_dir}/best_ppo.pt",
+            },
+            {
+                "descriptor": [0.7, 0.4, 0.3, 0.6],
+                "fitness": 0.32,
+                "checkpoint": f"runs/{run_dir}/elites/e_diverse.pt",
+            },
+            {
+                "descriptor": [0.9, 0.1, 0.9, 0.1],
+                "fitness": 0.10,  # below 0.40 - 0.15 margin
+                "checkpoint": f"runs/{run_dir}/elites/e_low.pt",
+            },
+        ],
+    }
+    tar_path = out_dir / "vic666_b19_s42.tar.gz"
+    with tarfile.open(tar_path, mode="w:gz") as tf:
+        for arc, raw in (
+            (f"runs/{run_dir}/best_ppo.pt", best_bytes),
+            (f"runs/{run_dir}/elites/e_diverse.pt", div_bytes),
+            (f"runs/{run_dir}/elites/e_low.pt", low_bytes),
+            (f"runs/{run_dir}/archive.json", json.dumps(archive).encode("utf-8")),
+        ):
+            ti = tarfile.TarInfo(arc)
+            ti.size = len(raw)
+            tf.addfile(ti, io.BytesIO(raw))
+
+    ckpt_dest = tmp_path / "imported"
+    summary = kaggle_runner.process_downloaded_outputs(out_dir, ckpt_dest=ckpt_dest)
+    assert summary["run_meta"]["resolved_git_sha"] == "abc1234567890abcdef"
+    assert len(summary["diverse_elites"]) == 1
+    assert summary["diverse_elites"][0]["fitness"] == 0.32
+    assert (ckpt_dest / run_dir / "best_diverse.pt").read_bytes() == div_bytes
+    md = kaggle_runner.format_summary_markdown("u/vic666-b19", summary)
+    assert "abc123456789" in md
+    assert "다양성 엘리트" in md

@@ -35,11 +35,28 @@ BASELINE_NAMES: frozenset[str] = frozenset(
 )
 
 STRATEGY_SUMMARY_SCHEMA = "vic666reg.strategy_summary/1"
-_STRATEGY_FORBIDDEN_KEYS: frozenset[str] = frozenset({
-    "rng", "seed_state", "players", "units", "cities", "camps", "known_cities",
-    "ai_units", "ai_cities", "ai_production", "ai_yields", "tile_owner",
-    "terrain", "resource", "mil", "civ", "sup", "arrays",
-})
+_STRATEGY_FORBIDDEN_KEYS: frozenset[str] = frozenset(
+    {
+        "rng",
+        "seed_state",
+        "players",
+        "units",
+        "cities",
+        "camps",
+        "known_cities",
+        "ai_units",
+        "ai_cities",
+        "ai_production",
+        "ai_yields",
+        "tile_owner",
+        "terrain",
+        "resource",
+        "mil",
+        "civ",
+        "sup",
+        "arrays",
+    }
+)
 
 
 def _find_forbidden_keys(obj: Any) -> list[str]:
@@ -70,7 +87,11 @@ def _validate_strategy_summary(summary: Mapping[str, Any], label: str) -> None:
 
 def _summary_display_name(summary: Mapping[str, Any], fallback: str) -> str:
     policies = summary.get("policies")
-    if isinstance(policies, Sequence) and not isinstance(policies, (str, bytes)) and policies:
+    if (
+        isinstance(policies, Sequence)
+        and not isinstance(policies, (str, bytes))
+        and policies
+    ):
         return "/".join(str(p) for p in policies)
     return fallback
 
@@ -99,7 +120,14 @@ def _fallback_strategy_diff_markdown(
     for label, key in rate_specs:
         if key in rates_b and key in rates_c:
             bv, cv = float(rates_b[key]), float(rates_c[key])
-            rows.append((label, f"{bv * 100:.0f}%", f"{cv * 100:.0f}%", f"{(cv - bv) * 100:+.0f}%p"))
+            rows.append(
+                (
+                    label,
+                    f"{bv * 100:.0f}%",
+                    f"{cv * 100:.0f}%",
+                    f"{(cv - bv) * 100:+.0f}%p",
+                )
+            )
 
     count_specs = (
         ("평균 도시 수", "cities_count"),
@@ -113,8 +141,18 @@ def _fallback_strategy_diff_markdown(
             bv, cv = float(mean_b[key]), float(mean_c[key])
             rows.append((label, f"{bv:.2f}", f"{cv:.2f}", f"{cv - bv:+.2f}"))
 
-    bd_b = [float(x) for x in baseline.get("behavior_descriptor_mean", baseline.get("bd_mean", [0.0, 0.0, 0.0, 0.0]))]
-    bd_c = [float(x) for x in candidate.get("behavior_descriptor_mean", candidate.get("bd_mean", [0.0, 0.0, 0.0, 0.0]))]
+    bd_b = [
+        float(x)
+        for x in baseline.get(
+            "behavior_descriptor_mean", baseline.get("bd_mean", [0.0, 0.0, 0.0, 0.0])
+        )
+    ]
+    bd_c = [
+        float(x)
+        for x in candidate.get(
+            "behavior_descriptor_mean", candidate.get("bd_mean", [0.0, 0.0, 0.0, 0.0])
+        )
+    ]
     bd_l2 = _l2_distance(bd_c, bd_b)
     bd_delta = [c - b for b, c in zip(bd_b, bd_c, strict=True)]
 
@@ -185,7 +223,9 @@ def wilson_ci95(successes: int, trials: int) -> tuple[float, float]:
     p = successes / trials
     denom = 1.0 + (z * z) / trials
     center = (p + (z * z) / (2.0 * trials)) / denom
-    margin = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * trials)) / trials)) / denom
+    margin = (
+        z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * trials)) / trials)
+    ) / denom
     return (max(0.0, center - margin), min(1.0, center + margin))
 
 
@@ -221,21 +261,26 @@ class CandidateDiscoveryVerdict:
     verdict: str
     l3_briefing_eligible: bool
     rationale: str
+    win_rate_diff: float = 0.0
+    win_rate_diff_ci95: tuple[float, float] = (0.0, 0.0)
+    win_rate_p_value: float = 1.0
 
 
 def _payload_official_status(payload: Mapping[str, Any]) -> tuple[str, bool]:
     """Return normalized (difficulty, is_official) for an eval_compare payload.
 
-    Legacy payloads without `difficulty`/`official` default to official `deity` on `Civ6EraEnv`.
+    P0-2 (H75): payloads missing explicit `difficulty`, `environment`, or `official=True`
+    are treated conservatively as diagnostic-only (`is_official=False`) so incomplete
+    metadata can never slip into L3 briefing approval.
     """
-    difficulty = str(payload.get("difficulty", "deity")).strip().lower() or "deity"
-    env_name = str(payload.get("environment", "Civ6EraEnv"))
-    inferred_official = difficulty == "deity" and env_name == "Civ6EraEnv"
+    raw_diff = payload.get("difficulty")
+    raw_env = payload.get("environment")
     raw_official = payload.get("official")
-    if raw_official is None:
-        is_official = inferred_official
-    else:
-        is_official = bool(raw_official) and inferred_official
+    difficulty = str(raw_diff).strip().lower() if raw_diff else "unknown"
+    env_name = str(raw_env).strip() if raw_env else "unknown"
+    is_official = (
+        raw_official is True and difficulty == "deity" and env_name == "Civ6EraEnv"
+    )
     return difficulty, is_official
 
 
@@ -245,14 +290,22 @@ def analyze_eval_compare(
     reference: str = "VIC-Classic",
     min_divergence_l2: float = 0.25,
     alpha: float = 0.05,
+    min_seeds_for_pass: int = 30,
+    min_seeds_for_l3: int = 30,
     n_bootstrap: int = 4000,
     seed: int = 2026,
 ) -> list[CandidateDiscoveryVerdict]:
-    """Analyze all non-baseline policies in an `rl/eval_compare.py` JSON payload."""
+    """Analyze all non-baseline policies in an `rl/eval_compare.py` JSON payload.
+
+    P0-2 (H75): Uses `eval.ab_verifier.compare_strategies` as the single source of truth
+    for statistical status so `ab_verifier` and `discovery_report` can never disagree.
+    """
     outcomes_map = payload.get("outcomes", {})
     summary_map = payload.get("summary", {})
     if reference not in outcomes_map:
-        raise ValueError(f"Reference policy '{reference}' not found in payload['outcomes']")
+        raise ValueError(
+            f"Reference policy '{reference}' not found in payload['outcomes']"
+        )
 
     difficulty, is_official = _payload_official_status(payload)
     ref_outcomes = _outcomes_from_payload(outcomes_map[reference])
@@ -276,12 +329,15 @@ def analyze_eval_compare(
             reference,
             ref_outcomes,
             n_resamples=n_bootstrap,
+            min_seeds_for_pass=min_seeds_for_pass,
+            alpha=alpha,
             seed=seed,
         )
         wins = sum(1 for o in cand_outcomes if o.won)
         win_rate = wins / n
         win_ci = wilson_ci95(wins, n)
         score_mean = sum(o.score for o in cand_outcomes) / n
+        wr_p = report.win_rate_p_value if report.win_rate_p_value is not None else 1.0
 
         cand_bd = tuple(
             sum(o.behavior_descriptor[i] for o in cand_outcomes) / n for i in range(4)
@@ -295,57 +351,73 @@ def analyze_eval_compare(
         elif "survival_rate" in summ:
             surv_rate = float(summ["survival_rate"])
 
-        statistically_superior = (
-            report.score_diff_ci95[0] > 0.0 and report.score_p_value < alpha
-        )
-        statistically_inferior = (
-            report.score_diff_ci95[1] < 0.0 and report.score_p_value < alpha
-        )
-        competitive = report.score_diff_ci95[0] >= -0.05 and not statistically_inferior
+        ab_status = report.status
+        competitive = report.score_diff_ci95[0] >= -0.05 and ab_status != STATUS_FAIL
         divergent = bd_l2 >= min_divergence_l2
+        wr_note = (
+            f"승률 차 {report.win_rate_diff * 100:+.1f}%p "
+            f"[{report.win_rate_diff_ci95[0] * 100:+.1f}, {report.win_rate_diff_ci95[1] * 100:+.1f}] "
+            f"(p={wr_p:.4f})"
+        )
 
         if wins == 0 and payload.get("stage") in ("classical", "medieval"):
             verdict = STATUS_UNOBSERVED
             eligible = False
             rationale = (
                 f"수도 정복 0/{n} (Wilson 95% 상한 {win_ci[1] * 100:.1f}%): "
-                f"{reference} 대비 점수 차 {report.score_diff_mean:+.3f}, 행동 L2 편차 {bd_l2:.3f}"
+                f"{reference} 대비 피트니스 차 {report.score_diff_mean:+.3f}, "
+                f"{wr_note}, 행동 L2 편차 {bd_l2:.3f}"
             )
-        elif statistically_superior and divergent:
+        elif report.n_paired_seeds < min_seeds_for_pass:
+            verdict = STATUS_CHECK
+            eligible = False
+            rationale = (
+                f"최소 표본 수 미달({report.n_paired_seeds}/{min_seeds_for_pass}판): "
+                f"{reference} 대비 피트니스 {report.score_diff_mean:+.3f} "
+                f"(p={report.score_p_value:.4f}), {wr_note}"
+            )
+        elif ab_status == STATUS_PASS and divergent:
             verdict = STATUS_PASS
             eligible = True
             rationale = (
-                f"파격 고승률 후보! {reference} 대비 점수 {report.score_diff_mean:+.3f} "
+                f"파격 고승률 후보! {reference} 대비 피트니스 {report.score_diff_mean:+.3f} "
                 f"(p={report.score_p_value:.4f}, 95% CI [{report.score_diff_ci95[0]:+.3f}, "
-                f"{report.score_diff_ci95[1]:+.3f}]) & 행동 편차 L2={bd_l2:.3f}"
+                f"{report.score_diff_ci95[1]:+.3f}]), {wr_note} & 행동 편차 L2={bd_l2:.3f}"
             )
-        elif statistically_superior:
+        elif ab_status == STATUS_PASS:
             verdict = STATUS_PASS
             eligible = True
             rationale = (
-                f"{reference} 대비 통계적 우위({report.score_diff_mean:+.3f}, "
-                f"p={report.score_p_value:.4f}), 행동 편차 L2={bd_l2:.3f} (정석 근접)"
+                f"{reference} 대비 피트니스 통계적 우위({report.score_diff_mean:+.3f}, "
+                f"p={report.score_p_value:.4f}), {wr_note}, 행동 편차 L2={bd_l2:.3f} (정석 근접)"
+            )
+        elif ab_status == STATUS_FAIL:
+            verdict = STATUS_FAIL
+            eligible = False
+            rationale = (
+                f"{reference} 대비 통계적 열위(피트니스 {report.score_diff_mean:+.3f}, "
+                f"p={report.score_p_value:.4f}), {wr_note}"
             )
         elif competitive and divergent:
             verdict = STATUS_CHECK
             eligible = False
             rationale = (
                 f"행동 편차(L2={bd_l2:.3f})가 크고 {reference}와 대등하나 "
-                f"통계적 우위 미확정(p={report.score_p_value:.4f}) — 표본 확대 권장"
-            )
-        elif statistically_inferior:
-            verdict = STATUS_FAIL
-            eligible = False
-            rationale = (
-                f"{reference} 대비 통계적 열위({report.score_diff_mean:+.3f}, "
-                f"p={report.score_p_value:.4f})"
+                f"통계적 우위 미확정(피트니스 p={report.score_p_value:.4f}, {wr_note}) — 표본 확대 권장"
             )
         else:
             verdict = STATUS_CHECK
             eligible = False
             rationale = (
-                f"{reference} 대비 유의 차이 미확정({report.score_diff_mean:+.3f}, "
-                f"p={report.score_p_value:.4f})"
+                f"{reference} 대비 유의 차이 미확정(피트니스 {report.score_diff_mean:+.3f}, "
+                f"p={report.score_p_value:.4f}, {wr_note})"
+            )
+
+        if eligible and report.n_paired_seeds < min_seeds_for_l3:
+            eligible = False
+            rationale = (
+                f"[L3 표본 부족: {report.n_paired_seeds}/{min_seeds_for_l3}판 · 최종 검증 1,000판 권장] "
+                f"{rationale}"
             )
 
         if not is_official:
@@ -371,6 +443,9 @@ def analyze_eval_compare(
                 verdict=verdict,
                 l3_briefing_eligible=eligible,
                 rationale=rationale,
+                win_rate_diff=report.win_rate_diff,
+                win_rate_diff_ci95=report.win_rate_diff_ci95,
+                win_rate_p_value=wr_p,
             )
         )
 
@@ -402,17 +477,28 @@ def render_discovery_markdown(
         f"- **분석 후보 수**: {len(verdicts)}개",
         f"- **`vic666idle` L3 실전 브리핑 승인 후보**: {sum(v.l3_briefing_eligible for v in verdicts)}개",
         "",
-        "| 후보 정책 | 승률 (Wilson 95% CI) | 생존율 | 점수 평균 | vs 기준선 차이 [95% CI] | p-value | 행동 L2 편차 | 판정 | L3 브리핑 |",
+        "| 후보 정책 | 승률 (Wilson 95% CI) | 승률 차 [95% CI] (p) | 생존율 | 피트니스 평균 | 피트니스 차 [95% CI] (p) | 행동 L2 편차 | 판정 | L3 브리핑 |",
         "|---|---:|---:|---:|---:|---:|---:|---|---|",
     ]
     for v in verdicts:
-        surv_str = f"{v.survival_rate * 100:.1f}%" if v.survival_rate is not None else "—"
+        surv_str = (
+            f"{v.survival_rate * 100:.1f}%" if v.survival_rate is not None else "—"
+        )
         win_str = f"{v.win_rate * 100:.1f}% [{v.win_ci95[0] * 100:.1f}, {v.win_ci95[1] * 100:.1f}]"
-        diff_str = f"{v.score_diff_vs_classic:+.3f} [{v.score_diff_ci95[0]:+.3f}, {v.score_diff_ci95[1]:+.3f}]"
+        wr_diff_str = (
+            f"{v.win_rate_diff * 100:+.1f}%p "
+            f"[{v.win_rate_diff_ci95[0] * 100:+.1f}, {v.win_rate_diff_ci95[1] * 100:+.1f}] "
+            f"({v.win_rate_p_value:.4f})"
+        )
+        diff_str = (
+            f"{v.score_diff_vs_classic:+.3f} "
+            f"[{v.score_diff_ci95[0]:+.3f}, {v.score_diff_ci95[1]:+.3f}] "
+            f"({v.score_p_value:.4f})"
+        )
         l3_str = "승인" if v.l3_briefing_eligible else "보류"
         lines.append(
-            f"| `{v.name}` | {win_str} | {surv_str} | {v.score_mean:+.3f} | {diff_str} | "
-            f"{v.score_p_value:.4f} | {v.bd_l2_vs_classic:.3f} | {v.verdict} | {l3_str} |"
+            f"| `{v.name}` | {win_str} | {wr_diff_str} | {surv_str} | {v.score_mean:+.3f} | "
+            f"{diff_str} | {v.bd_l2_vs_classic:.3f} | {v.verdict} | {l3_str} |"
         )
 
     lines.append("")
@@ -420,7 +506,9 @@ def render_discovery_markdown(
     lines.append("")
     for v in verdicts:
         bd_txt = ", ".join(f"{x:.3f}" for x in v.bd_mean)
-        lines.append(f"- **`{v.name}`** ({v.verdict}): {v.rationale} · BD(확장,군사,벌목,탐험)=`({bd_txt})`")
+        lines.append(
+            f"- **`{v.name}`** ({v.verdict}): {v.rationale} · BD(확장,군사,벌목,탐험)=`({bd_txt})`"
+        )
 
     eligible = [v for v in verdicts if v.l3_briefing_eligible]
     lines.append("")
@@ -444,7 +532,9 @@ def render_discovery_markdown(
 
     if strategy_card_md:
         lines.append("")
-        lines.append("## 대표 리플레이 전략 카드 (`sim/replay_inspector.py` 공개 행동 기록)")
+        lines.append(
+            "## 대표 리플레이 전략 카드 (`sim/replay_inspector.py` 공개 행동 기록)"
+        )
         lines.append("")
         lines.append(strategy_card_md.strip())
 
@@ -458,11 +548,22 @@ def render_discovery_markdown(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate vic666reg strategy discovery report.")
-    parser.add_argument("compare_json", type=Path, help="Output JSON from rl/eval_compare.py")
+    parser = argparse.ArgumentParser(
+        description="Generate vic666reg strategy discovery report."
+    )
+    parser.add_argument(
+        "compare_json", type=Path, help="Output JSON from rl/eval_compare.py"
+    )
     parser.add_argument("--reference", default="VIC-Classic")
     parser.add_argument("--min-divergence", type=float, default=0.25)
-    parser.add_argument("--strategy-card", type=Path, default=None, help="Optional Markdown card from sim/replay_inspector.py")
+    parser.add_argument("--min-seeds-for-pass", type=int, default=30)
+    parser.add_argument("--min-seeds-for-l3", type=int, default=30)
+    parser.add_argument(
+        "--strategy-card",
+        type=Path,
+        default=None,
+        help="Optional Markdown card from sim/replay_inspector.py",
+    )
     parser.add_argument(
         "--strategy-diff",
         nargs=2,
@@ -491,6 +592,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload,
         reference=args.reference,
         min_divergence_l2=args.min_divergence,
+        min_seeds_for_pass=args.min_seeds_for_pass,
+        min_seeds_for_l3=args.min_seeds_for_l3,
     )
     card_md = (
         args.strategy_card.read_text(encoding="utf-8")
