@@ -19,9 +19,12 @@ from sim.snapshot_pool import play_to_capture_countdown, play_to_siege_contact
 from .obs_layout import OBS_CITIES_COLUMNS, OBS_UNITS_COLUMNS
 from .relay import (
     DIFFICULTIES,
+    add_rear_args,
     check_capital_walls,
     env_config,
     load_pool,
+    rear_fraction,
+    rear_start,
     walled_target,
 )
 from .run_gate import T120_STAGES
@@ -368,26 +371,32 @@ def batched_runs(agent, pairs, difficulty, limit, jobs, *, contact=False):
     return rows
 
 
-def batched_tactics(agent, pairs, difficulty, limit, jobs):
+def batched_tactics(agent, pairs, difficulty, limit, jobs, rear=None):
     rows = batched_runs(agent, pairs, difficulty, limit, jobs)
-    return _tactics_summary(rows)
+    return _tactics_summary(rows, rear)
 
 
-def _walled_summary(rows):
+def _walled_summary(rows, rear=None):
     """Count episodes, including each stochastic repeat as in overall win_rate."""
-    wins = [int(r["won"]) for r in rows if r.get("walled")]
-    return {
-        "walled_starts": len(wins),
-        "walled_conquests": sum(wins),
-        "walled_win_rate": round(sum(wins) / len(wins), 4) if wins else None,
-    }
+    groups = {"walled": [r for r in rows if r.get("walled")]}
+    if rear is not None:
+        # Batched output is in pool order. Serial repeats share a start index.
+        groups["rear"] = [r for i, r in enumerate(rows) if rear[r.get("start", i)]]
+        groups["walled_rear"] = [r for r in groups["rear"] if r["walled"]]
+    result = {}
+    for key, group in groups.items():
+        wins = sum(int(r["won"]) for r in group)
+        result[f"{key}_starts"] = len(group)
+        result[f"{key}_conquests"] = wins
+        result[f"{key}_win_rate"] = round(wins / len(group), 4) if group else None
+    return result
 
 
-def _tactics_summary(rows):
+def _tactics_summary(rows, rear=None):
     won = sum(int(row["won"]) for row in rows)
     return {
         "runs": len(rows),
-        **_walled_summary(rows),
+        **_walled_summary(rows, rear),
         "won": won,
         "win_rate": round(won / len(rows), 4) if rows else None,
         **siege.summarize_tactics([row["tactics"] for row in rows]),
@@ -479,7 +488,10 @@ def serial_tactics(
         "limit": limit,
         "layout": layout,
         "starts": len(pool["snaps"]),
-        "policies": {name: _tactics_summary(rows) for name, rows in runs.items()},
+        "policies": {
+            name: _tactics_summary(rows, pool.get("rear"))
+            for name, rows in runs.items()
+        },
     }
 
 
@@ -525,6 +537,8 @@ def evaluate(
     failures,
     jobs=1,
     contact_anatomy=False,
+    min_rear_unit_dist=None,
+    min_rear_unit_frac=None,
 ):
     if (
         not pool["snaps"]
@@ -532,6 +546,18 @@ def evaluate(
         or None in pool["cids"]
     ):
         raise ValueError("Expected nonempty pool with a target for each start")
+    fraction = rear_fraction(min_rear_unit_dist, min_rear_unit_frac)
+    if fraction is not None:
+        env = _pool_env(pool, difficulty)
+        env.load_snapshot(pool["snaps"][0])
+        # All starts share static unit rules. Read positions from each start only.
+        pool = {
+            **pool,
+            "rear": [
+                rear_start(snap, cid, env.world, min_rear_unit_dist, fraction)
+                for snap, cid in zip(pool["snaps"], pool["cids"], strict=True)
+            ],
+        }
     args = {"difficulty": difficulty, "policies": baselines}
     if difficulty == "deity":
         args["limit"] = siege.gate_stage_limit("emperor", stage)
@@ -631,7 +657,7 @@ def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device
         if len({r["start"] for r in records}) != len(starts):
             raise ValueError(f"Incomplete contact evaluation for {name}")
         summary = siege.summarize_contact(starts, records, theta)
-        summary.update(_walled_summary(records))
+        summary.update(_walled_summary(records, pool.get("rear")))
         summary["subgroups"] = summarize_subgroups(records)
         summary.update(metadata.get(name, {}))
         summary["front_peak"] = float(
@@ -664,7 +690,9 @@ def checkpoint_rows(
             else "legacy"
         )
         if jobs > 1:
-            row = batched_tactics(agent, pairs, difficulty, limit, jobs)
+            row = batched_tactics(
+                agent, pairs, difficulty, limit, jobs, pool.get("rear")
+            )
         else:
             run = serial_tactics(
                 pool,
@@ -698,6 +726,20 @@ def checkpoint_rows(
 
 
 def _subgroup_table(result, pct):
+    extra = []
+    if any("rear_starts" in r for r in result["policies"].values()):
+        for key in ("rear", "walled_rear"):
+            extra.extend(
+                [
+                    "",
+                    f"| policy | {key}_starts | {key}_conquests | {key}_win_rate |",
+                    "|---|---:|---:|---:|",
+                ]
+            )
+            for name, row in result["policies"].items():
+                extra.append(
+                    f"| {name} | {row[key + '_starts']} | {row[key + '_conquests']} | {pct(row[key + '_win_rate'])} |"
+                )
     lines = [
         "| policy | walled_starts | walled_conquests | walled_win_rate |",
         "|---|---:|---:|---:|",
@@ -705,6 +747,7 @@ def _subgroup_table(result, pct):
             f"| {name} | {r['walled_starts']} | {r['walled_conquests']} | {pct(r['walled_win_rate'])} |"
             for name, r in result["policies"].items()
         ],
+        *extra,
         "",
         "### subgroups",
         "",
@@ -802,6 +845,7 @@ def main(argv=None):
     parser.add_argument("--baselines", default="conquest")
     parser.add_argument("--pool-file", type=Path)
     parser.add_argument("--ai-capital-walls", action="store_true")
+    add_rear_args(parser)
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="prince")
     parser.add_argument("--stage", default="k8")
     parser.add_argument(
@@ -841,6 +885,10 @@ def main(argv=None):
     )
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
+    try:
+        rear_fraction(args.min_rear_unit_dist, args.min_rear_unit_frac)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.contact_anatomy and args.assembly_failures:
         parser.error("--contact-anatomy already includes S35 failure diagnostics")
     if args.jobs > 1 and (args.eval_policy != "greedy" or args.assembly_failures):
@@ -906,6 +954,8 @@ def main(argv=None):
         args.assembly_failures,
         args.jobs,
         contact_anatomy=args.contact_anatomy,
+        min_rear_unit_dist=args.min_rear_unit_dist,
+        min_rear_unit_frac=args.min_rear_unit_frac,
     )
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
