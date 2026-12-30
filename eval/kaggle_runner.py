@@ -11,7 +11,9 @@ using the official free `kaggle` CLI while strictly enforcing AGENTS.md §1.3:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -36,6 +38,9 @@ SUMMARY_SCALAR_KEYS: tuple[str, ...] = (
     "eval_fitness",
     "eval_reward",
     "conquest_rate",
+    "eval_pass_rate",
+    "eval_fortify_rate",
+    "eval_declare_war_rate",
     "sps",
     "max_rss_gb",
     "arch",
@@ -52,12 +57,27 @@ SUMMARY_SCALAR_KEYS: tuple[str, ...] = (
 
 
 @dataclass(frozen=True)
+class ExperimentSpec:
+    """Declarative single-source experiment metadata (P2-1 / H75)."""
+
+    experiment_id: str
+    parent_checkpoint: str
+    difficulty: str
+    hypothesis: str
+    changed_variable: str
+    fixed_conditions: str
+    primary_metric: str
+    eval_seed_zone: str = "regression(200000) + dev(210000)"
+
+
+@dataclass(frozen=True)
 class TrackSpec:
     slug: str
     title: str
     commands: tuple[str, ...]
     tar_name: str | None = None
     tar_paths: tuple[str, ...] = ()
+    experiment: ExperimentSpec | None = None
 
 
 B5_PPO_FLAGS = (
@@ -405,6 +425,38 @@ B18B_KING_REAR_PW0_FLAGS = (
     "--lr-max 3e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
     "--eval-policy greedy --compact-log --min-stage-updates 15 --updates 80 --seed 42 "
     "--rollout-temperature 0.85 --rollout-temperature-end 0.65"
+)
+
+B19_PW0_ABLATION_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.40 --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.0012 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.25 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 2e-5 --lr-schedule adaptive "
+    "--lr-max 3e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 10 --updates 40 --seed 42 "
+    "--rollout-temperature 0.85 --rollout-temperature-end 0.65"
+)
+
+B19B_LOWRELAY_PW0_FLAGS = (
+    "--env sim --profile local_rtx3050 --workers 4 --envs-per-worker 3 --steps 1024 "
+    "--mode conquest_draw_penalty --draw-penalty -0.40 --eval-score-mode draw_penalty "
+    "--save-best-conquest --arch v8 "
+    "--obs-units-layout nearest_14_10 --obs-cities-layout cap_reserve_1 "
+    "--gamma-mode turn --gamma 0.995 --gae-lambda-mode turn --gae-lambda 0.97 "
+    "--no-bootstrap-on-truncation --critic-warmup-updates 3 --entropy-coef 0.0008 "
+    "--logit-mean-l2-coef 0.002 --logit-l2-coef 0.0001 --eval-at-start "
+    "--sil-coef 0.20 --sil-eviction episode_uniform --sil-balance-pools "
+    "--sil-max-per-episode 64 --sil-max-per-seed 4 "
+    "--shaping-coef 0.05 --weight-decay 0.0001 --lr 1.5e-5 --lr-schedule adaptive "
+    "--lr-max 2.5e-5 --target-kl 0.015 --eval-jobs 4 --eval-interval 5 --eval-seeds 64 "
+    "--eval-policy greedy --compact-log --min-stage-updates 10 --updates 40 --seed 42 "
+    "--rollout-temperature 0.80 --rollout-temperature-end 0.60"
 )
 
 B5_COMMON = (
@@ -845,6 +897,65 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
         tar_name="vic666_b18b_king_rearmarch_pw0_s42.tar.gz",
         tar_paths=("runs/kaggle_b18b_king_*_s42",),
     ),
+    "b19": TrackSpec(
+        slug="vic666-b19-pw0-ablation-b17s1",
+        title="vic666 b19 pw0 ablation b17s1",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b17 --aliases b17_s1 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 48 --seed-start 5900000 --turns-before-capture 16,24 --require-walled-target --max-seeds 3072 --output-prefix runs/b19_pwalls_tr_wcd",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target pre_war_countdown --policies conquest --size 96 --seed-start 5920000 --turns-before-war 0 --max-seeds 2560 --output-prefix runs/b19_pwalls_tr_pw",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 5950000 --turns-before-capture 16 --require-walled-target --max-seeds 2560 --output-prefix runs/b19_pwalls_test_wcd",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B19_PW0_ABLATION_FLAGS} --relay-pool runs/b19_pwalls_tr_wcd_k16.jsonl,runs/b19_pwalls_tr_wcd_k24.jsonl --relay-pool-weights 0.50,0.50 --relay-ratio 0.50 --relay-ratio-end 0.20 --relay-max-turns 120 --init-weights runs/synced_ckpts/b17_s1.pt --env-seed-start 120000000 --out runs/kaggle_b19_pw0_0pct_s42",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B19_PW0_ABLATION_FLAGS} --relay-pool runs/b19_pwalls_tr_pw_pw0.jsonl,runs/b19_pwalls_tr_wcd_k16.jsonl,runs/b19_pwalls_tr_wcd_k24.jsonl --relay-pool-weights 0.30,0.35,0.35 --relay-ratio 0.50 --relay-ratio-end 0.20 --relay-max-turns 120 --init-weights runs/synced_ckpts/b17_s1.pt --env-seed-start 120000000 --out runs/kaggle_b19_pw0_30pct_s42",
+            "python -m rl.tactical_eval --difficulty prince --ai-capital-walls --stage k16 --max-turns 120 --min-rear-unit-dist 9 --min-rear-unit-frac 0.5 --pool-file runs/b19_pwalls_test_wcd_k16.jsonl --checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b17_s1=runs/synced_ckpts/b17_s1.pt,b19_pw0_0=runs/kaggle_b19_pw0_0pct_s42/best_conquest.pt,b19_pw0_30=runs/kaggle_b19_pw0_30pct_s42/best_conquest.pt --jobs 4 --json /kaggle/working/b19_indep_tactical32.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b17_s1=runs/synced_ckpts/b17_s1.pt,b19_pw0_0_conq=runs/kaggle_b19_pw0_0pct_s42/best_conquest.pt,b19_pw0_30_conq=runs/kaggle_b19_pw0_30pct_s42/best_conquest.pt --output /kaggle/working/b19_reg_eval64.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b17_s1=runs/synced_ckpts/b17_s1.pt,b19_pw0_0_conq=runs/kaggle_b19_pw0_0pct_s42/best_conquest.pt,b19_pw0_30_conq=runs/kaggle_b19_pw0_30pct_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b19_pw0_30_conq --strategy-card-out /kaggle/working/b19_dev_strategy_card.md --output /kaggle/working/b19_dev_eval64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b19_pw0_30pct_s42/best_conquest.pt --label B19-pw0-30 --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b19_pw0_30_anatomy64.json",
+        ),
+        tar_name="vic666_b19_pw0_ablation_b17s1_s42.tar.gz",
+        tar_paths=("runs/kaggle_b19_pw0_*_s42",),
+        experiment=ExperimentSpec(
+            experiment_id="B19",
+            parent_checkpoint="b17_s1 (ckpt-b17)",
+            difficulty="prince + ai_capital_walls",
+            hypothesis="Adding pw0=30% restores T1 declaration & conquest while preserving walled k16 siege skill",
+            changed_variable="pw0 relay share: 0% (Arm A) vs 30% (Arm B)",
+            fixed_conditions="init=b17_s1, updates=40, lr=2e-5, seed=42, env_seed=120000000, relay 0.50->0.20, k16:k24=1:1",
+            primary_metric="T1 conquest rate & eval_declare_war_rate (reg 200000 + dev 210000) & indep k16 tactical (5950000)",
+            eval_seed_zone="indep_k16(5950000) + reg(200000) + dev(210000)",
+        ),
+    ),
+    "b19b": TrackSpec(
+        slug="vic666-b19b-indep-dev128-and-lowrelay",
+        title="vic666 b19b indep dev128 and lowrelay",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b14 --aliases b14_conq --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b15 --aliases b15b_k20 --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b17 --aliases b17_s1,b17b_s2_conq --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b18 --aliases b18_b16b_conq --dest runs/synced_ckpts",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 128 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b14_conq=runs/synced_ckpts/b14_conq.pt,b15b_k20=runs/synced_ckpts/b15b_k20.pt,b16b_conq=runs/synced_ckpts/b16b_conq.pt,b17_s1=runs/synced_ckpts/b17_s1.pt,b18_b16b_conq=runs/synced_ckpts/b18_b16b_conq.pt --output /kaggle/working/b19b_pwalls_dev128.json",
+            f"python -m rl.eval_compare {B13B_KING_COMMON} --env sim --episodes 128 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b14_conq=runs/synced_ckpts/b14_conq.pt,b15b_k20=runs/synced_ckpts/b15b_k20.pt,b16b_conq=runs/synced_ckpts/b16b_conq.pt,b17b_s2_conq=runs/synced_ckpts/b17b_s2_conq.pt --output /kaggle/working/b19b_king_dev128.json",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target pre_war_countdown --policies conquest --size 96 --seed-start 5960000 --turns-before-war 0 --max-seeds 2560 --output-prefix runs/b19b_pwalls_tr_pw",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B19B_LOWRELAY_PW0_FLAGS} --relay-pool runs/b19b_pwalls_tr_pw_pw0.jsonl --relay-ratio 0.15 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 121000000 --out runs/kaggle_b19b_pwalls_lowrelay_pw0_s42",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b19b_low_best=runs/kaggle_b19b_pwalls_lowrelay_pw0_s42/best_ppo.pt,b19b_low_conq=runs/kaggle_b19b_pwalls_lowrelay_pw0_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b19b_low_conq --strategy-card-out /kaggle/working/b19b_dev_strategy_card.md --output /kaggle/working/b19b_lowrelay_dev64.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b19b_low_best=runs/kaggle_b19b_pwalls_lowrelay_pw0_s42/best_ppo.pt,b19b_low_conq=runs/kaggle_b19b_pwalls_lowrelay_pw0_s42/best_conquest.pt --output /kaggle/working/b19b_lowrelay_reg64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b19b_pwalls_lowrelay_pw0_s42/best_conquest.pt --label B19b-lowrelay-pw0 --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b19b_lowrelay_anatomy64.json",
+        ),
+        tar_name="vic666_b19b_indep_dev128_lowrelay_s42.tar.gz",
+        tar_paths=("runs/kaggle_b19b_pwalls_*_s42",),
+        experiment=ExperimentSpec(
+            experiment_id="B19b",
+            parent_checkpoint="b16b_conq (ckpt-b16) + indep champion eval",
+            difficulty="prince + ai_capital_walls & king b1",
+            hypothesis="1) Independent dev-seed 210000 (128ep) verifies true champion ranking; 2) B-14 style low relay (0.15->0.00, pw0 only) avoids PASS inflation & siege forgetting",
+            changed_variable="relay_ratio 0.15->0.00 pure pw0 (vs B-18 0.65->0.25 mixed war relays)",
+            fixed_conditions="init=b16b_conq, updates=40, lr=1.5e-5, seed=42, draw_penalty=-0.40",
+            primary_metric="T1 conquest rate, eval_pass_rate, eval_declare_war_rate on unseen dev(210000)",
+            eval_seed_zone="dev(210000..210127) + reg(200000..200063)",
+        ),
+    ),
     "b1-eval": TrackSpec(
         slug="vic666-b1-v06b5-eval",
         title="vic666 B1 v06b5 eval",
@@ -965,6 +1076,7 @@ def build_kernel_script(
 from __future__ import annotations
 
 import glob
+import json
 import os
 import shlex
 import subprocess
@@ -1017,6 +1129,18 @@ def main() -> None:
     if GIT_REF == "main":
         run(["git", "-C", str(REPO_DIR), "pull", "--ff-only", "origin", "main"], cwd=REPO_DIR)
     run([sys.executable, "-m", "pip", "install", "-q", "gymnasium", "numpy", "psutil", "pytest", "ruff"])
+    resolved_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=str(REPO_DIR), text=True
+    ).strip()
+    print(f"[GIT SHA] requested={{GIT_REF}} resolved={{resolved_sha}}", flush=True)
+    (WORK_ROOT / "run_meta.json").write_text(
+        json.dumps(
+            {{"repo_url": REPO_URL, "requested_git_ref": GIT_REF, "resolved_git_sha": resolved_sha}},
+            indent=2,
+        )
+        + "\\n",
+        encoding="utf-8",
+    )
     run(["git", "log", "-n", "1", "--oneline"], cwd=REPO_DIR)
 
     try:
@@ -1155,6 +1279,135 @@ def extract_safe_tar_summaries(tar_path: Path) -> list[dict[str, Any]]:
     return summaries
 
 
+def extract_diverse_elites_from_tar(
+    tar_path: Path,
+    ckpt_dest: Path,
+    *,
+    existing_hashes: set[str],
+    fitness_margin: float = 0.15,
+    overwrite: bool = True,
+) -> list[dict[str, Any]]:
+    """P1-4 (H75): Extract at most one non-duplicate high-BD-divergence elite per run from archive.json."""
+    if not tar_path.is_file():
+        return []
+    extracted: list[dict[str, Any]] = []
+    with tarfile.open(tar_path, mode="r:*") as tf:
+        members = {
+            m.name.replace("\\", "/").lstrip("./"): m
+            for m in tf.getmembers()
+            if m.isfile() and not m.issym() and not m.islnk()
+        }
+        for norm_name, member in members.items():
+            parts = [p for p in norm_name.split("/") if p not in ("", ".")]
+            if not parts or ".." in parts or parts[-1] != "archive.json":
+                continue
+            if member.size <= 0 or member.size > 16 * 1024 * 1024:
+                continue
+            fobj = tf.extractfile(member)
+            if fobj is None:
+                continue
+            try:
+                data = json.loads(fobj.read().decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                continue
+            elites = data.get("elites") if isinstance(data, dict) else None
+            if not isinstance(elites, list) or len(elites) < 2:
+                continue
+            valid = [
+                e
+                for e in elites
+                if isinstance(e, dict)
+                and isinstance(e.get("fitness"), (int, float))
+                and isinstance(e.get("descriptor"), list)
+                and len(e["descriptor"]) == 4
+                and isinstance(e.get("checkpoint"), str)
+            ]
+            if len(valid) < 2:
+                continue
+            best_elite = max(valid, key=lambda e: float(e["fitness"]))
+            best_fit = float(best_elite["fitness"])
+            best_bd = [float(x) for x in best_elite["descriptor"]]
+            run_dir = parts[-2] if len(parts) >= 2 else "root"
+            run_prefix = "/".join(parts[:-1])
+
+            candidates: list[tuple[float, float, dict[str, Any], tarfile.TarInfo]] = []
+            for e in valid:
+                fit = float(e["fitness"])
+                if fit < best_fit - fitness_margin:
+                    continue
+                bd = [float(x) for x in e["descriptor"]]
+                l2 = math.sqrt(
+                    sum((a - b) ** 2 for a, b in zip(bd, best_bd, strict=True))
+                )
+                if l2 <= 1e-6:
+                    continue
+                raw_ckpt = str(e["checkpoint"]).replace("\\", "/").lstrip("./")
+                ckpt_member = members.get(raw_ckpt)
+                if ckpt_member is None:
+                    rel_candidate = f"{run_prefix}/{Path(raw_ckpt).name}"
+                    ckpt_member = members.get(rel_candidate)
+                if ckpt_member is None:
+                    for m_name, m_obj in members.items():
+                        if m_name.startswith(f"{run_prefix}/") and m_name.endswith(
+                            f"/{Path(raw_ckpt).name}"
+                        ):
+                            ckpt_member = m_obj
+                            break
+                if ckpt_member is not None and ckpt_member.size > 0:
+                    candidates.append((l2, fit, e, ckpt_member))
+
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for l2, fit, elite, ckpt_member in candidates:
+                cf = tf.extractfile(ckpt_member)
+                if cf is None:
+                    continue
+                payload_bytes = cf.read()
+                digest = hashlib.sha256(payload_bytes).hexdigest()
+                if digest in existing_hashes:
+                    continue
+                out_path = ckpt_dest / run_dir / "best_diverse.pt"
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                if out_path.exists() and not overwrite:
+                    break
+                out_path.write_bytes(payload_bytes)
+                existing_hashes.add(digest)
+                extracted.append(
+                    {
+                        "alias": f"{run_dir[:40]}_diverse",
+                        "file": out_path.name,
+                        "run_dir": run_dir,
+                        "size_bytes": len(payload_bytes),
+                        "sha256": digest,
+                        "fitness": fit,
+                        "bd_l2_from_best": round(l2, 4),
+                        "descriptor": [round(float(x), 4) for x in elite["descriptor"]],
+                    }
+                )
+                break
+    return extracted
+
+
+def format_experiment_table(track_names: list[str] | None = None) -> str:
+    """P2-1 (H75): Render declarative ExperimentSpec metadata for tracks as a Markdown table."""
+    names = track_names or [
+        k for k, spec in BUILTIN_TRACKS.items() if spec.experiment is not None
+    ]
+    lines = [
+        "| 실험 ID | 부모 체크포인트 | 난이도 | 변경 변수 | 고정 조건 | 주 지표 | 평가 시드 구획 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for name in names:
+        spec = BUILTIN_TRACKS.get(name)
+        if spec is None or spec.experiment is None:
+            continue
+        e = spec.experiment
+        lines.append(
+            f"| `{e.experiment_id}` (`{name}`) | `{e.parent_checkpoint}` | {e.difficulty} "
+            f"| {e.changed_variable} | {e.fixed_conditions} | {e.primary_metric} | `{e.eval_seed_zone}` |"
+        )
+    return "\n".join(lines)
+
+
 def process_downloaded_outputs(
     out_dir: Path,
     *,
@@ -1165,11 +1418,13 @@ def process_downloaded_outputs(
     """Extract `.pt` checkpoints + sanitized run summaries from `.tar.gz` outputs and remove archives."""
     archives = sorted(out_dir.glob("*.tar.gz"))
     all_ckpts: list[tuple[str, Path]] = []
+    all_diverse: list[dict[str, Any]] = []
     all_summaries: list[dict[str, Any]] = []
     removed_archives: list[str] = []
 
     for tar_path in archives:
         all_summaries.extend(extract_safe_tar_summaries(tar_path))
+        seen_hashes: set[str] = set()
         try:
             extracted = sync_ckpts.import_tar_checkpoints(
                 tar_path,
@@ -1182,9 +1437,18 @@ def process_downloaded_outputs(
                     f"{alias[:43]}_conq" if path.name == "best_conquest.pt" else alias
                 )
                 all_ckpts.append((norm_alias, path))
+                seen_hashes.add(sync_ckpts.sha256_file(path))
         except ValueError as exc:
             if "No matching checkpoints" not in str(exc):
                 raise
+        all_diverse.extend(
+            extract_diverse_elites_from_tar(
+                tar_path,
+                ckpt_dest,
+                existing_hashes=seen_hashes,
+                overwrite=overwrite_ckpts,
+            )
+        )
         if not keep_tar:
             tar_path.unlink(missing_ok=True)
             removed_archives.append(tar_path.name)
@@ -1192,6 +1456,21 @@ def process_downloaded_outputs(
     stray_clone = out_dir / "vic666reg"
     if stray_clone.is_dir():
         shutil.rmtree(stray_clone, ignore_errors=True)
+
+    run_meta_path = out_dir / "run_meta.json"
+    run_meta: dict[str, Any] = {}
+    if run_meta_path.is_file():
+        try:
+            loaded_meta = json.loads(run_meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_meta, dict):
+                run_meta = {
+                    k: v
+                    for k, v in loaded_meta.items()
+                    if k in ("requested_git_ref", "resolved_git_sha")
+                    and isinstance(v, str)
+                }
+        except json.JSONDecodeError:
+            run_meta = {}
 
     report_files = sorted(
         p.name
@@ -1201,6 +1480,7 @@ def process_downloaded_outputs(
         and p.name != "summary.json"
     )
     summary_payload = {
+        "run_meta": run_meta,
         "checkpoints": [
             {
                 "alias": alias,
@@ -1211,6 +1491,7 @@ def process_downloaded_outputs(
             }
             for alias, path in all_ckpts
         ],
+        "diverse_elites": all_diverse,
         "runs": all_summaries,
         "report_files": report_files,
         "removed_archives": removed_archives,
@@ -1224,6 +1505,12 @@ def process_downloaded_outputs(
 
 def format_summary_markdown(kernel_ref: str, summary: dict[str, Any]) -> str:
     lines = [f"### Kaggle 회수 요약 (`{kernel_ref}`)"]
+    run_meta = summary.get("run_meta") or {}
+    if run_meta.get("resolved_git_sha"):
+        lines.append(
+            f"- 실행 커밋 SHA: `{run_meta['resolved_git_sha'][:12]}` "
+            f"(요청 `{run_meta.get('requested_git_ref', '-')}`)"
+        )
     runs = summary.get("runs") or []
     if runs:
         lines.extend(
@@ -1234,10 +1521,16 @@ def format_summary_markdown(kernel_ref: str, summary: dict[str, Any]) -> str:
             ]
         )
         for r in runs:
+            diag_bits = []
+            if isinstance(r.get("eval_pass_rate"), (int, float)):
+                diag_bits.append(f"pass={r['eval_pass_rate']:.2f}")
+            if isinstance(r.get("eval_declare_war_rate"), (int, float)):
+                diag_bits.append(f"decl={r['eval_declare_war_rate']:.2f}")
+            diag_suffix = f", {', '.join(diag_bits)}" if diag_bits else ""
             lines.append(
                 f"| `{r.get('run_dir', '-')}` | {r.get('logged_updates', 0)} "
                 f"| {r.get('best_iteration', '-')} | {r.get('best_ppo_fitness', '-')} "
-                f"| `arch={r.get('arch', '-')}`, `u={r.get('obs_units_columns', 16)}/c={r.get('obs_cities_columns', 16)}` |"
+                f"| `arch={r.get('arch', '-')}`, `u={r.get('obs_units_columns', 16)}/c={r.get('obs_cities_columns', 16)}`{diag_suffix} |"
             )
     ckpts = summary.get("checkpoints") or []
     if ckpts:
@@ -1247,6 +1540,15 @@ def format_summary_markdown(kernel_ref: str, summary: dict[str, Any]) -> str:
             + ", ".join(
                 f"`{c['alias']}` (`{c['sha256'][:10]}`, {c['size_bytes'] / (1024 * 1024):.2f} MiB)"
                 for c in ckpts
+            )
+        )
+    diverse = summary.get("diverse_elites") or []
+    if diverse:
+        lines.append(
+            "- 추출된 다양성 엘리트 (`P1-4`): "
+            + ", ".join(
+                f"`{d['alias']}` (fit={d['fitness']:.3f}, L2={d['bd_l2_from_best']:.3f}, `{d['sha256'][:10]}`)"
+                for d in diverse
             )
         )
     if summary.get("removed_archives"):

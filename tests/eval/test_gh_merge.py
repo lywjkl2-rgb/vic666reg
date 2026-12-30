@@ -242,3 +242,42 @@ def test_ship_and_intake_dry_run_enforce_ownership(
     out = capsys.readouterr().out
     assert "[DRY-RUN] ship H66" in out
     assert "[DRY-RUN] intake:" in out
+
+
+def test_p03_require_ci_blocks_missing_checks_and_waits_until_registered() -> None:
+    """P0-3 (H75): Empty CI rollup is blocked under require_ci=True, and wait_for_pr_ci polls until checks appear."""
+    unregistered_pr = {
+        "number": 220,
+        "title": "H75: CI enforcement",
+        "state": "OPEN",
+        "isDraft": False,
+        "mergeable": "MERGEABLE",
+        "headRefName": "h75-ci",
+        "baseRefName": "main",
+        "files": [{"path": "eval/gh_merge.py"}],
+        "statusCheckRollup": [],
+    }
+    ok_none, verdict_none, notes_none = gh_merge.evaluate_pr_readiness(
+        unregistered_pr, require_ci=True
+    )
+    assert not ok_none and verdict_none == "⚠️ 확인 필요"
+    assert any("no CI checks" in n for n in notes_none)
+
+    passed_pr = {
+        **unregistered_pr,
+        "statusCheckRollup": [
+            {"name": "Ruff & Eval L1", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        ],
+    }
+    calls = [unregistered_pr, passed_pr]
+    with (
+        mock.patch.object(
+            gh_merge, "fetch_pr_details", side_effect=lambda repo, nums: [calls.pop(0)]
+        ),
+        mock.patch.object(gh_merge.time, "sleep", return_value=None),
+    ):
+        final_pr = gh_merge.wait_for_pr_ci(
+            "owner/repo", 220, poll_seconds=1, timeout_seconds=10, require_ci=True
+        )
+    ok_fin, verdict_fin, _ = gh_merge.evaluate_pr_readiness(final_pr, require_ci=True)
+    assert ok_fin and verdict_fin == "✅ 통과"

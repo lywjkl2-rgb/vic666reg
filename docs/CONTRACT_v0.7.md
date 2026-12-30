@@ -81,8 +81,27 @@
 - **설정 키 및 기본값**: `sim/env.py` `V06_DEFAULTS["siege_no_move_and_fire"] = False` (bool).
   - **`False` (기본값)**: 기존 사격 규칙(`u["mp"] > 0`)을 **100% 그대로 유지**합니다. 기본값 실행 시 관측·행동 마스크·스냅샷·`state_hash()`·`deity 90/90` 지문·기존 `v0.6a~b5` 해시·7종 드라이런 SHA-256이 1바이트도 바뀌지 않습니다.
   - **`True` (옵트인, `--siege-no-move-and-fire` / `sim/t1_anatomy.py --rules-on siege_no_move_and_fire`)**:
-    - 공성 원거리 병종(`self.it_bombard[ut] == True`, 즉 `CATAPULT`·`TREBUCHET`)은 해당 턴에 **한 번이라도 이동력(`mp`)을 소모했다면**(`u["mp"] < self.it_mp[ut]`, 또는 이동 추적 플래그가 설정된 경우) `ranged_targets(u)`가 빈 리스트 `[]`를 반환하여 `A_RANGED` 행동이 합법 마스크에서 차단됩니다.
-    - **공정성(플레이어·AI 공통 적용)**: `World.ranged_targets(u)` 단일 지점에서 판정하므로 플레이어와 AI 주요 문명·도시국가·야만인 공성 유닛 모두에 동일하게 적용됩니다.
-    - **예외·경계 규칙**: 궁수·투석병·석궁병 등 일반 원거리(`it_bombard == False`)는 영향받지 않으며, `CATAPULT`/`TREBUCHET`도 턴 시작 직후 아직 이동하지 않은 상태(`mp == it_mp[ut]`)에서는 정상 사격할 수 있습니다. (현재 시뮬레이터에는 공성 이동후 사격 진급·위대한 장군이 없으므로 기본 이동력 기준과 정확히 일치합니다.)
+    - 공성 원거리 병종(`self.it_bombard[ut] == True`, 즉 `CATAPULT`·`TREBUCHET`)은 해당 턴에 **한 번이라도 이동력(`mp`)을 소모했다면**(`u["mp"] < self.it_moves[ut]`) `ranged_targets(u)`가 빈 리스트 `[]`를 반환하여 `A_RANGED` 행동이 합법 마스크에서 차단됩니다.
+    - **공정성(플레이어·AI 공통 적용)**: `World.ranged_targets(u)` 단일 지점에서 판정하므로 플레이어와 AI 주요 문명·도시국가·야만인 공성 유닛 모두에 동일하게 적용됩니다. *(단, 현재 시뮬레이터 AI는 투석기·트레뷰셋을 생산하지 않으므로 실효 제약은 현재 플레이어 공성 유닛에만 작용 — `S66` 확인.)*
+    - **예외·경계 규칙**: 궁수·투석병·석궁병 등 일반 원거리(`it_bombard == False`)는 영향받지 않으며, `CATAPULT`/`TREBUCHET`도 턴 시작 직후 아직 이동하지 않은 상태(`mp == it_moves[ut]`)에서는 정상 사격할 수 있습니다. (현재 시뮬레이터에는 공성 이동후 사격 진급·위대한 장군이 없으므로 기본 이동력 기준과 정확히 일치합니다.)
 - **상태·스냅샷 일관성**: 규칙 옵션이므로 `_NOT_STATE_CONFIG`에 넣지 않습니다. `False`(기본값)일 때는 기존 스냅샷·`state_hash()`와 바이트 동일성을 유지하고, `True`일 때만 규칙 상태에 반영합니다(`ai_capital_walls`와 동일 패턴).
-- **병렬 안전 적용 순서**: `S66`이 `sim/env.py`·`sim/world.py`·`sim/t1_anatomy.py`·`tests/sim/`에 먼저 구현해 병합한 뒤, 후속 `A67`이 `rl/` CLI 패스스루를 연결합니다.
+- **병렬 안전 적용 순서**: `S66`(#212)이 `sim/env.py`·`sim/world.py`·`sim/t1_anatomy.py`·`tests/sim/`에 먼저 구현해 병합한 뒤, 후속 `A67`이 `rl/` CLI 패스스루를 연결합니다.
+
+---
+
+## 8. [H75 추록 · 승인 완료] 평가 시드 3구획 분리 · 평가 기준 통일 · 실험 운영 규범 (`P0-1~P2-4`)
+
+1. **미학습 평가 시드 3구획 공식 분리 (`[200000, 300000)` 범위 내, `P1-3`)**:
+   - **`200000..200399` (고정 회귀 구획 · `regression`)**: 기존 챔피언(`b14_conq`, `b15b_k20`, `b16b_conq` 등)과의 연속 회귀 비교 전용.
+   - **`210000..219999` (개발 평가 구획 · `dev_eval`)**: 신규 실험(`B-19` 이후) 후보 비교·선별용 독립 평가 시드.
+   - **`250000..259999` (봉인 최종 검증 구획 · `final_test`)**: L3 실전 브리핑 승격 직전 1,000판 최종 통계 검증 전용 — 개발·튜닝 단계에서 절대 열람 금지.
+2. **전술 평가 · `T1` 평가 · 독립 평가 3단계 분리 (`P1-1`)**:
+   - 전술 선발용 풀(`--eval-relay-pool`)을 최종 `rl.tactical_eval` 채점에 재사용하지 않고, 별도 시드 구간의 독립 전술 평가 풀로 일반화 성능을 측정합니다.
+   - 전술 전문 모델(예: `b17_s1`)과 `T1` 챔피언(예: `b16b_conq`)을 별도 관리하며, `T1` 독립 평가 검증 전까지 기존 챔피언을 유지합니다.
+3. **평가 도구 관측 레이아웃 기록·일치 의무 (`P0-1`)**:
+   - `rl/eval_compare.py`와 `sim/t1_anatomy.py`는 체크포인트뿐 아니라 교사 기준선(`VIC-Classic`, `VIC-Classic-Conquest`)의 `obs_units_layout` / `obs_cities_layout`과 규칙 설정을 출력에 명시하고, 동일 조건 64판에서 시드별 승/무/패가 100% 일치함을 L1 회귀 시험으로 보증합니다(`S67`/`A67`).
+4. **통계 판정·L3 승인 단일화 (`P0-2`)**:
+   - `eval/discovery_report.py`는 `eval/ab_verifier.py`의 `compare_strategies()` 판정을 단일 진실 원천으로 사용하며, `difficulty`/`environment`/`official=True`가 모두 명시되지 않은 페이로드나 최소 표본 미달 결과는 진단용으로 분류해 L3 브리핑을 자동 보류합니다. 승률 검정(`win_rate_p_value`)과 피트니스 검정(`score_p_value`)을 분리 표기합니다.
+5. **실행 재현성 & 문서 경량화 (`P0-3` · `P1-4` · `P2-1~P2-4`)**:
+   - `eval/gh_merge.py ship`은 `A*`/`S*`/`H*` 모든 PR의 CI 등록·통과 확인 후 병합하고 병합된 정확한 커밋 SHA를 Kaggle `--git-ref`로 고정 전달하며, Kaggle 출력 `run_meta.json`에 `resolved_git_sha`를 기록합니다.
+   - 매 단계 갱신은 `docs/HANDOFF.md` + `docs/submissions/H*.md` + `docs/PROMPTS_PHASE*.md`로 일원화하며, `README.md`·`docs/KAGGLE_GUIDE.md`는 챔피언 교체나 핵심 규칙/워크플로우 변경 시에만 갱신합니다.

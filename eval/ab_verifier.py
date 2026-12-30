@@ -47,13 +47,18 @@ class ABComparisonReport:
     bd_mean_distance: float | None
     status: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    win_rate_p_value: float | None = None
 
     def to_markdown(self) -> str:
         c_lo, c_hi = self.candidate_win_ci95
         b_lo, b_hi = self.baseline_win_ci95
         d_lo, d_hi = self.win_rate_diff_ci95
         s_lo, s_hi = self.score_diff_ci95
-        bd_str = f"{self.bd_mean_distance:.3f}" if self.bd_mean_distance is not None else "미관측"
+        bd_str = (
+            f"{self.bd_mean_distance:.3f}"
+            if self.bd_mean_distance is not None
+            else "미관측"
+        )
 
         lines = [
             f"# A/B 전략 통계 검증 보고서 — `{self.candidate_name}` vs `{self.baseline_name}`",
@@ -63,12 +68,17 @@ class ABComparisonReport:
             f"| 후보 전략 | `{self.candidate_name}` |",
             f"| 대조 기준선 | `{self.baseline_name}` |",
             f"| 동일 미학습 시드 표본 수 | {self.n_paired_seeds}판 |",
-            f"| 기준선 승률 (95% Wilson CI) | {self.baseline_win_rate*100:.1f}% ({b_lo*100:.1f}% ~ {b_hi*100:.1f}%) |",
-            f"| 후보 전략 승률 (95% Wilson CI) | {self.candidate_win_rate*100:.1f}% ({c_lo*100:.1f}% ~ {c_hi*100:.1f}%) |",
-            f"| 승률 차이 (후보 - 기준선, 95% CI) | {self.win_rate_diff*100:+.1f}%p ({d_lo*100:+.1f}%p ~ {d_hi*100:+.1f}%p) |",
-            f"| 점수 평균 차이 (95% Bootstrap CI) | {self.score_diff_mean:+.3f} ({s_lo:+.3f} ~ {s_hi:+.3f}) |",
-            f"| 쌍대 순열 검정 p-value | {self.score_p_value:.4f} |",
-            f"| 실행 실패율 (후보 / 기준선) | {self.candidate_failure_rate*100:.2f}% / {self.baseline_failure_rate*100:.2f}% |",
+            f"| 기준선 승률 (95% Wilson CI) | {self.baseline_win_rate * 100:.1f}% ({b_lo * 100:.1f}% ~ {b_hi * 100:.1f}%) |",
+            f"| 후보 전략 승률 (95% Wilson CI) | {self.candidate_win_rate * 100:.1f}% ({c_lo * 100:.1f}% ~ {c_hi * 100:.1f}%) |",
+            f"| 승률 차이 (후보 - 기준선, 95% CI) | {self.win_rate_diff * 100:+.1f}%p ({d_lo * 100:+.1f}%p ~ {d_hi * 100:+.1f}%p) |",
+            *(
+                [f"| 승률 쌍대 순열 검정 p-value | {self.win_rate_p_value:.4f} |"]
+                if self.win_rate_p_value is not None
+                else []
+            ),
+            f"| 점수(피트니스) 평균 차이 (95% Bootstrap CI) | {self.score_diff_mean:+.3f} ({s_lo:+.3f} ~ {s_hi:+.3f}) |",
+            f"| 점수(피트니스) 쌍대 순열 검정 p-value | {self.score_p_value:.4f} |",
+            f"| 실행 실패율 (후보 / 기준선) | {self.candidate_failure_rate * 100:.2f}% / {self.baseline_failure_rate * 100:.2f}% |",
             f"| 행동 특성(BD) L2 이격도 | {bd_str} |",
             f"| 종합 판정 | {self.status} |",
         ]
@@ -77,7 +87,9 @@ class ABComparisonReport:
         return "\n".join(lines) + "\n"
 
 
-def wilson_interval(wins: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
+def wilson_interval(
+    wins: int, n: int, z: float = 1.959963984540054
+) -> tuple[float, float]:
     """Compute exact Wilson score confidence interval for a binomial proportion."""
     if n <= 0:
         return (0.0, 0.0)
@@ -100,7 +112,9 @@ def paired_bootstrap_ci(
     a = np.asarray(values_a, dtype=np.float64)
     b = np.asarray(values_b, dtype=np.float64)
     if a.shape != b.shape or a.ndim != 1 or a.size == 0:
-        raise ValueError("values_a and values_b must be non-empty 1D sequences of equal length")
+        raise ValueError(
+            "values_a and values_b must be non-empty 1D sequences of equal length"
+        )
 
     diffs = a - b
     observed_mean = float(np.mean(diffs))
@@ -128,6 +142,7 @@ def compare_strategies(
     *,
     n_resamples: int = 5000,
     min_seeds_for_pass: int = 30,
+    alpha: float = 0.05,
     seed: int = 0,
     metadata: Mapping[str, Any] | None = None,
 ) -> ABComparisonReport:
@@ -149,22 +164,24 @@ def compare_strategies(
 
     c_wr_arr = [1.0 if (o.won and not o.failed_runtime) else 0.0 for o in c_list]
     b_wr_arr = [1.0 if (o.won and not o.failed_runtime) else 0.0 for o in b_list]
-    wr_diff, wr_diff_ci, _ = paired_bootstrap_ci(
-        c_wr_arr, b_wr_arr, n_resamples=n_resamples, seed=seed
+    wr_diff, wr_diff_ci, wr_p_val = paired_bootstrap_ci(
+        c_wr_arr, b_wr_arr, n_resamples=n_resamples, alpha=alpha, seed=seed
     )
 
     c_scores = [o.score for o in c_list]
     b_scores = [o.score for o in b_list]
     score_diff, score_ci, p_val = paired_bootstrap_ci(
-        c_scores, b_scores, n_resamples=n_resamples, seed=seed + 1
+        c_scores, b_scores, n_resamples=n_resamples, alpha=alpha, seed=seed + 1
     )
 
     c_fail_rate = sum(1 for o in c_list if o.failed_runtime) / n
     b_fail_rate = sum(1 for o in b_list if o.failed_runtime) / n
 
     bd_pairs = [
-        (np.asarray(c.behavior_descriptor, dtype=np.float64),
-         np.asarray(b.behavior_descriptor, dtype=np.float64))
+        (
+            np.asarray(c.behavior_descriptor, dtype=np.float64),
+            np.asarray(b.behavior_descriptor, dtype=np.float64),
+        )
         for c, b in zip(c_list, b_list)
         if c.behavior_descriptor is not None and b.behavior_descriptor is not None
     ]
@@ -172,14 +189,14 @@ def compare_strategies(
     if bd_pairs:
         bd_dist = float(np.mean([np.linalg.norm(ca - cb) for ca, cb in bd_pairs]))
 
-    # Conservative scientific status decision
+    # Conservative scientific status decision (single source of truth for discovery_report too)
     if c_fail_rate > 0.05:
         status = STATUS_FAIL
     elif n < min_seeds_for_pass:
         status = STATUS_CHECK
-    elif score_ci[0] > 0.0 and p_val < 0.05:
+    elif score_ci[0] > 0.0 and p_val < alpha:
         status = STATUS_PASS
-    elif score_ci[1] < 0.0 and p_val < 0.05:
+    elif score_ci[1] < 0.0 and p_val < alpha:
         status = STATUS_FAIL
     else:
         status = STATUS_CHECK
@@ -202,6 +219,7 @@ def compare_strategies(
         bd_mean_distance=bd_dist,
         status=status,
         metadata=dict(metadata or {}),
+        win_rate_p_value=wr_p_val,
     )
 
 
