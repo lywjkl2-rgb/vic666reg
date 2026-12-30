@@ -30,7 +30,9 @@ from .relay import (
     load_pool,
     play_to_pre_war_countdown,
     rear_fraction,
+    rear_siege_start,
     rear_start,
+    validate_rear_siege_dist,
     walled_target,
 )
 from .run_gate import T120_STAGES
@@ -407,18 +409,24 @@ def batched_runs(agent, pairs, difficulty, limit, jobs, *, contact=False):
     return rows
 
 
-def batched_tactics(agent, pairs, difficulty, limit, jobs, rear=None):
+def batched_tactics(agent, pairs, difficulty, limit, jobs, rear=None, rear_siege=None):
     rows = batched_runs(agent, pairs, difficulty, limit, jobs)
-    return _tactics_summary(rows, rear)
+    return _tactics_summary(rows, rear, rear_siege)
 
 
-def _walled_summary(rows, rear=None):
+def _walled_summary(rows, rear=None, rear_siege=None):
     """Count episodes, including each stochastic repeat as in overall win_rate."""
     groups = {"walled": [r for r in rows if r.get("walled")]}
     if rear is not None:
         # Batched output is in pool order. Serial repeats share a start index.
         groups["rear"] = [r for i, r in enumerate(rows) if rear[r.get("start", i)]]
         groups["walled_rear"] = [r for r in groups["rear"] if r["walled"]]
+    if rear_siege is not None:
+        groups["rear_siege"] = []
+        groups["non_rear_siege"] = []
+        for i, row in enumerate(rows):
+            key = "rear_siege" if rear_siege[row.get("start", i)] else "non_rear_siege"
+            groups[key].append(row)
     result = {}
     for key, group in groups.items():
         wins = sum(int(r["won"]) for r in group)
@@ -428,11 +436,11 @@ def _walled_summary(rows, rear=None):
     return result
 
 
-def _tactics_summary(rows, rear=None):
+def _tactics_summary(rows, rear=None, rear_siege=None):
     won = sum(int(row["won"]) for row in rows)
     return {
         "runs": len(rows),
-        **_walled_summary(rows, rear),
+        **_walled_summary(rows, rear, rear_siege),
         "won": won,
         "win_rate": round(won / len(rows), 4) if rows else None,
         **siege.summarize_tactics([row["tactics"] for row in rows]),
@@ -525,7 +533,7 @@ def serial_tactics(
         "layout": layout,
         "starts": len(pool["snaps"]),
         "policies": {
-            name: _tactics_summary(rows, pool.get("rear"))
+            name: _tactics_summary(rows, pool.get("rear"), pool.get("rear_siege"))
             for name, rows in runs.items()
         },
     }
@@ -576,6 +584,7 @@ def evaluate(
     contact_anatomy=False,
     min_rear_unit_dist=None,
     min_rear_unit_frac=None,
+    min_rear_siege_dist=None,
 ):
     if (
         not pool["snaps"]
@@ -584,17 +593,22 @@ def evaluate(
     ):
         raise ValueError("Expected nonempty pool with a target for each start")
     fraction = rear_fraction(min_rear_unit_dist, min_rear_unit_frac)
-    if fraction is not None:
+    validate_rear_siege_dist(min_rear_siege_dist)
+    if fraction is not None or min_rear_siege_dist is not None:
         env = _pool_env(pool, difficulty)
         env.load_snapshot(pool["snaps"][0])
         # All starts share static unit rules. Read positions from each start only.
-        pool = {
-            **pool,
-            "rear": [
+        pool = pool.copy()
+        if fraction is not None:
+            pool["rear"] = [
                 rear_start(snap, cid, env.world, min_rear_unit_dist, fraction)
                 for snap, cid in zip(pool["snaps"], pool["cids"], strict=True)
-            ],
-        }
+            ]
+        if min_rear_siege_dist is not None:
+            pool["rear_siege"] = [
+                rear_siege_start(snap, cid, env.world, min_rear_siege_dist)
+                for snap, cid in zip(pool["snaps"], pool["cids"], strict=True)
+            ]
     args = {"difficulty": difficulty, "policies": baselines}
     if difficulty == "deity":
         args["limit"] = siege.gate_stage_limit("emperor", stage)
@@ -634,6 +648,8 @@ def evaluate(
     result["baseline_layout"] = result.pop("layout")
     result["eval_policy"] = mode
     result["official"] = False
+    if min_rear_siege_dist is not None:
+        result["min_rear_siege_dist"] = min_rear_siege_dist
     if pool["snaps"][0].get("config", {}).get("siege_no_move_and_fire"):
         result["siege_no_move_and_fire"] = True
     if difficulty == "deity":
@@ -696,7 +712,9 @@ def contact_report(pool, stage, difficulty, checkpoints, baselines, mode, device
         if len({r["start"] for r in records}) != len(starts):
             raise ValueError(f"Incomplete contact evaluation for {name}")
         summary = siege.summarize_contact(starts, records, theta)
-        summary.update(_walled_summary(records, pool.get("rear")))
+        summary.update(
+            _walled_summary(records, pool.get("rear"), pool.get("rear_siege"))
+        )
         summary["subgroups"] = summarize_subgroups(records)
         summary.update(metadata.get(name, {}))
         summary["front_peak"] = float(
@@ -730,7 +748,13 @@ def checkpoint_rows(
         )
         if jobs > 1:
             row = batched_tactics(
-                agent, pairs, difficulty, limit, jobs, pool.get("rear")
+                agent,
+                pairs,
+                difficulty,
+                limit,
+                jobs,
+                pool.get("rear"),
+                pool.get("rear_siege"),
             )
         else:
             run = serial_tactics(
@@ -766,8 +790,8 @@ def checkpoint_rows(
 
 def _subgroup_table(result, pct):
     extra = []
-    if any("rear_starts" in r for r in result["policies"].values()):
-        for key in ("rear", "walled_rear"):
+    for key in ("rear", "walled_rear", "rear_siege", "non_rear_siege"):
+        if any(f"{key}_starts" in r for r in result["policies"].values()):
             extra.extend(
                 [
                     "",
@@ -890,7 +914,7 @@ def main(argv=None):
     )
     parser.add_argument("--ai-capital-walls", action="store_true")
     parser.add_argument("--siege-no-move-and-fire", action="store_true")
-    add_rear_args(parser)
+    add_rear_args(parser, siege=True)
     parser.add_argument("--difficulty", choices=DIFFICULTIES, default="prince")
     parser.add_argument("--stage", default="k8")
     parser.add_argument(
@@ -932,6 +956,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         rear_fraction(args.min_rear_unit_dist, args.min_rear_unit_frac)
+        validate_rear_siege_dist(args.min_rear_siege_dist)
     except ValueError as exc:
         parser.error(str(exc))
     if args.contact_anatomy and args.assembly_failures:
@@ -1023,6 +1048,7 @@ def main(argv=None):
         contact_anatomy=args.contact_anatomy,
         min_rear_unit_dist=args.min_rear_unit_dist,
         min_rear_unit_frac=args.min_rear_unit_frac,
+        min_rear_siege_dist=args.min_rear_siege_dist,
     )
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)

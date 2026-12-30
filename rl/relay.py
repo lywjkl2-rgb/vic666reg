@@ -432,7 +432,7 @@ def countdown_paths(prefix, target, spec=None):
     return {k: Path(f"{prefix}_{suffix}{k}.jsonl") for k in keys}
 
 
-def add_rear_args(parser):
+def add_rear_args(parser, *, siege=False):
     parser.add_argument(
         "--min-rear-unit-dist",
         type=int,
@@ -443,6 +443,17 @@ def add_rear_args(parser):
         type=float,
         help="Minimum fraction of own non-scout combat units at that distance or farther (default 0.5)",
     )
+    if siege:
+        parser.add_argument(
+            "--min-rear-siege-dist",
+            type=int,
+            help="Minimum hex distance of at least one living own siege or support unit from the remembered target capital",
+        )
+
+
+def validate_rear_siege_dist(distance):
+    if distance is not None and (type(distance) is not int or distance < 1):
+        raise ValueError("--min-rear-siege-dist must be a positive integer")
 
 
 def rear_fraction(distance, fraction):
@@ -459,15 +470,43 @@ def rear_fraction(distance, fraction):
     return float(fraction)
 
 
+def _remembered_capital(snap, cid, world):
+    memory = snap.get("known_cities", {})
+    city = memory.get(str(cid), memory.get(cid, {}))
+    if city.get("capital") and 0 < city.get("owner", 0) < world.n_major:
+        return city
+    return None
+
+
+def rear_siege_start(snap, cid, world, distance):
+    """Test the selected capital's public memory against living own units only."""
+    from sim.hexgrid import dist
+    from sim.world import PLAYER
+
+    city = _remembered_capital(snap, cid, world)
+    if city is None:
+        return False
+    kinds = {
+        world.r.item_by_key[key]
+        for key in ("CATAPULT", "TREBUCHET", "BATTERING_RAM", "SIEGE_TOWER")
+    }
+    return any(
+        unit["owner"] == PLAYER
+        and unit["hp"] > 0
+        and unit["type"] in kinds
+        and dist(unit["r"], unit["c"], city["r"], city["c"]) >= distance
+        for unit in snap["units"]
+    )
+
+
 def rear_start(snap, cid, world, distance, fraction):
     """Use only start memory and own units. World supplies static unit rules."""
     from sim.hexgrid import dist
     from sim.rules import UNIT_CLASS_SCOUT
     from sim.world import PLAYER
 
-    memory = snap.get("known_cities", {})
-    city = memory.get(str(cid), memory.get(cid, {}))
-    if not city.get("capital") or not 0 < city.get("owner", 0) < world.n_major:
+    city = _remembered_capital(snap, cid, world)
+    if city is None:
         return False
     rear = total = 0
     for unit in snap["units"]:
@@ -579,15 +618,25 @@ def _play(
     require_walled_target=False,
     min_rear_unit_dist=None,
     min_rear_unit_frac=None,
+    min_rear_siege_dist=None,
 ):
     from sim import snapshot_pool
 
-    filtered = require_walled_target or min_rear_unit_dist is not None
+    filtered = (
+        require_walled_target
+        or min_rear_unit_dist is not None
+        or min_rear_siege_dist is not None
+    )
 
     def accept(snap, cid):
-        return (not require_walled_target or walled_target(snap, cid)) and (
-            min_rear_unit_dist is None
-            or rear_start(snap, cid, env.world, min_rear_unit_dist, min_rear_unit_frac)
+        if require_walled_target and not walled_target(snap, cid):
+            return False
+        if min_rear_siege_dist is not None and not rear_siege_start(
+            snap, cid, env.world, min_rear_siege_dist
+        ):
+            return False
+        return min_rear_unit_dist is None or rear_start(
+            snap, cid, env.world, min_rear_unit_dist, min_rear_unit_frac
         )
 
     if target == "era":
@@ -680,6 +729,7 @@ def generate(
     min_rear_unit_frac=None,
     checkpoint_eval_policy="stochastic",
     checkpoint_temperature=1.0,
+    min_rear_siege_dist=None,
 ):
     from sim import snapshot_pool
     from sim.env import Civ6EraEnv
@@ -692,11 +742,15 @@ def generate(
     ladder = ladder_hp is not None or ladder_bands is not None
     target = target or ("siege_contact" if ladder else "era")
     min_rear_unit_frac = rear_fraction(min_rear_unit_dist, min_rear_unit_frac)
+    validate_rear_siege_dist(min_rear_siege_dist)
+    if min_rear_siege_dist is not None and target not in (*COUNTDOWNS, "siege_contact"):
+        raise ValueError("--min-rear-siege-dist requires countdown or siege_contact")
     if min_rear_unit_dist is not None and target not in (*COUNTDOWNS, "siege_contact"):
         raise ValueError("--min-rear-unit-dist requires countdown or siege_contact")
     if (
         require_walled_target
         and min_rear_unit_dist is None
+        and min_rear_siege_dist is None
         and target not in ("capture_countdown", "siege_contact")
     ):
         raise ValueError(
@@ -833,7 +887,7 @@ def generate(
         if type(max_seeds) is not int or max_seeds < size:
             raise ValueError("max_seeds must be an integer >= size")
         attempts = max_seeds
-    elif min_rear_unit_dist is not None:
+    elif min_rear_unit_dist is not None or min_rear_siege_dist is not None:
         attempts = max(size * REAR_SEEDS_PER_START, 1000)
     elif target == "pre_war_countdown" or require_walled_target:
         # Known pre-war targets and publicly confirmed walls are both rare.
@@ -852,6 +906,7 @@ def generate(
         "require_walled_target": require_walled_target,
         "min_rear_unit_dist": min_rear_unit_dist,
         "min_rear_unit_frac": min_rear_unit_frac,
+        "min_rear_siege_dist": min_rear_siege_dist,
         "ladder": ladder,
         "min_units": min_units,
         "max_dist": max_dist,
@@ -1008,7 +1063,7 @@ def main(argv=None):
         help="Extend medieval to T120 (must match PPO)",
     )
     parser.add_argument("--target-era", choices=[1, 2], type=int, default=1)
-    add_rear_args(parser)
+    add_rear_args(parser, siege=True)
     args = parse_sim_args(parser, argv)
     if args.stage == "ancient":
         parser.error("relay requires classical or medieval")
