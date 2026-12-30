@@ -601,3 +601,44 @@ def test_b20_and_b20b_single_variable_draw_penalty_ablations_and_seed_hygiene() 
     table = kaggle_runner.format_experiment_table(["b20", "b20b"])
     assert "| `B20` (`b20`) |" in table
     assert "| `B20b` (`b20b`) |" in table
+
+
+def test_b21_and_b21b_single_variable_selfrelay_and_wrear_and_seed_hygiene() -> None:
+    """P1-2, P1-3, P1-4, P2-1 (H77): Verify B-21 (self vs teacher relay) & B-21b (wcd16 vs wrear24) symmetry and seed hygiene."""
+    for name in ("b21", "b21b"):
+        spec = kaggle_runner.BUILTIN_TRACKS[name]
+        assert kaggle_runner.SLUG_RE.match(spec.slug)
+        assert spec.experiment is not None
+        ppo_cmds = [c for c in spec.commands if " -m rl.ppo " in c]
+        assert len(ppo_cmds) == 2
+        arm_a, arm_b = ppo_cmds
+        for arm in (arm_a, arm_b):
+            assert "--archive-axes 0,3" in arm
+            assert "--archive-bins 8" in arm
+            assert "--draw-penalty -0.40" in arm
+        # Strip only --relay-pool <...> and --out <...>; every other PPO hyperparameter must match identically.
+        norm_a = (
+            arm_a.split("--relay-pool ")[0]
+            + arm_a.split("--relay-ratio ")[1].split("--out ")[0]
+        )
+        norm_b = (
+            arm_b.split("--relay-pool ")[0]
+            + arm_b.split("--relay-ratio ")[1].split("--out ")[0]
+        )
+        assert norm_a == norm_b
+        for cmd in spec.commands:
+            assert "--seed-start 25" not in cmd, "Never peek at sealed final_test seeds"
+
+    b21_cmds = "\n".join(kaggle_runner.BUILTIN_TRACKS["b21"].commands)
+    assert "--checkpoint runs/synced_ckpts/b16b_conq.pt" in b21_cmds
+    assert "--checkpoint-eval-policy greedy" in b21_cmds
+    assert "--turns-before-capture 16,24" in b21_cmds
+
+    b21b_cmds = "\n".join(kaggle_runner.BUILTIN_TRACKS["b21b"].commands)
+    assert "--require-walled-target" in b21b_cmds
+    assert "--min-rear-unit-dist 9" in b21b_cmds
+    assert "--min-rear-unit-frac 0.5" in b21b_cmds
+
+    table = kaggle_runner.format_experiment_table(["b21", "b21b"])
+    assert "| `B21` (`b21`) |" in table
+    assert "| `B21b` (`b21b`) |" in table

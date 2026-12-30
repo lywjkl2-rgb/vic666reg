@@ -105,3 +105,17 @@
 5. **실행 재현성 & 문서 경량화 (`P0-3` · `P1-4` · `P2-1~P2-4`)**:
    - `eval/gh_merge.py ship`은 `A*`/`S*`/`H*` 모든 PR의 CI 등록·통과 확인 후 병합하고 병합된 정확한 커밋 SHA를 Kaggle `--git-ref`로 고정 전달하며, Kaggle 출력 `run_meta.json`에 `resolved_git_sha`를 기록합니다.
    - 매 단계 갱신은 `docs/HANDOFF.md` + `docs/submissions/H*.md` + `docs/PROMPTS_PHASE*.md`로 일원화하며, `README.md`·`docs/KAGGLE_GUIDE.md`는 챔피언 교체나 핵심 규칙/워크플로우 변경 시에만 갱신합니다.
+
+---
+
+## 9. [H77 추록 · 승인 완료] `ai_capital_wall_overflow_cap` 옵트인 규칙 규격 (`S68 §2.3 · §4 #3` → `S69` 구현 · 후속 `A70` 연동)
+
+- **배경 (`S68` 감사 + `H77` 공개 문명백과·CivFanatics 대조 완료)**:
+  - `S68` 감사에서 AI 수도 성벽(`ai_capital_walls`)은 `prince` 중앙 T41 / `king` 중앙 T39에 완성되며, 고대 성벽 생산비(80, 온라인 40)·외곽 HP(+100)·도시 전투력(+3)·2사거리 공격 개방은 공개 문명 6 기준과 일치함이 확인되었습니다(`H77` 원문 재확인 완료; 도시 원거리 위력이 최강 원거리 유닛 대신 도시 전투력을 쓰는 점은 `⚠️ 확인 필요` 이월).
+  - 반면 AI 수도가 쉬는 턴 동안 생산력 `overflow`가 무제한 누적되어 `king`에서 AI 수도 성벽의 **14.5%(64/442)가 1턴 만에 완성**되는 비정상 동작이 발견되었습니다(`ai_noncapital_walls`에는 이미 `S43 §1.2`의 1턴 생산력 상한이 적용되어 있음).
+- **설정 키 및 기본값**: `sim/env.py` `V06_DEFAULTS["ai_capital_wall_overflow_cap"] = False` (bool).
+  - **`False` (기본값)**: 기존 수도 성벽 생산 누적 동작을 **100% 그대로 유지**합니다. 기본값 실행 시 관측·행동 마스크·스냅샷·`state_hash()`·`deity 90/90` 지문·기존 `v0.6a~b5` 해시·13종 드라이런 SHA-256이 1바이트도 바뀌지 않습니다.
+  - **`True` (옵트인, `sim/t1_anatomy.py --rules-on ai_capital_wall_overflow_cap` 및 후속 `A70` `--ai-capital-wall-overflow-cap`)**: AI 주요 문명 수도가 성벽을 착공할 때 기존 `ai_noncapital_walls` (`S43 §1.2`)와 동일하게 이월 생산력(`overflow`)을 **최대 1턴 생산력**으로 상한 제한하여, 비정상적인 1턴 성벽 완성을 방지합니다.
+- **상태·스냅샷 일관성**: 규칙 옵션이므로 `_NOT_STATE_CONFIG`에 넣지 않습니다. 단, `False`(기본값)일 때는 기존 스냅샷·`state_hash()`와 바이트 동일성을 유지하고, `True`일 때만 규칙 상태에 반영합니다(`ai_capital_walls`·`siege_no_move_and_fire`와 동일 패턴).
+- **병렬 안전 적용 순서**: `S69`가 `sim/env.py`·`sim/world.py`·`sim/t1_anatomy.py`·`tests/sim/`에 먼저 구현해 병합한 뒤, 후속 `A70`이 `rl/` CLI 패스스루를 연결합니다.
+
