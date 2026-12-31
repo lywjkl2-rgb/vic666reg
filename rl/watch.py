@@ -7,6 +7,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+if __package__:
+    from .cli import add_wall_overflow_arg
+else:  # Also support python rl/watch.py without a package installation.
+    from cli import add_wall_overflow_arg
+
 
 def progress_line(row, evaluated, total, best=None):
     def field(value, spec, scale=1, suffix=""):
@@ -42,7 +47,7 @@ def progress_line(row, evaluated, total, best=None):
     )
 
 
-def snapshot(path, total):
+def snapshot(path, total, *, ai_capital_wall_overflow_cap=False):
     latest = evaluated = best = None
     try:
         with path.open(encoding="utf-8-sig") as log:
@@ -55,6 +60,12 @@ def snapshot(path, total):
                     if not line.endswith("\n"):
                         break  # Writer may still be appending this row.
                     raise
+                if ai_capital_wall_overflow_cap and not row.get("v06", {}).get(
+                    "ai_capital_wall_overflow_cap", False
+                ):
+                    raise ValueError(
+                        "Expected ai_capital_wall_overflow_cap in training log"
+                    )
                 latest = row
                 if row.get("evaluated", True):
                     evaluated = row
@@ -65,7 +76,10 @@ def snapshot(path, total):
         pass
     if latest is None:
         return f"Waiting for {path}"
-    return progress_line(latest, evaluated, total, best)
+    line = progress_line(latest, evaluated, total, best)
+    if ai_capital_wall_overflow_cap:
+        line += " | ai_capital_wall_overflow_cap=True"
+    return line
 
 
 def main(argv=None):
@@ -74,6 +88,7 @@ def main(argv=None):
     parser.add_argument("--total", type=int, required=True)
     parser.add_argument("--interval", type=float, default=10)
     parser.add_argument("--once", action="store_true")
+    add_wall_overflow_arg(parser, watch=True)
     args = parser.parse_args(argv)
     if args.total <= 0 or not math.isfinite(args.interval) or args.interval <= 0:
         parser.error("Expected positive total and interval")
@@ -84,12 +99,18 @@ def main(argv=None):
         while True:
             print(
                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                snapshot(path, args.total),
+                snapshot(
+                    path,
+                    args.total,
+                    ai_capital_wall_overflow_cap=args.ai_capital_wall_overflow_cap,
+                ),
                 flush=True,
             )
             if args.once:
                 return
             time.sleep(args.interval)
+    except ValueError as exc:
+        parser.error(str(exc))
     except KeyboardInterrupt:
         return
 

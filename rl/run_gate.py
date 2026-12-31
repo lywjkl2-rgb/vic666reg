@@ -118,9 +118,13 @@ def pool_step(common, name, size, seed, flags, *, target="siege_contact", budget
     return {"name": name, "module": "relay", "args": args + output}
 
 
-def gate_f(train_size=32, val_size=16):
+def _wall_tag(base, enabled):
+    return f"{base}_wall_ovf" if enabled else base
+
+
+def gate_f(train_size=32, val_size=16, *, ai_capital_wall_overflow_cap=False):
     common = ["--stage", "medieval", "--difficulty", "prince"]
-    tag = size_tag("f18", train_size, val_size)
+    tag = size_tag(_wall_tag("f18", ai_capital_wall_overflow_cap), train_size, val_size)
     scaled = tag != "f18"
     if train_size * 10 > 100000:
         raise ValueError("Training seed budget overlaps validation seeds")
@@ -174,9 +178,11 @@ def gate_f(train_size=32, val_size=16):
     return steps
 
 
-def gate_g(train_size=32, val_size=16, init_weights=None):
+def gate_g(
+    train_size=32, val_size=16, init_weights=None, *, ai_capital_wall_overflow_cap=False
+):
     return countdown_gate(
-        "g20",
+        _wall_tag("g20", ai_capital_wall_overflow_cap),
         "prince",
         4100000,
         60000000,
@@ -194,9 +200,11 @@ def gate_g(train_size=32, val_size=16, init_weights=None):
     )
 
 
-def gate_h(init_weights=None, train_size=32, val_size=16):
+def gate_h(
+    init_weights=None, train_size=32, val_size=16, *, ai_capital_wall_overflow_cap=False
+):
     return countdown_gate(
-        "h21",
+        _wall_tag("h21", ai_capital_wall_overflow_cap),
         "king",
         5100000,
         70000000,
@@ -215,9 +223,11 @@ def gate_h(init_weights=None, train_size=32, val_size=16):
     )
 
 
-def gate_i(init_weights=None, train_size=32, val_size=16):
+def gate_i(
+    init_weights=None, train_size=32, val_size=16, *, ai_capital_wall_overflow_cap=False
+):
     return countdown_gate(
-        "i22",
+        _wall_tag("i22", ai_capital_wall_overflow_cap),
         "emperor",
         6100000,
         80000000,
@@ -251,6 +261,7 @@ def gate_t120(
     difficulty="prince",
     ai_capital_walls=False,
     siege_no_move_and_fire=False,
+    ai_capital_wall_overflow_cap=False,
     require_walled_target=False,
     min_rear_unit_dist=None,
     min_rear_unit_frac=None,
@@ -291,6 +302,7 @@ def gate_t120(
         base += "_capital_walls"
     if siege_no_move_and_fire:
         base += "_siege_nmf"
+    base = _wall_tag(base, ai_capital_wall_overflow_cap)
     if require_walled_target:
         base += "_walled"
     fraction = rear_fraction(min_rear_unit_dist, min_rear_unit_frac)
@@ -1420,6 +1432,8 @@ def main(argv=None):
     if opts.preset:
         builder = presets[opts.preset]
         kwargs = {"init_weights": opts.init_weights} if opts.init_weights else {}
+        if opts.v06.get("ai_capital_wall_overflow_cap"):
+            kwargs["ai_capital_wall_overflow_cap"] = True
         if opts.difficulty is not None:
             kwargs["difficulty"] = opts.difficulty
         if opts.preset == "gate_t120":

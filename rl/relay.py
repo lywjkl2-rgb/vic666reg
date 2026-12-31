@@ -14,6 +14,7 @@ from pathlib import Path
 
 from sim.snapshot_pool import SnapshotPool, play_to_era_relay
 
+from .cli import add_wall_overflow_arg
 from .obs_layout import (
     OBS_CITIES_COLUMNS,
     OBS_UNITS_COLUMNS,
@@ -57,6 +58,7 @@ def parse_sim_args(parser, argv=None):
     group.add_argument("--continue-after-capital", action="store_true")
     group.add_argument("--victory-capitals", choices=("all", *map(str, range(1, 8))))
     group.add_argument("--timeout-reward-mode", choices=TIMEOUT_REWARD_MODES)
+    add_wall_overflow_arg(group)
     parser.set_defaults(**V06_DEFAULTS)
     args = parser.parse_args(argv)
     if args.war_weariness:
@@ -128,14 +130,17 @@ def v06_overrides(options):
 
 def check_capital_walls(pool, expected):
     """Keep the A63 walls-only check for callers without a siege setting."""
-    check_pool_rules(pool, expected, None)
+    check_pool_rules(pool, expected, None, None)
 
 
-def check_pool_rules(pool, ai_capital_walls, siege_no_move_and_fire):
+def check_pool_rules(
+    pool, ai_capital_walls, siege_no_move_and_fire, ai_capital_wall_overflow_cap=False
+):
     for snap in pool:
         for key, expected in (
             ("ai_capital_walls", ai_capital_walls),
             ("siege_no_move_and_fire", siege_no_move_and_fire),
+            ("ai_capital_wall_overflow_cap", ai_capital_wall_overflow_cap),
         ):
             if expected is not None and snap["config"].get(key, False) != expected:
                 raise ValueError(f"Relay pool {key} does not match CLI")
@@ -195,7 +200,9 @@ def pool_digest(path):
     return hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
 
 
-def validate(pool, stage, difficulty=None, *, max_turns=None):
+def validate(
+    pool, stage, difficulty=None, *, max_turns=None, ai_capital_wall_overflow_cap=None
+):
     if stage not in ("classical", "medieval") or not pool:
         raise ValueError("Expected a nonempty classical or medieval relay pool")
     limit = horizon(stage, max_turns)
@@ -211,6 +218,13 @@ def validate(pool, stage, difficulty=None, *, max_turns=None):
         if not isinstance(snap["seed"], int) or snap["seed"] < TRAIN_SEED_MIN:
             raise ValueError("Relay snapshots require training seeds >= 1000000")
         cfg = snap["config"]
+        # Standalone readers may not know the requested rule. Even then, a
+        # single pool must never mix legacy and capped starts.
+        capped = cfg.get("ai_capital_wall_overflow_cap", False)
+        if ai_capital_wall_overflow_cap is None:
+            ai_capital_wall_overflow_cap = capped
+        if type(capped) is not bool or capped != ai_capital_wall_overflow_cap:
+            raise ValueError("Relay pool ai_capital_wall_overflow_cap mismatch")
         level = cfg.get("difficulty", "deity").lower()
         levels.add(level)
         if (
@@ -255,12 +269,21 @@ def validate(pool, stage, difficulty=None, *, max_turns=None):
     return pool
 
 
-def load_pool(path, stage, difficulty=None, relay_mode=None, *, max_turns=None):
+def load_pool(
+    path,
+    stage,
+    difficulty=None,
+    relay_mode=None,
+    *,
+    max_turns=None,
+    ai_capital_wall_overflow_cap=None,
+):
     return validate(
         SnapshotPool.load(path, difficulty=difficulty, relay_mode=relay_mode),
         stage,
         difficulty,
         max_turns=max_turns,
+        ai_capital_wall_overflow_cap=ai_capital_wall_overflow_cap,
     )
 
 
@@ -975,7 +998,15 @@ def generate(
         else:
             raise RuntimeError("Not enough games reached the requested relay target")
     for pool in pools.values():
-        validate(pool, stage, difficulty, max_turns=max_turns)
+        validate(
+            pool,
+            stage,
+            difficulty,
+            max_turns=max_turns,
+            ai_capital_wall_overflow_cap=config.get(
+                "ai_capital_wall_overflow_cap", False
+            ),
+        )
     if worker_torch:
         print(f"worker_torch={list(worker_torch.values())}")
     print("Policy rotation:", ",".join(names))
