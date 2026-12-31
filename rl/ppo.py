@@ -338,6 +338,7 @@ class PPO:
         self.annealing_updates = 0
         self.ai_capital_walls = False
         self.siege_no_move_and_fire = False
+        self.ai_capital_wall_overflow_cap = False
         self._build(arch, obs_cities_columns, obs_units_columns)
 
     def _build(self, arch, columns, units_columns):
@@ -416,6 +417,11 @@ class PPO:
                     if self.siege_no_move_and_fire
                     else {}
                 ),
+                **(
+                    {"ai_capital_wall_overflow_cap": True}
+                    if self.ai_capital_wall_overflow_cap
+                    else {}
+                ),
                 "model": self.model.state_dict(),
                 "optimizer": self.opt.state_dict(),
                 "scaler": self.scaler.state_dict(),
@@ -435,6 +441,7 @@ class PPO:
         allow_expansion=True,
         expected_capital_walls=None,
         expected_siege_no_move_and_fire=None,
+        expected_ai_capital_wall_overflow_cap=None,
     ):
         import torch
 
@@ -442,6 +449,7 @@ class PPO:
         for key, expected in (
             ("ai_capital_walls", expected_capital_walls),
             ("siege_no_move_and_fire", expected_siege_no_move_and_fire),
+            ("ai_capital_wall_overflow_cap", expected_ai_capital_wall_overflow_cap),
         ):
             if expected is not None and data.get(key, False) != expected:
                 raise ValueError(f"Resume requires matching {key} in checkpoint")
@@ -519,6 +527,9 @@ class PPO:
             return
         self.ai_capital_walls = data.get("ai_capital_walls", False)
         self.siege_no_move_and_fire = data.get("siege_no_move_and_fire", False)
+        self.ai_capital_wall_overflow_cap = data.get(
+            "ai_capital_wall_overflow_cap", False
+        )
         self.gamma_mode = data.get("gamma_mode", "step")
         self.gamma = data.get("gamma")
         self.gae_lambda_mode = data.get("gae_lambda_mode", "step")
@@ -1098,6 +1109,7 @@ def _inspect_relay_pools(
     include_countdowns=False,
     ai_capital_walls=False,
     siege_no_move_and_fire=False,
+    ai_capital_wall_overflow_cap=False,
     max_turns=None,
 ):
     """Extract pool metadata and seed overlap, then let training pools leave scope."""
@@ -1110,7 +1122,9 @@ def _inspect_relay_pools(
     )
     # Check even unsampled starts before launching workers.
     for pool in loaded_pools:
-        check_pool_rules(pool, ai_capital_walls, siege_no_move_and_fire)
+        check_pool_rules(
+            pool, ai_capital_walls, siege_no_move_and_fire, ai_capital_wall_overflow_cap
+        )
     # Pre-war pools use siege_contact on disk. Validation enforces a single
     # kind per file, so the first record identifies the whole pool.
     pool_modes = [
@@ -1129,7 +1143,9 @@ def _inspect_relay_pools(
     hold = None
     if eval_relay_pool:
         hold = load_pool(eval_relay_pool, stage, difficulty, max_turns=max_turns)
-        check_pool_rules(hold, ai_capital_walls, siege_no_move_and_fire)
+        check_pool_rules(
+            hold, ai_capital_walls, siege_no_move_and_fire, ai_capital_wall_overflow_cap
+        )
         training_seeds = {s["seed"] for pool in loaded_pools for s in pool}
         overlap = len(training_seeds & {s["seed"] for s in hold})
     result = pool_modes, pool_versions, overlap, hold
@@ -1297,6 +1313,9 @@ def train(
     validation_factory = factory
     ai_capital_walls = (v06 or {}).get("ai_capital_walls", False)
     siege_no_move_and_fire = (v06 or {}).get("siege_no_move_and_fire", False)
+    ai_capital_wall_overflow_cap = (v06 or {}).get(
+        "ai_capital_wall_overflow_cap", False
+    )
     pool_modes, pool_versions, overlap, hold, countdowns = _inspect_relay_pools(
         pool_paths,
         eval_relay_pool,
@@ -1305,6 +1324,7 @@ def train(
         include_countdowns=True,
         ai_capital_walls=ai_capital_walls,
         siege_no_move_and_fire=siege_no_move_and_fire,
+        ai_capital_wall_overflow_cap=ai_capital_wall_overflow_cap,
         max_turns=max_turns,
     )
     if hold is not None:
@@ -1460,6 +1480,7 @@ def train(
     )
     agent.ai_capital_walls = ai_capital_walls
     agent.siege_no_move_and_fire = siege_no_move_and_fire
+    agent.ai_capital_wall_overflow_cap = ai_capital_wall_overflow_cap
     path = out / "archive.json"
     best_tie = 0.0
     best_score = -float("inf")
@@ -1529,6 +1550,7 @@ def train(
             requested_arch=arch or previous.get("arch"),
             expected_capital_walls=ai_capital_walls,
             expected_siege_no_move_and_fire=siege_no_move_and_fire,
+            expected_ai_capital_wall_overflow_cap=ai_capital_wall_overflow_cap,
         )
         if agent.gamma_mode != gamma_mode or agent.gamma not in (None, gamma):
             raise ValueError(
@@ -1781,6 +1803,7 @@ def train(
                         out / "best_ppo.pt",
                         expected_capital_walls=ai_capital_walls,
                         expected_siege_no_move_and_fire=siege_no_move_and_fire,
+                        expected_ai_capital_wall_overflow_cap=ai_capital_wall_overflow_cap,
                     )
                     if agent.gamma_mode != gamma_mode or agent.gamma not in (
                         None,

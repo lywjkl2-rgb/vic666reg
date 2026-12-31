@@ -521,6 +521,8 @@ def compare(
     for name, rows in groups.items():
         summaries[name].update(behavior_summary(rows, groups["VIC-Classic"]))
         print(name, summaries[name], flush=True)
+    if v06_options.get("ai_capital_wall_overflow_cap"):
+        print("ai_capital_wall_overflow_cap=True")
     print("Policy", "obs_units_layout", "obs_cities_layout", sep=" | ")
     for name, summary in summaries.items():
         print(
