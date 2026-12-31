@@ -685,3 +685,51 @@ def test_b22_and_b22b_single_variable_rsiege_and_king_wcd16_and_seed_hygiene() -
     table = kaggle_runner.format_experiment_table(["b22", "b22b"])
     assert "| `B22` (`b22`) |" in table
     assert "| `B22b` (`b22b`) |" in table
+
+
+def test_b23_and_b23b_single_variable_selfmix_and_king_ovf_rsiege_and_seed_hygiene() -> (
+    None
+):
+    """P1-2, P1-3, P2-1 (H79): Verify B-23 (rsiege vs rsiege+self50) & B-23b (king overflow_cap wcd12 vs rsiege12) symmetry and seed hygiene."""
+    for name in ("b23", "b23b"):
+        spec = kaggle_runner.BUILTIN_TRACKS[name]
+        assert kaggle_runner.SLUG_RE.match(spec.slug)
+        assert spec.experiment is not None
+        ppo_cmds = [c for c in spec.commands if " -m rl.ppo " in c]
+        assert len(ppo_cmds) == 2
+        arm_a, arm_b = ppo_cmds
+        for arm in (arm_a, arm_b):
+            assert "--archive-axes 0,3" in arm
+            assert "--archive-bins 8" in arm
+            assert "--draw-penalty -0.40" in arm
+            assert "--eval-seeds 128" in arm
+        assert (
+            arm_a.split("--relay-pool ")[0]
+            + arm_a.split("--relay-ratio ")[1].split("--out ")[0]
+            == arm_b.split("--relay-pool ")[0]
+            + arm_b.split("--relay-ratio ")[1].split("--out ")[0]
+        )
+        for cmd in spec.commands:
+            assert "--seed-start 25" not in cmd, "Never peek at sealed final_test seeds"
+            assert "--seed-start 6250000" not in cmd, (
+                "Do not reuse A70 diagnostic seeds"
+            )
+
+    b23_cmds = "\n".join(kaggle_runner.BUILTIN_TRACKS["b23"].commands)
+    assert "--min-rear-siege-dist 5" in b23_cmds
+    assert "--checkpoint runs/synced_ckpts/b16b_conq.pt" in b23_cmds
+    assert "--checkpoint-eval-policy greedy" in b23_cmds
+    assert "--relay-pool-weights 0.50,0.50" in b23_cmds
+    assert "sim.t1_anatomy --pool-file " in b23_cmds
+
+    b23b_cmds = "\n".join(kaggle_runner.BUILTIN_TRACKS["b23b"].commands)
+    assert "--ai-capital-wall-overflow-cap" in b23b_cmds
+    assert "--min-rear-siege-dist 5" in b23b_cmds
+    assert "--rules-on ai_capital_wall_overflow_cap" in b23b_cmds
+    assert "--seed-start 200000" in b23b_cmds
+    assert "--seed-start 210000" in b23b_cmds
+    assert "b15b_k20=runs/synced_ckpts/b15b_k20.pt" in b23b_cmds
+
+    table = kaggle_runner.format_experiment_table(["b23", "b23b"])
+    assert "| `B23` (`b23`) |" in table
+    assert "| `B23b` (`b23b`) |" in table
