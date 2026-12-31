@@ -52,12 +52,25 @@ approach use the decisions at 3 hexes or more. ``summary.ai_capital_walls``: the
 of the major AIs start and finish Ancient Walls. That is hidden from the player; it only describes the rule and is
 never part of ``obs``.
 
+S70 ``--pool-file`` (S69 §2.2 as a tool): the same tables from the starts of a relay pool instead of turn 1::
+
+    python -m sim.t1_anatomy --pool-file runs/k16.jsonl --pool-max-turns 32 --policy checkpoint \\
+        --checkpoint runs/synced_ckpts/b17_s1.pt --jobs 4
+
+Every snapshot is one game: rules, difficulty and ``max_turns`` are its own (so ``--v06-preset``, ``--difficulty``,
+``--rules-on`` / ``--rules-off`` and ``--seed-start`` are refused), and it stops after ``--pool-max-turns`` turns.
+``--episodes N`` plays the first N. All numbers count from the snapshot: "never moved" or "first builds" mean since
+then, and a game that was cut is a timeout. ``summary.pool`` adds the share of every unit in the damage to walled
+capitals and the wins in wars that were already on. ``ai_capital_walls`` is ``None``: most walls stand at the start.
+Two pool reports are paired start by start only when the pool file is the same.
+
 ``torch`` / ``rl`` are imported only for ``--policy checkpoint``.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import statistics
 import sys
@@ -94,6 +107,7 @@ from sim.hexgrid import DIRS, RANGED_OFFSETS, dist
 from sim.l2_runner import check_public
 from sim.replay_inspector import POLICIES, builtin_policy
 from sim.rules import DIFFICULTY_CHOICES, UNIT_CLASS_SCOUT
+from sim.snapshot_pool import SnapshotPool, snapshot_relay_mode
 from sim.world import (
     MK_ATTACK_CITY,
     MK_ATTACK_UNIT,
@@ -187,6 +201,20 @@ LOSS_ORIGINS = (
     "own_settled",  # founded by the player, also if it was taken back in between
     "joined",  # had joined the player by loyalty
 )
+# S70: what a snapshot decides about the env it is loaded into (never its data path)
+POOL_CONFIG = (
+    "stage",
+    "max_turns",
+    "reward_mode",
+    "difficulty",
+    "map_size",
+    "game_speed",
+    *V06_DEFAULTS,
+)
+POOL_MAX_TURNS = 32  # the k16 deadline of rl.tactical_eval
+BEFORE_START = (
+    "before_start"  # a war that was on in the snapshot: nobody saw who declared it
+)
 GENERIC_NAMES = ("best_ppo", "best_conquest", "best", "latest", "last", "final")
 
 
@@ -267,6 +295,20 @@ class T1Collector:
             self.joined: set[int] = set()
             self._watch_loyalty_turn()
         self.at_war = self._at_war()
+        # S70: a snapshot brings wars and totals along; from turn 1 all of this is empty / 0
+        self.war_by.update(dict.fromkeys(self.at_war, BEFORE_START))
+        if self.at_war:
+            self._mark("any_war")
+        self._totals = {
+            k: int(w.p.get(k, 0))
+            for k in (
+                "captured_cities",
+                "wars_declared",
+                "loyalty_cities_lost",
+                "peace_count",
+                "peace_refusals",
+            )
+        }
         self.held = set(w.held_ai_capitals())
         self.win_war: str | None = None
         self._sample_turn()
@@ -886,12 +928,12 @@ class T1Collector:
         self._siege_units()
         won = bool(m["won"])
         outcome = "win" if won else "loss" if self.env.terminated else "timeout"
-        captured = int(m["captured_enemy_cities"])
+        captured = int(m["captured_enemy_cities"]) - self._totals["captured_cities"]
         stage = None
         if outcome == "timeout":
             passed = (
                 "enemy_city_sighted" in self.first,
-                bool(self.wars),
+                "any_war" in self.first,
                 c["city_attacks"] > 0,
                 captured > 0,
             )
@@ -903,7 +945,8 @@ class T1Collector:
             "win_war_declared_by": (self.win_war or "none") if won else None,
             "timeout_stage": stage,
             "first_turn": {k: self.first[k] for k in sorted(self.first)},
-            "war_declared": int(m["wars_declared_by_player"]) > 0,
+            "war_declared": int(m["wars_declared_by_player"])
+            > self._totals["wars_declared"],
             "wars_by_player": self.wars["player"],
             "wars_by_ai": self.wars["ai"],
             "first_war_by": self.first_war_by,
@@ -942,29 +985,63 @@ class T1Collector:
             "war_start_units": {k: list(v) for k, v in self.war_start.items()},
             "turn_counts": {k: int(t[k]) for k in sorted(t)},
             # None: the rule is off
-            "loyalty_cities_lost": int(w.p["loyalty_cities_lost"])
+            "loyalty_cities_lost": self._since_start("loyalty_cities_lost")
             if w.loyalty
             else None,
             "loyalty_losses": self.losses if w.loyalty else None,
-            "peace_count": int(w.p["peace_count"]) if w.peace_treaty else None,
-            "peace_refusals": int(w.p["peace_refusals"]) if w.peace_treaty else None,
+            "peace_count": self._since_start("peace_count") if w.peace_treaty else None,
+            "peace_refusals": self._since_start("peace_refusals")
+            if w.peace_treaty
+            else None,
         }
 
+    def _since_start(self, key: str) -> int:
+        return int(self.w.p[key]) - self._totals[key]
 
-def play_episode(env: Civ6EraEnv, policy_fn: PolicyFn, seed: int) -> dict[str, Any]:
-    """One game from ``env.reset(seed=seed)`` to its end; read-only apart from ``reset`` / ``step``."""
-    obs, info = env.reset(seed=int(seed))
+
+def _play(
+    env: Civ6EraEnv,
+    policy_fn: PolicyFn,
+    obs: Mapping[str, np.ndarray],
+    info: Mapping[str, Any],
+    stop: int | None = None,
+) -> tuple[T1Collector, Mapping[str, Any]]:
+    """From the current decision to the end of the game, or to the first decision of turn ``stop``."""
     col = T1Collector(env)
-    done = False
-    while not done:
+    while not env.done and (stop is None or col.w.turn < stop):
         col.observe(obs)
         action = int(policy_fn(obs))
         col.declare_war_option(obs, action, getattr(policy_fn, "probability", None))
         col.before(action)
-        obs, _r, term, trunc, info = env.step(action)
+        obs, _r, _term, _trunc, info = env.step(action)
         col.after(info)
-        done = bool(term or trunc)
+    return col, info
+
+
+def play_episode(env: Civ6EraEnv, policy_fn: PolicyFn, seed: int) -> dict[str, Any]:
+    """One game from ``env.reset(seed=seed)`` to its end; read-only apart from ``reset`` / ``step``."""
+    col, info = _play(env, policy_fn, *env.reset(seed=int(seed)))
     return col.result(seed, info)
+
+
+def play_snapshot(
+    env: Civ6EraEnv,
+    policy_fn: PolicyFn,
+    snap: dict[str, Any],
+    max_turns: int = POOL_MAX_TURNS,
+    start: int = 0,
+) -> dict[str, Any]:
+    """S70: at most ``max_turns`` turns from a snapshot; ``start`` is its place in the pool."""
+    turn = int(snap["turn"])
+    col, _ = _play(env, policy_fn, *env.load_snapshot(snap), stop=turn + max_turns)
+    game = col.result(snap["seed"], {"episode_metrics": env.episode_metrics()})
+    return {
+        **game,
+        "start": int(start),
+        "start_turn": turn,
+        "turns_played": game["ended_turn"] - turn + int(env.done),
+        "ai_walls": None,  # most were built before the start
+    }
 
 
 # --------------------------------------------------------------------- policies
@@ -1007,6 +1084,20 @@ def _play_seeds(
     act = _greedy(_checkpoint_agent(checkpoint)) if checkpoint else None
     env = Civ6EraEnv(config)
     return [play_episode(env, act or builtin_policy(policy, s), s) for s in seeds]
+
+
+def _play_pool(
+    task: tuple[dict[str, Any], str, str | None, list[tuple[int, dict[str, Any]]], int],
+) -> list[dict[str, Any]]:
+    config, policy, checkpoint, starts, max_turns = task
+    act = _greedy(_checkpoint_agent(checkpoint)) if checkpoint else None
+    env = Civ6EraEnv(config)
+    return [
+        play_snapshot(
+            env, act or builtin_policy(policy, snap["seed"]), snap, max_turns, i
+        )
+        for i, snap in starts
+    ]
 
 
 # ---------------------------------------------------------------------- summary
@@ -1298,6 +1389,26 @@ def _war_start(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _pool_summary(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """S70: only for games that started from snapshots."""
+    damage: Counter[str] = Counter()
+    for g in games:
+        for unit, c in g["siege"]["walled_capital_hits"].items():
+            damage[unit] += c["wall_damage"]
+    return {
+        "start_turn": _dist([g["start_turn"] for g in games]),
+        "turns_played": _dist([g["turns_played"] for g in games]),
+        "wins_war_before_start": sum(
+            g["win_war_declared_by"] == BEFORE_START for g in games
+        ),
+        "wall_damage": damage.total(),
+        "wall_damage_share": {
+            unit: {"wall_damage": n, "share": _rate(n, damage.total())}
+            for unit, n in sorted(damage.items())
+        },
+    }
+
+
 def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     n = len(games)
     out = Counter(g["outcome"] for g in games)
@@ -1389,7 +1500,7 @@ def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "pre_war": _pre_war(games),
         "siege": _siege(games),
         "war_start": _war_start(games),
-        "ai_capital_walls": _ai_walls(games),
+        "ai_capital_walls": None if games[0]["ai_walls"] is None else _ai_walls(games),
         "friction": {
             "loyalty_cities_lost": total("loyalty_cities_lost"),
             **_loyalty_losses(games),
@@ -1417,10 +1528,14 @@ def summarize(games: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def paired(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Same-seed win flips and the exact two-sided sign (McNemar) test; ``None`` for different seeds."""
-    a = {g["seed"]: g["outcome"] == "win" for g in base["games"]}
-    b = {g["seed"]: g["outcome"] == "win" for g in cand["games"]}
-    if a.keys() != b.keys():
+    """Same-seed win flips and the exact two-sided sign (McNemar) test; ``None`` for different seeds (or pools)."""
+    # S70: a pool may hold a seed twice, and two pools of one seed band have different starts
+    a, b = (
+        {(g["seed"], g.get("start")): g["outcome"] == "win" for g in r["games"]}
+        for r in (base, cand)
+    )
+    pools = [r.get("pool", {}).get("sha256") for r in (base, cand)]
+    if a.keys() != b.keys() or pools[0] != pools[1]:
         return None
     lost = sum(a[s] and not b[s] for s in a)
     gained = sum(b[s] and not a[s] for s in a)
@@ -1447,6 +1562,64 @@ def paired(base: Mapping[str, Any], cand: Mapping[str, Any]) -> dict[str, Any] |
     return {"lost": lost, "gained": gained, "p": round(p, 4), "identical_games": same}
 
 
+def _run_label(policy: str, checkpoint: str | None, label: str | None) -> str | None:
+    if (policy == "checkpoint") != (checkpoint is not None):
+        raise ValueError("--checkpoint goes with --policy checkpoint (and only there)")
+    if label is not None:
+        return _checked_label(label)
+    return None if checkpoint is None else _checkpoint_label(checkpoint)
+
+
+def _obs_config(
+    checkpoint: str | None,
+    units_columns: int | None,
+    cities_columns: int | None,
+    units_layout: str | None,
+    cities_layout: str | None,
+) -> dict[str, Any]:
+    """The observation part of the env config; ``ValueError`` for a wish the checkpoint does not fit."""
+    if checkpoint is not None:
+        if not Path(checkpoint).is_file():
+            raise ValueError(f"checkpoint not found: {checkpoint}")
+        agent = _checkpoint_agent(checkpoint)
+        for name, want, have in (
+            ("units-columns", units_columns, agent.obs_units_columns),
+            ("cities-columns", cities_columns, agent.obs_cities_columns),
+            ("units-layout", units_layout, agent.obs_units_layout),
+            ("cities-layout", cities_layout, agent.obs_cities_layout),
+        ):
+            if want not in (None, have):
+                raise ValueError(f"--obs-{name} {want}: the checkpoint has {have}")
+        units_columns, cities_columns = (
+            agent.obs_units_columns,
+            agent.obs_cities_columns,
+        )
+        units_layout, cities_layout = agent.obs_units_layout, agent.obs_cities_layout
+    return {
+        "obs_units_columns": units_columns or DEFAULT_OBS_UNITS_COLUMNS,
+        "obs_cities_columns": cities_columns or DEFAULT_OBS_CITIES_COLUMNS,
+        # ``is None``: any other wrong value, "" included, is refused by the env
+        "obs_units_layout": DEFAULT_OBS_UNITS_LAYOUT
+        if units_layout is None
+        else units_layout,
+        "obs_cities_layout": DEFAULT_OBS_CITIES_LAYOUT
+        if cities_layout is None
+        else cities_layout,
+    }
+
+
+def _in_workers(
+    fn: Callable[[Any], list[dict[str, Any]]], tasks: Sequence[Any], jobs: int
+) -> list[dict[str, Any]]:
+    if jobs == 1:
+        return [g for task in tasks for g in fn(task)]
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(jobs, mp_context=mp.get_context("spawn")) as ex:
+        return [g for part in ex.map(fn, tasks) for g in part]
+
+
 def run_anatomy(
     *,
     policy: str = "conquest",
@@ -1469,12 +1642,7 @@ def run_anatomy(
     ``None`` columns / layouts: those of the checkpoint; for a built-in policy 16 columns and the CONTRACT v0.4 row
     layouts (the env default). ``rl.eval_compare`` plays its baselines with ``"legacy"`` for both layouts (S67).
     """
-    if (policy == "checkpoint") != (checkpoint is not None):
-        raise ValueError("--checkpoint goes with --policy checkpoint (and only there)")
-    if label is not None:
-        label = _checked_label(label)
-    elif checkpoint is not None:
-        label = _checkpoint_label(checkpoint)
+    label = _run_label(policy, checkpoint, label)
     if episodes < 1 or not 1 <= jobs <= 16:
         raise ValueError("episodes must be positive, jobs in 1..16")
     bad = [r for r in (*rules_on, *rules_off) if r not in ABLATION_RULES]
@@ -1490,47 +1658,17 @@ def run_anatomy(
         **dict.fromkeys(rules_on, True),
         **dict.fromkeys(rules_off, False),
     }
-    if checkpoint is not None:
-        if not Path(checkpoint).is_file():
-            raise ValueError(f"checkpoint not found: {checkpoint}")
-        agent = _checkpoint_agent(checkpoint)
-        for name, want, have in (
-            ("units-columns", units_columns, agent.obs_units_columns),
-            ("cities-columns", cities_columns, agent.obs_cities_columns),
-            ("units-layout", units_layout, agent.obs_units_layout),
-            ("cities-layout", cities_layout, agent.obs_cities_layout),
-        ):
-            if want not in (None, have):
-                raise ValueError(f"--obs-{name} {want}: the checkpoint has {have}")
-        units_columns, cities_columns = (
-            agent.obs_units_columns,
-            agent.obs_cities_columns,
-        )
-        units_layout, cities_layout = agent.obs_units_layout, agent.obs_cities_layout
-    config["obs_units_columns"] = units_columns or DEFAULT_OBS_UNITS_COLUMNS
-    config["obs_cities_columns"] = cities_columns or DEFAULT_OBS_CITIES_COLUMNS
-    # ``is None``: any other wrong value, "" included, is refused by the env
-    config["obs_units_layout"] = (
-        DEFAULT_OBS_UNITS_LAYOUT if units_layout is None else units_layout
-    )
-    config["obs_cities_layout"] = (
-        DEFAULT_OBS_CITIES_LAYOUT if cities_layout is None else cities_layout
+    config |= _obs_config(
+        checkpoint, units_columns, cities_columns, units_layout, cities_layout
     )
     env = Civ6EraEnv(config)  # refuses an illegal combination before any worker starts
     seeds = list(range(seed_start, seed_start + episodes))
     jobs = min(jobs, episodes)
-    if jobs > 1:
-        import multiprocessing as mp
-        from concurrent.futures import ProcessPoolExecutor
-
-        # small interleaved chunks: long games do not pile up in one worker, a checkpoint is loaded once per chunk
-        n = min(episodes, 4 * jobs)
-        tasks = [(config, policy, checkpoint, seeds[i::n]) for i in range(n)]
-        with ProcessPoolExecutor(jobs, mp_context=mp.get_context("spawn")) as ex:
-            games = [g for part in ex.map(_play_seeds, tasks) for g in part]
-        games.sort(key=lambda g: g["seed"])
-    else:
-        games = _play_seeds((config, policy, checkpoint, seeds))
+    # small interleaved chunks: long games do not pile up in one worker, a checkpoint is loaded once per chunk
+    n = min(episodes, 4 * jobs) if jobs > 1 else 1
+    tasks = [(config, policy, checkpoint, seeds[i::n]) for i in range(n)]
+    games = _in_workers(_play_seeds, tasks, jobs)
+    games.sort(key=lambda g: g["seed"])
     report = {
         "schema": SCHEMA,
         "source": "vic666reg-sim",
@@ -1550,6 +1688,92 @@ def run_anatomy(
         "seed_start": int(seed_start),
         "episodes": int(episodes),
         "summary": summarize(games),
+        "games": games,
+    }
+    check_public(report)
+    return report
+
+
+def _load_starts(path: str) -> tuple[SnapshotPool, dict[str, Any], str]:
+    """The pool, the one env config that all its snapshots share, and the SHA-256 of the file."""
+    try:
+        sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        pool = SnapshotPool.load(path)
+        configs = [
+            {k: snap["config"][k] for k in POOL_CONFIG if k in snap["config"]}
+            for snap in pool
+        ]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        name = Path(path).name
+        raise ValueError(f"cannot read the snapshot pool {name}: {e!r}") from None
+    if not configs:
+        raise ValueError(f"empty snapshot pool: {Path(path).name}")
+    if any(c != configs[0] for c in configs):
+        raise ValueError("the snapshots of the pool have different rules or horizons")
+    return pool, configs[0], sha
+
+
+def run_pool_anatomy(
+    pool_file: str,
+    *,
+    pool_max_turns: int = POOL_MAX_TURNS,
+    policy: str = "conquest",
+    checkpoint: str | None = None,
+    units_columns: int | None = None,
+    cities_columns: int | None = None,
+    episodes: int | None = None,
+    jobs: int = 1,
+    label: str | None = None,
+    units_layout: str | None = None,
+    cities_layout: str | None = None,
+) -> dict[str, Any]:
+    """S70: :func:`run_anatomy` from the snapshots of ``pool_file`` (the first ``episodes``; ``None`` = all)."""
+    label = _run_label(policy, checkpoint, label)
+    if pool_max_turns < 1 or not 1 <= jobs <= 16:
+        raise ValueError("--pool-max-turns must be positive, jobs in 1..16")
+    pool, rules, sha = _load_starts(pool_file)
+    if episodes is None:
+        episodes = len(pool)
+    if not 1 <= episodes <= len(pool):
+        raise ValueError(f"--episodes {episodes}: the pool has {len(pool)} snapshots")
+    config = rules | _obs_config(
+        checkpoint, units_columns, cities_columns, units_layout, cities_layout
+    )
+    env = Civ6EraEnv(config)  # refuses an illegal combination before any worker starts
+    starts = list(enumerate(pool.snaps[:episodes]))
+    jobs = min(jobs, episodes)
+    n = min(episodes, 4 * jobs) if jobs > 1 else 1
+    tasks = [
+        (config, policy, checkpoint, starts[i::n], pool_max_turns) for i in range(n)
+    ]
+    games = _in_workers(_play_pool, tasks, jobs)
+    games.sort(key=lambda g: g["start"])
+    report = {
+        "schema": SCHEMA,
+        "source": "vic666reg-sim",
+        "policy": policy,
+        "checkpoint": Path(checkpoint).name if checkpoint else None,
+        "label": label,
+        "preset": "pool",
+        "rules_on": [],
+        "rules_off": [],
+        "v06_options": {k: env.config[k] for k in V06_DEFAULTS if k in env.config},
+        "difficulty": env.config["difficulty"].lower(),
+        "horizon": env.max_turns,
+        "obs_units_columns": env.obs_units_columns,
+        "obs_cities_columns": env.obs_cities_columns,
+        "obs_units_layout": env.obs_units_layout,
+        "obs_cities_layout": env.obs_cities_layout,
+        "seed_start": None,
+        "episodes": int(episodes),
+        "pool": {
+            "file": Path(pool_file).name,
+            "sha256": sha,
+            "snapshots": len(pool),
+            "relay_mode": snapshot_relay_mode(pool.snaps[0]),
+            "max_turns": int(pool_max_turns),
+        },
+        "summary": summarize(games) | {"pool": _pool_summary(games)},
         "games": games,
     }
     check_public(report)
@@ -1608,6 +1832,17 @@ def _rules(rep: Mapping[str, Any]) -> str:
     """Every CONTRACT v0.6 / v0.7 option that is switched on; a value is shown unless it is ``True``."""
     on = sorted(rep["v06_options"].items())
     return ", ".join(k if v is True else f"{k}={v}" for k, v in on) or "—"
+
+
+def _source(rep: Mapping[str, Any]) -> str:
+    """Where the games of a report start."""
+    if "pool" not in rep:
+        return f"시드 {rep['seed_start']}..{rep['seed_start'] + rep['episodes'] - 1}"
+    pool, turn = rep["pool"], rep["summary"]["pool"]["start_turn"]
+    return (
+        f"스냅샷 풀 `{pool['file']}` {rep['episodes']}/{pool['snapshots']}개 "
+        f"(시작 T{turn['min']}~T{turn['max']}, 최대 {pool['max_turns']}턴)"
+    )
 
 
 def render(reports: Sequence[Mapping[str, Any]]) -> str:
@@ -1759,6 +1994,43 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
             f"T{t['min']} / T{num(t['median'])} / T{num(t['p90'])}"
         )
 
+    def damage(s: Mapping[str, Any]) -> str:
+        by_unit = s.get("pool", {}).get("wall_damage_share", {})
+        ranked = sorted(by_unit.items(), key=lambda kv: (-kv[1]["wall_damage"], kv[0]))
+        return (
+            ", ".join(
+                f"{unit} {pct(x['share'])} ({x['wall_damage']})" for unit, x in ranked
+            )
+            or "—"
+        )
+
+    siege_unit_rows = (
+        (
+            "수도 3칸 이상에서 접근로: 열림 / 아군 길막 / 이동력 부족 / 지형 등",
+            way,
+        ),
+        (
+            "접근로가 열렸을 때: 접근 / 옆걸음 / 후퇴 / 공격 / 요새화 / 패스 / 기타",
+            choice,
+        ),
+        ("관측에 보임: 활성 유닛 행 / 적 도시 / 적 수도", shown),
+        (
+            "전방(4칸 이내) 도달 / 도달 전 손실 / 도달 후 손실 / 9칸 이상에서 손실",
+            fate,
+        ),
+    )
+    # S70: below the usual rows as soon as one report comes from a snapshot pool
+    pool_rows: list[tuple[str, Callable[[Mapping[str, Any]], str]]] = [
+        *(
+            (f"공성탑, {what}", diag("SIEGE_TOWER", cell))
+            for what, cell in siege_unit_rows
+        ),
+        ("유닛별 수도 성벽 피해 몫 (피해량)", damage),
+        (
+            "스냅샷 이전에 시작된 전쟁에서 승리",
+            lambda s: str(s["pool"]["wins_war_before_start"]) if "pool" in s else "—",
+        ),
+    ]
     rows: list[tuple[str, Callable[[Mapping[str, Any]], str]]] = [
         (
             "승 / 시간 종료 / 패",
@@ -1860,21 +2132,7 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
                 (SIEGE_RANGED, "투석기·트레뷰셋"),
                 ("BATTERING_RAM", "망치"),
             )
-            for what, cell in (
-                (
-                    "수도 3칸 이상에서 접근로: 열림 / 아군 길막 / 이동력 부족 / 지형 등",
-                    way,
-                ),
-                (
-                    "접근로가 열렸을 때: 접근 / 옆걸음 / 후퇴 / 공격 / 요새화 / 패스 / 기타",
-                    choice,
-                ),
-                ("관측에 보임: 활성 유닛 행 / 적 도시 / 적 수도", shown),
-                (
-                    "전방(4칸 이내) 도달 / 도달 전 손실 / 도달 후 손실 / 9칸 이상에서 손실",
-                    fate,
-                ),
-            )
+            for what, cell in siege_unit_rows
         ),
         ("AI 원래 수도 고대 성벽 완성: 비율, 최소 / 중앙 / p90", ai_walls),
         ("외국 유닛 중 도시국가", ff("city_state_share_of_foreign_rows")),
@@ -1938,12 +2196,13 @@ def render(reports: Sequence[Mapping[str, Any]]) -> str:
             for key, name in (("produced", "생산"), ("bought", "구매"))
         ),
     ]
+    if any("pool" in r for r in reports):
+        rows += pool_rows
     first = reports[0]
     head = " | ".join(_label(r) for r in reports)
     lines = [
         *(
-            f"- `{_label(r)}`: {r['difficulty']} T{r['horizon']}, 시드 {r['seed_start']}.."
-            f"{r['seed_start'] + r['episodes'] - 1}, {r['obs_units_layout']} + {r['obs_cities_layout']}, "
+            f"- `{_label(r)}`: {r['difficulty']} T{r['horizon']}, {_source(r)}, {r['obs_units_layout']} + {r['obs_cities_layout']}, "
             f"규칙: {_rules(r)}"
             for r in reports
         ),
@@ -1996,7 +2255,7 @@ def main(argv: list[str] | None = None) -> int:
         help="column header instead of the checkpoint / policy name; "
         "with --render-from once per file",
     )
-    ap.add_argument("--v06-preset", default="b1", choices=tuple(PRESETS))
+    ap.add_argument("--v06-preset", choices=tuple(PRESETS), help="default: b1")
     names = ", ".join(ABLATION_RULES)
     ap.add_argument(
         "--rules-on", type=rules, default=[], help=f"comma list added to it: {names}"
@@ -2005,7 +2264,10 @@ def main(argv: list[str] | None = None) -> int:
         "--rules-off", type=rules, default=[], help="comma list removed from it"
     )
     ap.add_argument(
-        "--difficulty", default="prince", type=str.lower, choices=DIFFICULTY_CHOICES
+        "--difficulty",
+        type=str.lower,
+        choices=DIFFICULTY_CHOICES,
+        help="default: prince",
     )
     ap.add_argument(
         "--obs-units-columns",
@@ -2030,8 +2292,23 @@ def main(argv: list[str] | None = None) -> int:
             help=f"default: {default}, or the layout of the checkpoint; "
             "legacy for the baselines of rl.eval_compare",
         )
-    ap.add_argument("--seed-start", type=int, default=200000)
-    ap.add_argument("--episodes", type=int, default=32)
+    ap.add_argument("--seed-start", type=int, help="default: 200000")
+    ap.add_argument(
+        "--episodes",
+        type=int,
+        help="default: 32; with --pool-file the first N snapshots, default all",
+    )
+    ap.add_argument(
+        "--pool-file",
+        metavar="PATH",
+        help="JSONL snapshot pool (rl.relay): start from its states, with their rules, instead of turn 1",
+    )
+    ap.add_argument(
+        "--pool-max-turns",
+        type=int,
+        metavar="N",
+        help=f"with --pool-file: turns to play from each snapshot, default {POOL_MAX_TURNS}",
+    )
     ap.add_argument(
         "--jobs", type=int, default=1, choices=range(1, 17), metavar="1..16"
     )
@@ -2045,7 +2322,45 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     labels = args.label or []
     try:
-        if args.render_from:
+        if args.pool_file is None and args.pool_max_turns is not None:
+            raise ValueError("--pool-max-turns goes with --pool-file")
+        if len(labels) > 1 and not args.render_from:
+            raise ValueError("one run has one --label")
+        common = {
+            "policy": args.policy,
+            "checkpoint": args.checkpoint,
+            "units_columns": args.obs_units_columns,
+            "cities_columns": args.obs_cities_columns,
+            "jobs": args.jobs,
+            "label": labels[0] if labels else None,
+            "units_layout": args.obs_units_layout,
+            "cities_layout": args.obs_cities_layout,
+        }
+        # what the snapshots decide in a pool run
+        own = {
+            "preset": args.v06_preset,
+            "difficulty": args.difficulty,
+            "seed_start": args.seed_start,
+            "rules_on": args.rules_on or None,
+            "rules_off": args.rules_off or None,
+        }
+        own = {k: v for k, v in own.items() if v is not None}
+        if args.pool_file is not None:
+            if own or args.render_from:
+                raise ValueError(
+                    "--pool-file: rules, difficulty and seeds come from the snapshots, so no --v06-preset, "
+                    "--difficulty, --seed-start, --rules-on, --rules-off (and no --render-from)"
+                )
+            limit = args.pool_max_turns
+            reports = [
+                run_pool_anatomy(
+                    args.pool_file,
+                    pool_max_turns=POOL_MAX_TURNS if limit is None else limit,
+                    episodes=args.episodes,
+                    **common,
+                )
+            ]
+        elif args.render_from:
             reports = [load_report(p) for p in args.render_from]
             if labels and len(labels) != len(reports):
                 raise ValueError("--render-from needs one --label per file")
@@ -2053,26 +2368,9 @@ def main(argv: list[str] | None = None) -> int:
                 rep["label"] = _checked_label(text)
             _tell_apart(reports, args.render_from)
         else:
-            if len(labels) > 1:
-                raise ValueError("one run has one --label")
-            reports = [
-                run_anatomy(
-                    policy=args.policy,
-                    checkpoint=args.checkpoint,
-                    preset=args.v06_preset,
-                    difficulty=args.difficulty,
-                    units_columns=args.obs_units_columns,
-                    cities_columns=args.obs_cities_columns,
-                    seed_start=args.seed_start,
-                    episodes=args.episodes,
-                    jobs=args.jobs,
-                    rules_on=args.rules_on,
-                    rules_off=args.rules_off,
-                    label=labels[0] if labels else None,
-                    units_layout=args.obs_units_layout,
-                    cities_layout=args.obs_cities_layout,
-                )
-            ]
+            if args.episodes is not None:
+                own["episodes"] = args.episodes
+            reports = [run_anatomy(**own, **common)]
         if args.json_out and not args.render_from:
             out = Path(args.json_out)
             out.parent.mkdir(parents=True, exist_ok=True)
