@@ -570,6 +570,7 @@ def compare(
     return {
         **extra,
         "v06_options": v06_options,
+        "eval_jobs": jobs,
         "metrics": details,
         "ppo_checkpoint": ppo_checkpoint,
         "stage": stage,
