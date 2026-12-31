@@ -733,3 +733,55 @@ def test_b23_and_b23b_single_variable_selfmix_and_king_ovf_rsiege_and_seed_hygie
     table = kaggle_runner.format_experiment_table(["b23", "b23b"])
     assert "| `B23` (`b23`) |" in table
     assert "| `B23b` (`b23b`) |" in table
+
+
+def test_b24_and_b24b_single_variable_shaping_ab_and_fast_selfmix_and_seed_hygiene() -> (
+    None
+):
+    """P1-2, P1-3, P2-1 (H80): Verify B-24 & B-24b single-variable shaping_coef 0.05 vs 0.0, A71 batched --jobs 4 self-relay, and seed hygiene."""
+    for name in ("b24", "b24b"):
+        spec = kaggle_runner.BUILTIN_TRACKS[name]
+        assert kaggle_runner.SLUG_RE.match(spec.slug)
+        assert spec.experiment is not None
+        ppo_cmds = [c for c in spec.commands if " -m rl.ppo " in c]
+        assert len(ppo_cmds) == 2
+        arm_a, arm_b = ppo_cmds
+        assert "--shaping-coef 0.05" in arm_a
+        assert "--shaping-coef 0.0 " in arm_b
+        assert (
+            arm_a.replace("--shaping-coef 0.05", "--shaping-coef X").split("--out ")[0]
+            == arm_b.replace("--shaping-coef 0.0", "--shaping-coef X").split("--out ")[
+                0
+            ]
+        )
+        for arm in (arm_a, arm_b):
+            assert "--eval-seeds 128" in arm
+            assert "--archive-axes 0,3" in arm
+            assert "--archive-bins 8" in arm
+            assert "--relay-pool-weights 0.50,0.50" in arm
+        relay_self = [
+            c for c in spec.commands if " -m rl.relay " in c and "--checkpoint " in c
+        ]
+        assert len(relay_self) == 1
+        assert "--jobs 4" in relay_self[0], "Use A71 multi-worker batched self-relay"
+        for cmd in spec.commands:
+            assert "--seed-start 25" not in cmd, "Never peek at sealed final_test seeds"
+            assert "--seed-start 6250000" not in cmd, (
+                "Do not reuse A70 diagnostic seeds"
+            )
+            assert "--seed-start 6350000" not in cmd, (
+                "Do not reuse A71 diagnostic seeds"
+            )
+
+    b24_cmds = "\n".join(kaggle_runner.BUILTIN_TRACKS["b24"].commands)
+    assert "--min-rear-siege-dist 5" in b24_cmds
+    assert "sim.t1_anatomy --pool-file " in b24_cmds
+
+    b24b_cmds = "\n".join(kaggle_runner.BUILTIN_TRACKS["b24b"].commands)
+    assert "--ai-capital-wall-overflow-cap" in b24b_cmds
+    assert "--min-rear-siege-dist 5" in b24b_cmds
+    assert "--rules-on ai_capital_wall_overflow_cap" in b24b_cmds
+
+    table = kaggle_runner.format_experiment_table(["b24", "b24b"])
+    assert "| `B24` (`b24`) |" in table
+    assert "| `B24b` (`b24b`) |" in table
