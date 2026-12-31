@@ -8,7 +8,7 @@ import multiprocessing as mp
 import os
 import sys
 from collections import deque
-from contextlib import nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from itertools import pairwise
 from pathlib import Path
 
@@ -361,6 +361,12 @@ def checkpoint_policy(
     )
     agent.model.eval()
 
+    def sample(logits, mask, rng):
+        if temperature != 1.0:
+            logits = (logits - logits.amax(-1, keepdim=True)) / temperature
+            logits.masked_fill_(~torch.as_tensor(mask), -torch.inf)
+        return torch.multinomial(logits.softmax(-1), 1, generator=rng).item()
+
     def for_seed(seed):
         rng = torch.Generator().manual_seed(seed)
 
@@ -369,13 +375,40 @@ def checkpoint_policy(
             logits, _ = agent.forward(tensors(stack([obs]), agent.device))
             if eval_policy == "greedy":
                 return logits.argmax(-1).item()
-            if temperature != 1.0:
-                logits = (logits - logits.amax(-1, keepdim=True)) / temperature
-                logits.masked_fill_(~torch.as_tensor(obs["action_mask"]), -torch.inf)
-            return torch.multinomial(logits.softmax(-1), 1, generator=rng).item()
+            return sample(logits, obs["action_mask"], rng)
 
         return select
 
+    relay_logits = getattr(agent.model, "relay_logits", None)
+
+    @torch.inference_mode()
+    def batch(observations, generators):
+        x = tensors(stack(observations), agent.device)
+        logits = relay_logits(x) if relay_logits else agent.forward(x)[0]
+        if eval_policy == "stochastic":
+            return [
+                sample(row.unsqueeze(0), mask, rng)
+                for row, mask, rng in zip(
+                    logits, x["action_mask"], generators, strict=True
+                )
+            ]
+        actions = logits.argmax(-1)
+        if len(observations) > 1:
+            # S70: a ~1e-7 gap can flip under batched FP32 kernels. Resolve
+            # close decisions using the original one-observation projection.
+            best = logits.topk(2, dim=-1).values
+            for i in (best[:, 0] - best[:, 1] <= 1e-5).nonzero().flatten().tolist():
+                single, _ = agent.forward(
+                    tensors(stack([observations[i]]), agent.device)
+                )
+                action = single.argmax(-1).item()
+                batch.rechecked += 1
+                batch.changed += int(action != actions[i].item())
+                actions[i] = action
+        return actions.tolist()
+
+    batch.rechecked = batch.changed = 0
+    for_seed.batch = batch
     for_seed.layouts = (agent.obs_units_layout, agent.obs_cities_layout)
     return for_seed
 
@@ -722,6 +755,122 @@ def _worker(config, source, seed, keys, options):
     return os.getpid(), "torch" in sys.modules, hits
 
 
+def _relay_worker(pipe, config, layouts, options):
+    """Run the existing collectors, requesting checkpoint actions from the parent."""
+    from sim.env import Civ6EraEnv
+
+    def select(obs):
+        if "torch" in sys.modules:
+            raise RuntimeError("Unexpected torch import in relay worker")
+        pipe.send(obs)
+        return pipe.recv()
+
+    with pipe:
+        try:
+            env = Civ6EraEnv(with_layouts(config, *layouts))
+            pipe.send("torch" in sys.modules)
+            while True:
+                seed, source, keys = pipe.recv()
+                if source == "checkpoint":
+                    hits = _play(env, select, seed, keys, **options)
+                else:
+                    # Mixed countdowns retain the teacher's legacy projection.
+                    _, _, hits = _worker(config, source, seed, keys, options)
+                pipe.send((hits, "torch" in sys.modules))
+        except (EOFError, BrokenPipeError):
+            return
+        except Exception as exc:  # noqa: BLE001 - surface simulator errors in the parent
+            pipe.send(exc)
+
+
+def _batched_games(config, policy, names, seeds, pools, finished, options, jobs):
+    """Refill workers in lockstep and commit only the completed seed prefix."""
+    import torch
+
+    ctx = mp.get_context("spawn")
+    with ExitStack() as cleanup:
+        pipes = []
+        for _ in range(jobs):
+            parent, child = ctx.Pipe()
+            proc = ctx.Process(
+                target=_relay_worker,
+                args=(child, config, policy.layouts, options),
+                daemon=True,
+            )
+            proc.start()
+            child.close()
+            cleanup.callback(proc.join)
+            cleanup.callback(proc.terminate)
+            cleanup.callback(parent.close)
+            pipes.append(parent)
+        imports = set()
+        for pipe in pipes:
+            imported = pipe.recv()
+            if isinstance(imported, Exception):
+                raise imported
+            if imported:
+                raise RuntimeError("Unexpected torch import in relay worker")
+            imports.add(imported)
+        print(f"worker_torch={sorted(imports)} workers={len(pipes)}")
+
+        active = {}
+        ready = {}
+        submit = emit = seeds.start
+        retry = None
+
+        def source_for(seed):
+            if options["target"] == "era":
+                # This rotation advances only after successful starts. Predict
+                # pending successes, then check again at ordered commit time.
+                index = len(pools[None]) + seed - emit
+            else:
+                index = seed - seeds.start
+            return names[index % len(names)]
+
+        while emit < seeds.stop:
+            for pipe in pipes:
+                if pipe in active:
+                    continue
+                if retry is not None:
+                    seed, retry = retry, None
+                elif submit < min(seeds.stop, emit + 4 * jobs):
+                    # Bound speculative work and retained snapshots behind a slow seed.
+                    seed = submit
+                    submit += 1
+                else:
+                    break
+                source = source_for(seed)
+                pipe.send((seed, source, tuple(k for k in pools if k not in finished)))
+                active[pipe] = (seed, source, torch.Generator().manual_seed(seed))
+
+            batch = {}
+            for pipe, (seed, source, _) in list(active.items()):
+                msg = pipe.recv()
+                if isinstance(msg, Exception):
+                    raise msg
+                if isinstance(msg, tuple):
+                    hits, imported = msg
+                    if imported:
+                        raise RuntimeError("Unexpected torch import in relay worker")
+                    ready[seed] = (source, hits)
+                    del active[pipe]
+                else:
+                    batch[pipe] = msg
+            if batch:
+                actions = policy.batch(
+                    list(batch.values()), [active[p][2] for p in batch]
+                )
+                for pipe, action in zip(batch, actions, strict=True):
+                    pipe.send(action)
+            while emit in ready:
+                source, hits = ready.pop(emit)
+                if source != source_for(emit):
+                    retry = emit
+                    break
+                yield hits
+                emit += 1
+
+
 def generate(
     output=None,
     size=40,
@@ -900,7 +1049,11 @@ def generate(
     env = Civ6EraEnv(config)
     # The simulator omits projections from snapshots. Keep the original
     # legacy config for all teacher episodes, including spawned workers.
-    if checkpoint:
+    # A single mixed era rotation has only one checkpoint slot. Keep the
+    # A68 teacher prefetch and one-at-a-time projection for that case.
+    single_rotation = target == "era" and len(names) > 1 and size == len(names)
+    batched = bool(checkpoint) and jobs > 1 and not single_rotation
+    if checkpoint and not batched:
         checkpoint_env = Civ6EraEnv(
             with_layouts(config, *sources["checkpoint"].layouts)
         )
@@ -937,9 +1090,26 @@ def generate(
         "max_known_hp": max_known_hp,
     }
     # Torch inference stays in the parent, including mixed policy rotations.
-    workers = 1 if names == ["checkpoint"] else min(jobs, attempts)
+    workers = min(jobs, attempts)
     worker_torch = {}
-    context = mp.get_context("spawn").Pool(workers) if workers > 1 else nullcontext()
+    if batched:
+        policy = sources["checkpoint"]
+        context = closing(
+            _batched_games(
+                config,
+                policy,
+                names,
+                range(seed_start, seed_start + attempts),
+                pools,
+                last_seed,
+                options,
+                workers,
+            )
+        )
+    else:
+        context = (
+            mp.get_context("spawn").Pool(workers) if workers > 1 else nullcontext()
+        )
     with context as pool:
         pending = deque()
         seeds = iter(range(seed_start, seed_start + attempts))
@@ -947,7 +1117,9 @@ def generate(
             index = len(pools[None]) if target == "era" else seed - seed_start
             source = names[index % len(names)]
             keys = tuple(k for k in paths if k not in last_seed)
-            if pool is None:
+            if batched:
+                hits = next(pool)
+            elif pool is None:
                 game = checkpoint_env if source == "checkpoint" else env
                 hits = _play(game, sources[source](seed), seed, keys, **options)
             else:
@@ -995,7 +1167,11 @@ def generate(
                     last_seed[hp] = seed
             if len(last_seed) == len(paths):
                 break
-        else:
+        if batched and checkpoint_eval_policy == "greedy":
+            print(
+                f"greedy_rechecks={policy.batch.rechecked} changed={policy.batch.changed}"
+            )
+        if len(last_seed) != len(paths):
             raise RuntimeError("Not enough games reached the requested relay target")
     for pool in pools.values():
         validate(

@@ -214,7 +214,11 @@ class SpatialEntityPolicy(nn.Module):
         logits, h = self._actor(x)
         return logits, self.critic(h).float()
 
-    def _actor(self, x):
+    def relay_logits(self, x):
+        """Inference only. Relay needs no critic or universally masked ranged scores."""
+        return self._actor(x, skip_masked_ranged=True)[0]
+
+    def _actor(self, x, *, skip_masked_ranged=False):
         mask = x["action_mask"]
         if not mask.any(-1).all():
             raise ValueError("no legal action")
@@ -264,7 +268,11 @@ class SpatialEntityPolicy(nn.Module):
         entities = (emb, offset, dist, valid, city[1].size(1))
         pooled = self._target_context(self.directions, *entities)
         move = self.move(torch.cat((local[:, :6], *pooled), -1)).squeeze(-1)
-        ranged = self._ranged_logits(local, pooled, *entities).squeeze(-1)
+        if skip_masked_ranged and not mask[:, 7:25].any():
+            # All 18 entries will be overwritten by the unchanged final mask.
+            ranged = move.new_zeros((len(move), 18))
+        else:
+            ranged = self._ranged_logits(local, pooled, *entities).squeeze(-1)
         other = self.actor(h)
         logits = torch.cat((other[:, :1], move, ranged, other[:, 1:]), 1)
         return logits.float().masked_fill(~mask, -1e9), h
