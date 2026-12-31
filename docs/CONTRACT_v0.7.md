@@ -119,3 +119,28 @@
 - **상태·스냅샷 일관성**: 규칙 옵션이므로 `_NOT_STATE_CONFIG`에 넣지 않습니다. 단, `False`(기본값)일 때는 기존 스냅샷·`state_hash()`와 바이트 동일성을 유지하고, `True`일 때만 규칙 상태에 반영합니다(`ai_capital_walls`·`siege_no_move_and_fire`와 동일 패턴).
 - **병렬 안전 적용 순서**: `S69`가 `sim/env.py`·`sim/world.py`·`sim/t1_anatomy.py`·`tests/sim/`에 먼저 구현해 병합한 뒤, 후속 `A70`이 `rl/` CLI 패스스루를 연결합니다.
 
+---
+
+## 10. [H80 추록 · 승인 완료] `support_melee_class_only` 옵트인 규칙 및 무잡음 공개 셰이핑 규격 (`S71 §5` → `S72` ∥ `A72` 병렬 구현)
+
+### 10.1 `support_melee_class_only` 옵트인 규칙 (`S71 §5.1` 1순위, `S72` 구현)
+- **배경**: `S71` 감사에서 공개 Civilopedia(Gathering Storm 및 본편 공통)는 망치(`BATTERING_RAM`)·공성탑(`SIEGE_TOWER`)의 성벽 돌파 지원을 **근접(`MELEE`)·대기병(`ANTI_CAVALRY`, 예: `SPEARMAN`·`PIKEMAN`) 공격에만 한정**하나, 현재 `sim/world.py` `siege_breach()`는 기병(`CAVALRY`)과 정찰병(`SCOUT`) 공격에도 `×1.0` 성벽 피해를 적용하고 있음이 확인되었습니다(`❌ 실패`). *(참고: `S71 §4` 도시 원거리 전투력은 AI 원거리 유닛 미생산 추상화와의 균형을 위해 현행 유지, 지원 유닛 `FORTIFY` 차단은 비편향 원칙에 따라 기각 확정.)*
+- **설정 키 및 기본값**: `sim/env.py` `V06_DEFAULTS["support_melee_class_only"] = False` (bool).
+  - **`False` (기본값)**: 기존 `siege_breach()` 동작을 **100% 그대로 유지**합니다. 기본값 실행 시 관측·행동 마스크·스냅샷·`state_hash()`·`deity 90/90` 지문·기존 `v0.6a~b5` 해시·13종 드라이런 SHA-256이 1바이트도 바뀌지 않습니다.
+  - **`True` (옵트인, `sim/t1_anatomy.py --rules-on support_melee_class_only`)**: 근접 및 대기병 공격자(`MELEE`·`ANTI_CAVALRY` 분류 또는 `WARRIOR`/`SWORDSMAN`/`LEGION`/`MAN_AT_ARMS`/`SPEARMAN`/`PIKEMAN`)에만 인접 망치·공성탑 성벽 돌파 보너스를 부여하고, 기병·정찰병은 기본 성벽 배율(`×0.15`)을 적용합니다. `ancient` 단계에서는 거부합니다(`ai_capital_wall_overflow_cap`과 동일 패턴).
+- **상태·스냅샷 일관성**: 규칙 옵션이므로 `_NOT_STATE_CONFIG`에 넣지 않으며, `False`일 때는 기존 스냅샷·`state_hash()`와 바이트 동일성을 유지합니다.
+
+### 10.2 무잡음 공개 셰이핑 인터페이스 `known_foreign_capital_missing_hp` (`S71 §5.2 #3` → `S72` ∥ `A72` 병렬 구현)
+- **배경**: `S71 §5.2 #3`에서 기존 `rl/rewards.py` `known_capital_hp(obs)`의 구조적 결함이 규명되었습니다:
+  1. `obs["cities"]` 8행 상한 때문에 **활성 유닛이 바뀔 때마다 목록에 들어오는 적 수도가 교체되어, 공격이 아닌 `PASS`/`FORTIFY`/`MOVE` 행동에 거짓 셰이핑 잡음**이 발생합니다(`b16b_conq` T1 기준 비공격 `|셰이핑|` 합 `2.956` = 실제 수도 타격 합 `0.820`의 **3.6배**!).
+  2. 기억한 적 수도 HP의 최솟값(`min`)을 쓰므로 두 번째 수도를 타격할 때 `king` 풀 근접 타격의 `17~21%`가 셰이핑 `0`으로 누락됩니다.
+- **시뮬레이터 공개 진단 키 (`S72`, `sim/env.py` `_info()`)**:
+  - `info["known_foreign_capital_missing_hp"]` (`float ≥ 0.0`, 읽기 전용 추가 키): 플레이어의 공개 지도 기억 **`w.known_cities`** 만 순회하여, 기억된 외국 주요 문명 수도(`owner < w.n_major`, `owner != PLAYER`, `capital == True`)들의 **`sum(max(0.0, remembered_max_hp - remembered_hp))`** 를 반환합니다.
+  - **공개 정보 원칙(FoW) 엄수**: `fog_city_memory` 활성 시 실제 숨겨진 `w.cities`를 절대 읽지 않고 오직 `w.known_cities`만 사용합니다. 새 풀HP 수도를 처음 발견하거나 성벽이 완성되어 `remembered_hp`와 `remembered_max_hp`가 함께 오를 때도 `missing_hp`가 `0`이므로 거짓 셰이핑 튐이 발생하지 않습니다.
+  - **완전 하위 호환**: `obs`·`legal_action_mask`·스냅샷·`state_hash()`·`deity 90/90` 지문을 1바이트도 변경하지 않으며, `check_public()` 금지 키 0건을 보장합니다.
+- **RL 셰이핑 모드 (`A72`, `rl/rewards.py` · `rl/ppo.py` · `rl/run_gate.py`)**:
+  - 선택적 CLI `--shaping-mode {legacy,public_damage}` (기본값 **`legacy`**, 기존 13종 드라이런 SHA-256 및 기존 동작 100% 불변).
+  - **`public_damage`**: 잠재 함수 $\Phi(s) = \text{known\_foreign\_capital\_missing\_hp}(s) / 200.0$ (단, 흡수 종료 상태 $\Phi(s_{\text{term}}) = 0$)에 대한 순수 잠재 기반 셰이핑 $\text{coef} \cdot (\gamma \Phi(s') - \Phi(s))$ 를 계산합니다. (`info`에 키가 없는 `MockEnv`에서는 0.0으로 안전 폴백.)
+  - **비편향 원칙 엄수**: 특정 유닛·빌드·행동에 대한 하드코딩 보상 없이 오직 공개 수도 피해량 잠재 함수만 사용하며, 비공격 `PASS`/`FORTIFY`/`MOVE` 행동의 거짓 셰이핑을 **`2.956 → 0.000`** 으로 완전 제거합니다.
+
+

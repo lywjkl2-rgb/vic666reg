@@ -481,6 +481,10 @@ B23_KING_OVF_COMMON = f"{B13B_KING_COMMON} --ai-capital-wall-overflow-cap"
 
 B23_BASE_FLAGS = B21_BASE_FLAGS.replace("--eval-seeds 64", "--eval-seeds 128")
 
+B24_NO_SHAPING_FLAGS = B23_BASE_FLAGS.replace(
+    "--shaping-coef 0.05", "--shaping-coef 0.0"
+)
+
 B5_COMMON = (
     "--stage medieval --max-turns 120 --difficulty prince "
     "--continue-after-capital --victory-capitals 1 --timeout-reward-mode yield_gap "
@@ -1201,6 +1205,66 @@ BUILTIN_TRACKS: dict[str, TrackSpec] = {
             changed_variable="Walled k16 relay filter on king overflow_cap=ON: standard wcd12 (Arm A) vs A69/A70 --min-rear-siege-dist 5 rsiege12 (Arm B)",
             fixed_conditions="king b1 + wall_overflow_cap, init=b16b_conq, 40u, lr=1.5e-5, dp=-0.40, eval-seeds=128, relay 0.20->0.00, size=12, seed=42, env_seed=129000000, archive-axes=0,3 bins=8",
             primary_metric="king overflow_cap=ON dev(210000) & reg(200000) 128ep T1 conquest & fitness, S68 siege_diag FORTIFY",
+            eval_seed_zone="dev(210000..210127) + reg(200000..200127) + anatomy64(210000)",
+        ),
+    ),
+    "b24": TrackSpec(
+        slug="vic666-b24-pwalls-shaping-ab",
+        title="vic666 b24 pwalls shaping ab",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b17 --aliases b17_s1 --dest runs/synced_ckpts",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 16 --seed-start 6400000 --turns-before-capture 16 --require-walled-target --min-rear-siege-dist 5 --max-seeds 1024 --output-prefix runs/b24_pwalls_tr_rsiege",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --checkpoint runs/synced_ckpts/b16b_conq.pt --checkpoint-eval-policy greedy --size 16 --seed-start 6410000 --turns-before-capture 16 --max-seeds 768 --output-prefix runs/b24_pwalls_tr_self",
+            f"python -m rl.relay {B16B_PRINCE_WALLS_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 32 --seed-start 5950000 --turns-before-capture 16 --require-walled-target --max-seeds 2560 --output-prefix runs/b24_pwalls_test_wcd",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B23_BASE_FLAGS} --relay-pool runs/b24_pwalls_tr_rsiege_k16.jsonl,runs/b24_pwalls_tr_self_k16.jsonl --relay-pool-weights 0.50,0.50 --relay-ratio 0.20 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 130000000 --out runs/kaggle_b24_pwalls_s005_s42",
+            f"python -m rl.ppo {B16B_PRINCE_WALLS_COMMON} {B24_NO_SHAPING_FLAGS} --relay-pool runs/b24_pwalls_tr_rsiege_k16.jsonl,runs/b24_pwalls_tr_self_k16.jsonl --relay-pool-weights 0.50,0.50 --relay-ratio 0.20 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 130000000 --out runs/kaggle_b24_pwalls_s000_s42",
+            "python -m rl.tactical_eval --difficulty prince --ai-capital-walls --stage k16 --max-turns 120 --min-rear-unit-dist 9 --min-rear-unit-frac 0.5 --min-rear-siege-dist 9 --pool-file runs/b24_pwalls_test_wcd_k16.jsonl --checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b17_s1=runs/synced_ckpts/b17_s1.pt,b24_s005=runs/kaggle_b24_pwalls_s005_s42/best_conquest.pt,b24_s000=runs/kaggle_b24_pwalls_s000_s42/best_conquest.pt --jobs 4 --json /kaggle/working/b24_indep_tactical32.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 128 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b24_s005_best=runs/kaggle_b24_pwalls_s005_s42/best_ppo.pt,b24_s005_conq=runs/kaggle_b24_pwalls_s005_s42/best_conquest.pt,b24_s000_best=runs/kaggle_b24_pwalls_s000_s42/best_ppo.pt,b24_s000_conq=runs/kaggle_b24_pwalls_s000_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b24_s000_conq --strategy-card-out /kaggle/working/b24_s000_dev_strategy_card.md --output /kaggle/working/b24_pwalls_dev128.json",
+            f"python -m rl.eval_compare {B16B_PRINCE_WALLS_COMMON} --env sim --episodes 64 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b16b_conq=runs/synced_ckpts/b16b_conq.pt,b24_s005_conq=runs/kaggle_b24_pwalls_s005_s42/best_conquest.pt,b24_s000_conq=runs/kaggle_b24_pwalls_s000_s42/best_conquest.pt --output /kaggle/working/b24_pwalls_reg64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b24_pwalls_s005_s42/best_conquest.pt --label B24-s005 --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b24_s005_anatomy64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b24_pwalls_s000_s42/best_conquest.pt --label B24-s000 --v06-preset b1 --rules-on ai_capital_walls --difficulty prince --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b24_s000_anatomy64.json",
+            "python -m sim.t1_anatomy --pool-file runs/b24_pwalls_test_wcd_k16.jsonl --pool-max-turns 32 --policy checkpoint --checkpoint runs/kaggle_b24_pwalls_s005_s42/best_conquest.pt --label B24-s005-k16 --jobs 4 --json-out /kaggle/working/b24_s005_pool32.json",
+            "python -m sim.t1_anatomy --pool-file runs/b24_pwalls_test_wcd_k16.jsonl --pool-max-turns 32 --policy checkpoint --checkpoint runs/kaggle_b24_pwalls_s000_s42/best_conquest.pt --label B24-s000-k16 --jobs 4 --json-out /kaggle/working/b24_s000_pool32.json",
+        ),
+        tar_name="vic666_b24_pwalls_shaping_ab_s42.tar.gz",
+        tar_paths=("runs/kaggle_b24_pwalls_*_s42",),
+        experiment=ExperimentSpec(
+            experiment_id="B24",
+            parent_checkpoint="b16b_conq (ckpt-b16)",
+            difficulty="prince + ai_capital_walls",
+            hypothesis="Disabling legacy shaping (coef 0.05->0.0) removes S71's 3.6x non-attack phantom shaping noise (2.956 vs 0.820), halting PASS/decl collapse and lifting dev128 & reg64 conquest under 50:50 rsiege+self mix",
+            changed_variable="shaping_coef: 0.05 legacy obs_min (Arm A) vs 0.0 pure sparse terminal reward (Arm B)",
+            fixed_conditions="init=b16b_conq, 40u, lr=1.5e-5, dp=-0.40, eval-seeds=128, relay 0.20->0.00 (50% rsiege16 + 50% self16 via A71 --jobs 4), seed=42, env_seed=130000000, archive-axes=0,3 bins=8",
+            primary_metric="dev(210000) 128ep T1 conquest, fitness, decl & PASS, CATAPULT FORTIFY, S70 --pool-file",
+            eval_seed_zone="indep_k16(5950000)+pool_anatomy + dev(210000..210127) + reg(200000..200063)",
+        ),
+    ),
+    "b24b": TrackSpec(
+        slug="vic666-b24b-king-ovf-selfmix-shaping",
+        title="vic666 b24b king ovf selfmix shaping",
+        commands=(
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b15 --aliases b15b_k20 --dest runs/synced_ckpts",
+            "python -m eval.sync_ckpts pull --release-tag ckpt-b16 --aliases b16b_conq --dest runs/synced_ckpts",
+            f"python -m rl.relay {B23_KING_OVF_COMMON} --jobs 4 --target capture_countdown --policies conquest --size 8 --seed-start 6420000 --turns-before-capture 16 --require-walled-target --min-rear-siege-dist 5 --max-seeds 640 --output-prefix runs/b24b_king_ovf_tr_rsiege",
+            f"python -m rl.relay {B23_KING_OVF_COMMON} --jobs 4 --target capture_countdown --checkpoint runs/synced_ckpts/b16b_conq.pt --checkpoint-eval-policy greedy --size 8 --seed-start 6430000 --turns-before-capture 16 --max-seeds 640 --output-prefix runs/b24b_king_ovf_tr_self",
+            f"python -m rl.ppo {B23_KING_OVF_COMMON} {B23_BASE_FLAGS} --relay-pool runs/b24b_king_ovf_tr_rsiege_k16.jsonl,runs/b24b_king_ovf_tr_self_k16.jsonl --relay-pool-weights 0.50,0.50 --relay-ratio 0.20 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 131000000 --out runs/kaggle_b24b_king_ovf_s005_s42",
+            f"python -m rl.ppo {B23_KING_OVF_COMMON} {B24_NO_SHAPING_FLAGS} --relay-pool runs/b24b_king_ovf_tr_rsiege_k16.jsonl,runs/b24b_king_ovf_tr_self_k16.jsonl --relay-pool-weights 0.50,0.50 --relay-ratio 0.20 --relay-ratio-end 0.00 --relay-max-turns 120 --init-weights runs/synced_ckpts/b16b_conq.pt --env-seed-start 131000000 --out runs/kaggle_b24b_king_ovf_s000_s42",
+            f"python -m rl.eval_compare {B23_KING_OVF_COMMON} --env sim --episodes 128 --seed-start 210000 --eval-policy greedy --jobs 4 --extra-checkpoints b15b_k20=runs/synced_ckpts/b15b_k20.pt,b16b_conq=runs/synced_ckpts/b16b_conq.pt,b24b_s005_best=runs/kaggle_b24b_king_ovf_s005_s42/best_ppo.pt,b24b_s005_conq=runs/kaggle_b24b_king_ovf_s005_s42/best_conquest.pt,b24b_s000_best=runs/kaggle_b24b_king_ovf_s000_s42/best_ppo.pt,b24b_s000_conq=runs/kaggle_b24b_king_ovf_s000_s42/best_conquest.pt --card-seeds 32 --strategy-card-policy b24b_s000_conq --strategy-card-out /kaggle/working/b24b_king_ovf_s000_strategy_card.md --output /kaggle/working/b24b_king_ovf_dev128.json",
+            f"python -m rl.eval_compare {B23_KING_OVF_COMMON} --env sim --episodes 128 --seed-start 200000 --eval-policy greedy --jobs 4 --extra-checkpoints b15b_k20=runs/synced_ckpts/b15b_k20.pt,b16b_conq=runs/synced_ckpts/b16b_conq.pt,b24b_s005_conq=runs/kaggle_b24b_king_ovf_s005_s42/best_conquest.pt,b24b_s000_conq=runs/kaggle_b24b_king_ovf_s000_s42/best_conquest.pt --output /kaggle/working/b24b_king_ovf_reg128.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b24b_king_ovf_s005_s42/best_conquest.pt --label B24b-king-s005 --v06-preset b1 --rules-on ai_capital_wall_overflow_cap --difficulty king --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b24b_s005_king_anatomy64.json",
+            "python -m sim.t1_anatomy --policy checkpoint --checkpoint runs/kaggle_b24b_king_ovf_s000_s42/best_conquest.pt --label B24b-king-s000 --v06-preset b1 --rules-on ai_capital_wall_overflow_cap --difficulty king --seed-start 210000 --episodes 64 --jobs 4 --json-out /kaggle/working/b24b_s000_king_anatomy64.json",
+        ),
+        tar_name="vic666_b24b_king_ovf_selfmix_shaping_s42.tar.gz",
+        tar_paths=("runs/kaggle_b24b_king_ovf_*_s42",),
+        experiment=ExperimentSpec(
+            experiment_id="B24b",
+            parent_checkpoint="b16b_conq (ckpt-b16)",
+            difficulty="king b1 + ai_capital_wall_overflow_cap",
+            hypothesis="Combining A71's recommended king 50:50 mix (8 rsiege + 8 self via --jobs 4) with --shaping-coef 0.0 stops B-23b's PASS/decl collapse and lifts king overflow_cap=ON dev128 & reg128 above b15b_k20 and b16b_conq",
+            changed_variable="shaping_coef: 0.05 legacy obs_min (Arm A) vs 0.0 pure sparse terminal reward (Arm B) on king overflow_cap=ON 50:50 mix",
+            fixed_conditions="king b1 + wall_overflow_cap, init=b16b_conq, 40u, lr=1.5e-5, dp=-0.40, eval-seeds=128, relay 0.20->0.00 (50% rsiege8 + 50% self8 via A71 --jobs 4), seed=42, env_seed=131000000, archive-axes=0,3 bins=8",
+            primary_metric="king overflow_cap=ON dev(210000) & reg(200000) 128ep T1 conquest, fitness, decl & PASS",
             eval_seed_zone="dev(210000..210127) + reg(200000..200127) + anatomy64(210000)",
         ),
     ),
